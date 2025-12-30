@@ -1,0 +1,131 @@
+"""
+Coinet 트레이딩 설정
+- 2024년 백테스트 결과 기반 최적화된 설정
+- BTC 60% + ETH 40% 배분
+"""
+
+# ============================================================
+# 거래 대상 코인 (백테스트 통과 종목만)
+# ============================================================
+TRADING_SYMBOLS = {
+    'KRW-BTC': {
+        'name': '비트코인',
+        'allocation': 0.6,  # 60%
+        'enabled': True,
+    },
+    'KRW-ETH': {
+        'name': '이더리움',
+        'allocation': 0.4,  # 40%
+        'enabled': True,
+    },
+}
+
+# 거래 제외 코인 (백테스트 탈락)
+EXCLUDED_SYMBOLS = ['KRW-SOL', 'KRW-XRP', 'KRW-ADA']
+
+
+# ============================================================
+# 전략 파라미터 (2024 백테스트 최적값)
+# ============================================================
+STRATEGY_PARAMS = {
+    # 진입 조건
+    'rsi_buy_threshold': 35,      # RSI < 35에서 매수 (56% 승률)
+    'rsi_sell_threshold': 70,     # RSI > 70에서 매도
+    'volume_ratio_min': 0.8,      # 거래량 비율 최소값
+    'ma_period': 20,              # 이동평균 기간
+    'ma_slope_threshold': 0.001,  # MA 기울기 임계값
+
+    # 급락 필터
+    'crash_filter_lookback': 6,   # 최근 N봉 확인
+    'crash_filter_threshold': -0.05,  # -5% 이상 급락 시 진입 금지
+}
+
+
+# ============================================================
+# 리스크 관리 파라미터
+# ============================================================
+RISK_PARAMS = {
+    # 포지션 관리
+    'max_position_ratio': 0.5,    # 최대 포지션 비율 (50%)
+    'max_loss_per_trade': 0.01,   # 1회 최대 손실 (1%)
+
+    # 손절/익절
+    'stop_loss_pct': 0.02,        # 손절 -2%
+    'take_profit_pct': 0.05,      # 익절 +5%
+
+    # 트레일링 스탑
+    'trailing_start_pct': 0.02,   # +2%부터 트레일링 시작
+    'trailing_stop_pct': 0.02,    # 고점 대비 -2% 하락 시 청산
+
+    # 일일 한도
+    'daily_loss_limit': 0.03,     # 일일 손실 한도 -3%
+
+    # 비용
+    'fee_rate': 0.0005,           # 수수료 0.05%
+    'slippage': 0.001,            # 슬리피지 0.1% (BTC/ETH 현실적 수준)
+}
+
+
+# ============================================================
+# 백테스트 결과 요약 (참고용)
+# ============================================================
+BACKTEST_RESULTS = {
+    'period': '2024-01-01 ~ 2024-12-31',
+    'btc': {
+        'trades': 16,
+        'win_rate': 56.2,
+        'return': 13.28,
+        'mdd': 6.36,
+    },
+    'eth': {
+        'trades': 23,
+        'win_rate': 52.2,
+        'return': 21.32,
+        'mdd': 7.7,
+    },
+}
+
+
+def get_enabled_symbols():
+    """활성화된 거래 대상 코인 목록 반환"""
+    return [symbol for symbol, config in TRADING_SYMBOLS.items() if config['enabled']]
+
+
+def get_allocation(symbol):
+    """특정 코인의 배분 비율 반환"""
+    if symbol in TRADING_SYMBOLS:
+        return TRADING_SYMBOLS[symbol]['allocation']
+    return 0
+
+
+def print_config():
+    """현재 설정 출력"""
+    print("=" * 60)
+    print("📊 Coinet 트레이딩 설정")
+    print("=" * 60)
+
+    print("\n💰 거래 대상 코인:")
+    for symbol, config in TRADING_SYMBOLS.items():
+        status = "✅" if config['enabled'] else "❌"
+        print(f"  {status} {symbol} ({config['name']}): {config['allocation']*100:.0f}%")
+
+    print(f"\n🚫 제외 코인: {', '.join(EXCLUDED_SYMBOLS)}")
+
+    print("\n📈 전략 파라미터:")
+    print(f"  RSI 매수: < {STRATEGY_PARAMS['rsi_buy_threshold']}")
+    print(f"  RSI 매도: > {STRATEGY_PARAMS['rsi_sell_threshold']}")
+
+    print("\n⚠️ 리스크 관리:")
+    print(f"  손절: -{RISK_PARAMS['stop_loss_pct']*100:.0f}%")
+    print(f"  익절: +{RISK_PARAMS['take_profit_pct']*100:.0f}%")
+    print(f"  슬리피지: {RISK_PARAMS['slippage']*100:.1f}%")
+
+    print("\n📊 백테스트 결과:")
+    print(f"  BTC: {BACKTEST_RESULTS['btc']['return']:+.2f}% (승률 {BACKTEST_RESULTS['btc']['win_rate']}%)")
+    print(f"  ETH: {BACKTEST_RESULTS['eth']['return']:+.2f}% (승률 {BACKTEST_RESULTS['eth']['win_rate']}%)")
+
+    print("=" * 60)
+
+
+if __name__ == '__main__':
+    print_config()

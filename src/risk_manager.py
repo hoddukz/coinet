@@ -16,7 +16,7 @@ class RiskManager:
         take_profit_pct=0.05,
         daily_loss_limit=0.03,
         fee_rate=0.0005,
-        slippage=0.002
+        slippage=0.001  # 0.2% → 0.1% (BTC 현실적 수준)
     ):
         """
         Args:
