@@ -203,17 +203,23 @@ class Backtester:
                     print(f"🚨 {timestamp} - 일일 손실 한도 {daily_loss*100:.2f}% 도달! 거래 정지")
                 continue
 
-            # 포지션이 있을 때 - 손절/익절 체크
+            # 포지션이 있을 때 - 손절/익절/트레일링 체크
             if self.position > 0:
                 current_pnl = (price - self.entry_price) / self.entry_price
 
-                # 손절 조건
+                # 1순위: 손절 조건 (-2%)
                 if current_pnl <= -self.risk_manager.stop_loss_pct:
                     self._execute_sell(price, timestamp, reason='STOP_LOSS')
                     continue
 
-                # 익절 조건
-                elif current_pnl >= self.risk_manager.take_profit_pct:
+                # 2순위: 트레일링 스탑 (수익 +2% 이상일 때만 활성화)
+                trailing_triggered, highest_pnl = self.risk_manager.check_trailing_stop(current_pnl)
+                if trailing_triggered:
+                    self._execute_sell(price, timestamp, reason='TRAILING_STOP')
+                    continue
+
+                # 3순위: 익절 조건 (+5%)
+                if current_pnl >= self.risk_manager.take_profit_pct:
                     self._execute_sell(price, timestamp, reason='TAKE_PROFIT')
                     continue
 
@@ -225,8 +231,12 @@ class Backtester:
                 self._execute_buy(price, timestamp, indicators)
 
             # 매도 신호 & 포지션 있을 때
+            # 수익 구간(+2% 이상)에서는 추세 역전 무시 (트레일링 스탑이 담당)
             elif signal == "SELL" and self.position > 0:
-                self._execute_sell(price, timestamp, reason='SIGNAL')
+                current_pnl = (price - self.entry_price) / self.entry_price
+                if current_pnl < self.risk_manager.trailing_start_pct:
+                    # 수익 구간 아니면 추세 역전 신호로 청산
+                    self._execute_sell(price, timestamp, reason='SIGNAL')
 
         # 마지막에 포지션이 남아있으면 청산
         if self.position > 0:
@@ -306,6 +316,9 @@ class Backtester:
         # 포지션 청산
         self.position = 0
         self.entry_price = 0
+
+        # 트레일링 스탑 리셋
+        self.risk_manager.reset_trailing_stop()
 
     def _print_results(self):
         """백테스트 결과 출력"""

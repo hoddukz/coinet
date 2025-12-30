@@ -40,6 +40,11 @@ class RiskManager:
         self.daily_start_balance = initial_balance
         self.is_stopped = False
 
+        # 트레일링 스탑 설정
+        self.trailing_start_pct = 0.02  # +2% 수익부터 트레일링 시작
+        self.trailing_stop_pct = 0.02   # 고점 대비 -2% 하락 시 청산
+        self.highest_profit_pct = 0     # 최고 수익률 추적
+
     def calculate_position_size(self, current_balance, entry_price):
         """
         포지션 사이즈 계산 (1회 손실 1% 제한)
@@ -169,6 +174,38 @@ class RiskManager:
         """
         self.daily_start_balance = new_balance
         self.is_stopped = False
+
+    def check_trailing_stop(self, current_pnl):
+        """
+        트레일링 스탑 체크
+
+        조건:
+        1. 수익이 +2% 넘으면 트레일링 시작
+        2. 고점 대비 -2% 하락 시 청산
+
+        Args:
+            current_pnl: 현재 손익률 (0.02 = +2%)
+
+        Returns:
+            (트레일링 스탑 발동 여부, 최고 수익률)
+        """
+        # 수익이 트레일링 시작 기준을 넘으면
+        if current_pnl >= self.trailing_start_pct:
+            # 최고 수익률 갱신
+            if current_pnl > self.highest_profit_pct:
+                self.highest_profit_pct = current_pnl
+
+            # 고점 대비 하락폭 체크
+            drop_from_high = self.highest_profit_pct - current_pnl
+
+            if drop_from_high >= self.trailing_stop_pct:
+                return True, self.highest_profit_pct
+
+        return False, self.highest_profit_pct
+
+    def reset_trailing_stop(self):
+        """트레일링 스탑 리셋 (포지션 청산 시)"""
+        self.highest_profit_pct = 0
 
     def get_trade_plan(self, current_balance, entry_price, side='BUY'):
         """
