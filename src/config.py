@@ -1,27 +1,40 @@
 """
 Coinet 트레이딩 설정
 - 2024년 백테스트 결과 기반 최적화된 설정
-- BTC 60% + ETH 40% 배분
+- 포트폴리오: 숏 40% / 롱 30% / 예비 30%
+- 숏 트랙 내: BTC 60% + ETH 40%
 """
 
 # ============================================================
-# 거래 대상 코인 (백테스트 통과 종목만)
+# 포트폴리오 배분 (전체 자산 기준)
 # ============================================================
-TRADING_SYMBOLS = {
+PORTFOLIO_ALLOCATION = {
+    'short': 0.4,    # 숏(스윙) 전략: 40%
+    'long': 0.3,     # 롱(홀딩) 전략: 30% (추후 구현)
+    'reserve': 0.3,  # 예비금(현금): 30%
+}
+
+# ============================================================
+# 숏 트랙 코인 배분 (숏 40% 내에서의 비중)
+# ============================================================
+SHORT_TRACK_SYMBOLS = {
     'KRW-BTC': {
         'name': '비트코인',
-        'allocation': 0.6,  # 60%
+        'allocation': 0.6,  # 숏 트랙의 60%
         'enabled': True,
     },
     'KRW-ETH': {
         'name': '이더리움',
-        'allocation': 0.4,  # 40%
+        'allocation': 0.4,  # 숏 트랙의 40%
         'enabled': True,
     },
 }
 
 # 거래 제외 코인 (백테스트 탈락)
 EXCLUDED_SYMBOLS = ['KRW-SOL', 'KRW-XRP', 'KRW-ADA']
+
+# 하위 호환성을 위한 alias
+TRADING_SYMBOLS = SHORT_TRACK_SYMBOLS
 
 
 # ============================================================
@@ -98,18 +111,42 @@ def get_allocation(symbol):
     return 0
 
 
-def print_config():
+def get_actual_allocation(total_balance):
+    """실제 투입 금액 계산"""
+    short_budget = total_balance * PORTFOLIO_ALLOCATION['short']
+    return {
+        'KRW-BTC': short_budget * SHORT_TRACK_SYMBOLS['KRW-BTC']['allocation'],
+        'KRW-ETH': short_budget * SHORT_TRACK_SYMBOLS['KRW-ETH']['allocation'],
+        'reserve': total_balance * PORTFOLIO_ALLOCATION['reserve'],
+        'long': total_balance * PORTFOLIO_ALLOCATION['long'],
+    }
+
+
+def print_config(total_balance=500000):
     """현재 설정 출력"""
     print("=" * 60)
     print("📊 Coinet 트레이딩 설정")
     print("=" * 60)
 
-    print("\n💰 거래 대상 코인:")
-    for symbol, config in TRADING_SYMBOLS.items():
+    print("\n💼 포트폴리오 배분:")
+    print(f"  숏(스윙): {PORTFOLIO_ALLOCATION['short']*100:.0f}%")
+    print(f"  롱(홀딩): {PORTFOLIO_ALLOCATION['long']*100:.0f}% (추후)")
+    print(f"  예비금:   {PORTFOLIO_ALLOCATION['reserve']*100:.0f}%")
+
+    print("\n💰 숏 트랙 코인 배분:")
+    for symbol, config in SHORT_TRACK_SYMBOLS.items():
         status = "✅" if config['enabled'] else "❌"
         print(f"  {status} {symbol} ({config['name']}): {config['allocation']*100:.0f}%")
 
     print(f"\n🚫 제외 코인: {', '.join(EXCLUDED_SYMBOLS)}")
+
+    # 실제 금액 계산
+    alloc = get_actual_allocation(total_balance)
+    print(f"\n💵 {total_balance:,}원 기준 실제 배분:")
+    print(f"  BTC: {alloc['KRW-BTC']:,.0f}원")
+    print(f"  ETH: {alloc['KRW-ETH']:,.0f}원")
+    print(f"  예비금: {alloc['reserve']:,.0f}원")
+    print(f"  롱(추후): {alloc['long']:,.0f}원")
 
     print("\n📈 전략 파라미터:")
     print(f"  RSI 매수: < {STRATEGY_PARAMS['rsi_buy_threshold']}")
