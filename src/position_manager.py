@@ -1,8 +1,15 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/position_manager.py
+
 """
 포지션 관리자
 - 진입가 추적
 - 손절/추적손절 관리
 - 포지션 상태 저장/복원
+
+P0-104: 트레일링 스탑의 단일 책임 모듈
+- 설정값은 config.RISK_PARAMS에서 참조 (SSOT)
+- 트레일링 활성화/청산 판단은 이 모듈에서만 수행
 """
 
 import os
@@ -11,6 +18,8 @@ from dataclasses import dataclass, asdict
 from datetime import datetime
 from typing import Optional, Dict
 from enum import Enum
+
+from src.config import RISK_PARAMS
 
 
 class ExitReason(Enum):
@@ -41,28 +50,36 @@ class Position:
 
 class PositionManager:
     """
-    포지션 관리자
+    포지션 관리자 (P0-104: 트레일링 스탑 단일 책임)
 
     손절 로직:
-    1. 기본 손절: 진입가 대비 -2% → 즉시 청산
-    2. 추적 손절: +5% 이상 수익 후, 고점 대비 -3% → 청산
+    1. 기본 손절: 진입가 대비 -stop_loss_pct% → 즉시 청산
+    2. 추적 손절: +trailing_activation_pct% 이상 수익 후, 고점 대비 -trailing_stop_pct% → 청산
+
+    설정값은 config.RISK_PARAMS에서 참조 (SSOT)
     """
 
     def __init__(
         self,
-        stop_loss_pct: float = 0.02,      # 기본 손절 2%
-        trailing_activation_pct: float = 0.05,  # 추적손절 활성화 수익률 5%
-        trailing_stop_pct: float = 0.03,  # 추적손절 3%
+        stop_loss_pct: float = None,
+        trailing_activation_pct: float = None,
+        trailing_stop_pct: float = None,
         data_file: str = "data/positions.json",
     ):
-        self.stop_loss_pct = stop_loss_pct
-        self.trailing_activation_pct = trailing_activation_pct
-        self.trailing_stop_pct = trailing_stop_pct
+        # P0-104: config.RISK_PARAMS를 SSOT로 사용 (인자 미지정 시)
+        self.stop_loss_pct = stop_loss_pct if stop_loss_pct is not None else RISK_PARAMS['stop_loss_pct']
+        self.trailing_activation_pct = trailing_activation_pct if trailing_activation_pct is not None else RISK_PARAMS['trailing_activation_pct']
+        self.trailing_stop_pct = trailing_stop_pct if trailing_stop_pct is not None else RISK_PARAMS['trailing_stop_pct']
         self.data_file = data_file
 
         # 포지션 로드
         self.positions: Dict[str, Position] = {}
         self._load_positions()
+
+        # P0-104: 초기화 시 설정값 출력
+        print(f"[PositionManager] 손절 설정: -{self.stop_loss_pct*100:.1f}%")
+        print(f"[PositionManager] 트레일링 활성화: +{self.trailing_activation_pct*100:.1f}%")
+        print(f"[PositionManager] 트레일링 청산: -{self.trailing_stop_pct*100:.1f}% (고점 대비)")
 
     def _load_positions(self):
         """저장된 포지션 로드"""
@@ -151,18 +168,30 @@ class PositionManager:
             pos.highest_price = current_price
             self._save_positions()
 
-        # 3. 추적손절 활성화 체크 (+5% 이상)
+        # 3. 추적손절 활성화 체크 (P0-104: 강화된 로그)
         if not pos.trailing_activated and pnl_pct >= self.trailing_activation_pct:
             pos.trailing_activated = True
             self._save_positions()
-            print(f"[PositionManager] 추적손절 활성화! 현재 수익: {pnl_pct*100:+.2f}%")
+            print(f"[PositionManager] 추적손절 활성화!")
+            print(f"  symbol: {symbol}")
+            print(f"  entry_price: {entry_price:,.0f}")
+            print(f"  current_price: {current_price:,.0f}")
+            print(f"  수익률: {pnl_pct*100:+.2f}% (활성화 기준: +{self.trailing_activation_pct*100:.1f}%)")
+            print(f"  timestamp: {datetime.now().isoformat()}")
 
-        # 4. 추적손절 체크 (활성화 상태에서 고점 대비 -3%)
+        # 4. 추적손절 체크 (P0-104: 강화된 로그)
         if pos.trailing_activated:
             drop_from_high = (pos.highest_price - current_price) / pos.highest_price
             if drop_from_high >= self.trailing_stop_pct:
                 final_pnl = (current_price - entry_price) / entry_price
-                print(f"[PositionManager] 추적손절 발동! 고점 대비 -{drop_from_high*100:.2f}%, 최종 수익: {final_pnl*100:+.2f}%")
+                print(f"[PositionManager] 추적손절 발동!")
+                print(f"  symbol: {symbol}")
+                print(f"  highest_price: {pos.highest_price:,.0f}")
+                print(f"  current_price: {current_price:,.0f}")
+                print(f"  drop_from_high: -{drop_from_high*100:.2f}% (청산 기준: -{self.trailing_stop_pct*100:.1f}%)")
+                print(f"  최종 수익률: {final_pnl*100:+.2f}%")
+                print(f"  reason: TRAILING_STOP")
+                print(f"  timestamp: {datetime.now().isoformat()}")
                 return ExitReason.TRAILING_STOP
 
         return None

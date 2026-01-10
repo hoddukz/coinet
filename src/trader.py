@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/trader.py
+
 """
 Trader
 - 업비트 API를 통한 실제 주문 실행
@@ -5,7 +8,8 @@ Trader
 """
 
 import os
-from typing import Dict, Any, Optional
+import time
+from typing import Dict, Any, Optional, Tuple
 from datetime import datetime
 from dataclasses import dataclass
 
@@ -18,13 +22,14 @@ class TradeResult:
     success: bool
     order_type: str  # BUY, SELL
     symbol: str
-    price: float
-    quantity: float
-    amount: float  # 총 금액
+    price: float          # 실제 평균 체결가 (Live) 또는 조회 시점 가격 (Dry Run)
+    quantity: float       # 실제 체결 수량 (Live) 또는 예상 수량 (Dry Run)
+    amount: float         # 총 금액
     fee: float
     message: str
     timestamp: datetime
     is_dry_run: bool = False
+    uuid: Optional[str] = None  # 주문 UUID (Live 전용)
 
     def __str__(self):
         status = "[DRY RUN] " if self.is_dry_run else ""
@@ -71,6 +76,75 @@ class Trader:
         self.min_buy_amount = 10000  # 최소 매수 금액
         self.min_sell_amount = 5000  # 최소 매도 금액
         self.fee_rate = 0.0005  # 수수료 0.05%
+
+        # 체결 조회 설정
+        self.fill_timeout = 5.0       # 체결 조회 최대 대기 시간 (초)
+        self.fill_poll_interval = 0.3  # 폴링 간격 (초)
+
+    def _fetch_fill_info(
+        self,
+        uuid: str,
+        side: str,
+    ) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+        """
+        주문 UUID 기반 체결 내역 조회 (폴링)
+
+        Args:
+            uuid: 주문 UUID
+            side: 'BUY' 또는 'SELL'
+
+        Returns:
+            (avg_price, filled_qty, fail_reason)
+            - 성공 시: (평균 체결가, 체결 수량, None)
+            - 실패 시: (None, None, 실패 사유)
+        """
+        start_time = time.time()
+        elapsed = 0
+
+        while elapsed < self.fill_timeout:
+            try:
+                order_info = self.upbit.get_order(uuid)
+
+                if order_info is None:
+                    elapsed = time.time() - start_time
+                    time.sleep(self.fill_poll_interval)
+                    continue
+
+                state = order_info.get('state', '')
+
+                # 체결 완료 상태 확인
+                if state in ['done', 'cancel']:
+                    filled_qty = float(order_info.get('executed_volume', 0))
+
+                    # trades 배열에서 체결 금액 합계 계산
+                    trades = order_info.get('trades', [])
+                    if trades:
+                        total_funds = sum(float(t.get('funds', 0)) for t in trades)
+                        avg_price = total_funds / filled_qty if filled_qty > 0 else 0
+                    else:
+                        # trades가 없으면 executed_funds 시도 (fallback)
+                        exec_funds = float(order_info.get('executed_funds', 0))
+                        if exec_funds > 0 and filled_qty > 0:
+                            avg_price = exec_funds / filled_qty
+                        else:
+                            avg_price = 0
+
+                    if filled_qty > 0 and avg_price > 0:
+                        latency_ms = int((time.time() - start_time) * 1000)
+                        print(f"[Trader] 체결 확인: uuid={uuid}, avg_price={avg_price:,.0f}, "
+                              f"filled_qty={filled_qty:.8f}, latency={latency_ms}ms")
+                        return (avg_price, filled_qty, None)
+                    else:
+                        return (None, None, f"체결 수량 또는 가격 없음 (state={state})")
+
+                # 아직 체결 중
+                elapsed = time.time() - start_time
+                time.sleep(self.fill_poll_interval)
+
+            except Exception as e:
+                return (None, None, f"체결 조회 예외: {str(e)}")
+
+        return (None, None, f"체결 조회 타임아웃 ({self.fill_timeout}초)")
 
     def execute_buy(self, symbol: str, amount: float) -> TradeResult:
         """
@@ -143,17 +217,46 @@ class Trader:
             order = self.upbit.buy_market_order(symbol, amount)
 
             if order and 'uuid' in order:
+                order_uuid = order['uuid']
+
+                # 체결 정보 조회 (P0-101: 실제 체결가/수량 확보)
+                avg_price, filled_qty, fail_reason = self._fetch_fill_info(order_uuid, 'BUY')
+
+                if avg_price is None or filled_qty is None:
+                    # 체결 조회 실패 → 매매 실패로 처리 (포지션 기록 방지)
+                    print(f"[Trader] 체결 조회 실패: {fail_reason}")
+                    result = TradeResult(
+                        success=False,
+                        order_type="BUY",
+                        symbol=symbol,
+                        price=current_price,  # 폴백용 조회가
+                        quantity=0,
+                        amount=amount,
+                        fee=0,
+                        message=f"매수 주문 후 체결 확인 실패: {fail_reason}",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        uuid=order_uuid,
+                    )
+                    self._log_trade(result)
+                    return result
+
+                # 체결 성공: 실제 체결가/수량 사용
+                actual_amount = avg_price * filled_qty
+                actual_fee = actual_amount * self.fee_rate
+
                 result = TradeResult(
                     success=True,
                     order_type="BUY",
                     symbol=symbol,
-                    price=current_price,
-                    quantity=quantity,
-                    amount=amount,
-                    fee=fee,
-                    message=f"매수 완료 (주문번호: {order['uuid']})",
+                    price=avg_price,       # 실제 평균 체결가
+                    quantity=filled_qty,   # 실제 체결 수량
+                    amount=actual_amount,
+                    fee=actual_fee,
+                    message=f"매수 완료 (주문번호: {order_uuid})",
                     timestamp=timestamp,
                     is_dry_run=False,
+                    uuid=order_uuid,
                 )
             else:
                 result = TradeResult(
@@ -275,17 +378,46 @@ class Trader:
             order = self.upbit.sell_market_order(symbol, quantity)
 
             if order and 'uuid' in order:
+                order_uuid = order['uuid']
+
+                # 체결 정보 조회 (P0-101: 실제 체결가/수량 확보)
+                avg_price, filled_qty, fail_reason = self._fetch_fill_info(order_uuid, 'SELL')
+
+                if avg_price is None or filled_qty is None:
+                    # 체결 조회 실패 → 매매 실패로 처리
+                    print(f"[Trader] 체결 조회 실패: {fail_reason}")
+                    result = TradeResult(
+                        success=False,
+                        order_type="SELL",
+                        symbol=symbol,
+                        price=current_price,  # 폴백용 조회가
+                        quantity=quantity,
+                        amount=0,
+                        fee=0,
+                        message=f"매도 주문 후 체결 확인 실패: {fail_reason}",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        uuid=order_uuid,
+                    )
+                    self._log_trade(result)
+                    return result
+
+                # 체결 성공: 실제 체결가/수량 사용
+                actual_amount = avg_price * filled_qty
+                actual_fee = actual_amount * self.fee_rate
+
                 result = TradeResult(
                     success=True,
                     order_type="SELL",
                     symbol=symbol,
-                    price=current_price,
-                    quantity=quantity,
-                    amount=amount,
-                    fee=fee,
-                    message=f"매도 완료 (주문번호: {order['uuid']})",
+                    price=avg_price,       # 실제 평균 체결가
+                    quantity=filled_qty,   # 실제 체결 수량
+                    amount=actual_amount,
+                    fee=actual_fee,
+                    message=f"매도 완료 (주문번호: {order_uuid})",
                     timestamp=timestamp,
                     is_dry_run=False,
+                    uuid=order_uuid,
                 )
             else:
                 result = TradeResult(

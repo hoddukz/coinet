@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/trading_stats.py
+
 """
 거래 통계 및 리스크 관리
 - 일일 손실 한도

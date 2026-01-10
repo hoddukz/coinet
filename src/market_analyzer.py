@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/market_analyzer.py
+
 """
 Market Analyzer
 - 시장 데이터 수집 및 AI 전달용 컨텍스트 생성

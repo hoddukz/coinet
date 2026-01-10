@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/ai/gemini_provider.py
+
 """
 Gemini AI Provider
 - Google Gemini API를 사용한 매매 판단

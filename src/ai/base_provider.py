@@ -1,13 +1,22 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/ai/base_provider.py
+
 """
 AI Provider 추상 클래스
 - 모든 AI Provider가 구현해야 할 인터페이스 정의
 - TradingDecision: AI의 판단 결과 데이터 클래스
+
+P0-106: AI 실패 시 HOLD 폴백 및 안전한 사이클 지속 처리
+- validate_decision(): 스키마 검증 + 유효성 클램프
+- 예외 시 HOLD 반환 보장
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 from enum import Enum
+from datetime import datetime
+import math
 
 
 class Action(Enum):
@@ -32,6 +41,116 @@ class TradingDecision:
 
     def __str__(self):
         return f"[{self.action.value}] {self.symbol} (확신도: {self.confidence:.0%}) - {self.reason}"
+
+
+def validate_decision(
+    decision: TradingDecision,
+    balance: float = None,
+    min_order_amount: float = 10000,
+) -> TradingDecision:
+    """
+    P0-106: AI 응답 스키마 검증 및 유효성 클램프
+
+    검증 항목:
+    1. confidence: 0~1 범위로 클램프, NaN/inf면 0
+    2. amount: 0 이하, balance 초과, 최소주문 미만이면 None 처리
+    3. action이 비정상이면 이미 HOLD로 처리됨 (_dict_to_decision에서)
+
+    Args:
+        decision: 검증할 TradingDecision
+        balance: 현재 잔고 (amount 검증용)
+        min_order_amount: 최소 주문 금액 (기본 10000원)
+
+    Returns:
+        TradingDecision: 검증/클램프된 결과
+    """
+    modified = False
+    original_values = {}
+
+    # 1. confidence 검증 (0~1 범위)
+    if decision.confidence is None or math.isnan(decision.confidence) or math.isinf(decision.confidence):
+        original_values['confidence'] = decision.confidence
+        decision.confidence = 0.0
+        modified = True
+    elif decision.confidence < 0:
+        original_values['confidence'] = decision.confidence
+        decision.confidence = 0.0
+        modified = True
+    elif decision.confidence > 1:
+        original_values['confidence'] = decision.confidence
+        decision.confidence = 1.0
+        modified = True
+
+    # 2. amount 검증 (BUY 시에만 의미 있음)
+    if decision.action == Action.BUY and decision.amount is not None:
+        invalid_amount = False
+        reason = ""
+
+        if decision.amount <= 0:
+            invalid_amount = True
+            reason = f"amount <= 0 ({decision.amount})"
+        elif balance is not None and decision.amount > balance:
+            invalid_amount = True
+            reason = f"amount > balance ({decision.amount} > {balance})"
+        elif decision.amount < min_order_amount:
+            invalid_amount = True
+            reason = f"amount < min_order ({decision.amount} < {min_order_amount})"
+
+        if invalid_amount:
+            original_values['amount'] = decision.amount
+            original_values['amount_reason'] = reason
+            decision.amount = None
+            modified = True
+
+    # 3. 수정 사항 로그
+    if modified:
+        print(f"[AI] 응답 검증 - 값 수정됨")
+        print(f"  symbol: {decision.symbol}")
+        for key, value in original_values.items():
+            print(f"  {key}: {value}")
+        print(f"  timestamp: {datetime.now().isoformat()}")
+
+    return decision
+
+
+def create_fallback_decision(
+    symbol: str,
+    error_type: str,
+    error_msg: str,
+    provider: str = "UNKNOWN",
+) -> TradingDecision:
+    """
+    P0-106: AI 실패 시 안전한 HOLD 결정 생성
+
+    Args:
+        symbol: 거래 심볼
+        error_type: 에러 유형
+        error_msg: 에러 메시지 (민감 정보 제외)
+        provider: AI Provider 이름
+
+    Returns:
+        TradingDecision: HOLD 결정
+    """
+    # 에러 메시지 정제 (API 키 등 민감 정보 제거)
+    safe_error_msg = error_msg[:100] if error_msg else "Unknown error"
+    if "api_key" in safe_error_msg.lower() or "key" in safe_error_msg.lower():
+        safe_error_msg = "API 인증 오류"
+
+    print(f"[AI] 분석 실패 - HOLD 폴백")
+    print(f"  symbol: {symbol}")
+    print(f"  provider: {provider}")
+    print(f"  error_type: {error_type}")
+    print(f"  error_msg: {safe_error_msg}")
+    print(f"  fallback: HOLD")
+    print(f"  timestamp: {datetime.now().isoformat()}")
+
+    return TradingDecision(
+        action=Action.HOLD,
+        symbol=symbol,
+        confidence=0.0,
+        reason=f"AI 분석 실패 ({error_type}): {safe_error_msg}",
+        analysis=None,
+    )
 
 
 @dataclass

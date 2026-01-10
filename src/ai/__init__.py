@@ -1,10 +1,22 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/ai/__init__.py
+
 """
 AI Provider 모듈
 - 다양한 LLM (Gemini, GPT, Claude) 추상화
 - 환경변수로 쉽게 교체 가능
+
+P0-106: AI 실패 시 안전 처리 함수 추가
+- validate_decision: 응답 스키마 검증
+- create_fallback_decision: 실패 시 HOLD 생성
 """
 
-from .base_provider import AIProvider, TradingDecision
+from .base_provider import (
+    AIProvider,
+    TradingDecision,
+    validate_decision,
+    create_fallback_decision,
+)
 from .gemini_provider import GeminiProvider
 from .openai_provider import OpenAIProvider
 
@@ -13,6 +25,8 @@ __all__ = [
     'TradingDecision',
     'GeminiProvider',
     'OpenAIProvider',
+    'validate_decision',
+    'create_fallback_decision',
 ]
 
 

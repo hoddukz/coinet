@@ -1,3 +1,6 @@
+# Tag: debug (삭제 가능 - 멀티 상황 테스트 완료 후 제거)
+# Path: /Users/hodduk/Documents/git/coinet/src/multi_test2.py
+
 """
 다양한 상황 백테스트 v2
 - pyupbit 데이터 제한으로 최근 데이터 위주

@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/coin_scanner.py
+
 """
 멀티 코인 스캐너
 - 업비트 상위 코인 스캔

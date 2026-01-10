@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/budget_manager.py
+
 """
 Budget Manager - 자산 할당 방화벽
 - 4:3:3 포트폴리오 구조 강제

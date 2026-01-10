@@ -1,10 +1,20 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/risk_manager.py
+
 """
 리스크 관리 모듈 (Risk Manager)
 - 1회 손실 1% 제한
 - 손절/익절 가격 계산
 - 포지션 사이즈 계산
 - 일일 손실 한도 체크
+
+P0-104 주의:
+- 트레일링 스탑 로직은 position_manager로 단일화됨 (SSOT)
+- 이 모듈의 check_trailing_stop(), reset_trailing_stop()은 백테스트 호환용으로만 유지
+- 실전(Live) 트레이딩에서는 position_manager.update_price()를 사용할 것
 """
+
+import warnings
 
 
 class RiskManager:
@@ -40,9 +50,11 @@ class RiskManager:
         self.daily_start_balance = initial_balance
         self.is_stopped = False
 
-        # 트레일링 스탑 설정
-        self.trailing_start_pct = 0.02  # +2% 수익부터 트레일링 시작
-        self.trailing_stop_pct = 0.02   # 고점 대비 -2% 하락 시 청산
+        # P0-104: 트레일링 스탑 설정 (백테스트 호환용 - 실전에서는 position_manager 사용)
+        # 주의: 실전 트레이딩에서는 이 값들이 사용되지 않음
+        from src.config import RISK_PARAMS
+        self.trailing_start_pct = RISK_PARAMS.get('trailing_activation_pct', 0.02)
+        self.trailing_stop_pct = RISK_PARAMS.get('trailing_stop_pct', 0.02)
         self.highest_profit_pct = 0     # 최고 수익률 추적
 
     def calculate_position_size(self, current_balance, entry_price):
@@ -177,11 +189,14 @@ class RiskManager:
 
     def check_trailing_stop(self, current_pnl):
         """
-        트레일링 스탑 체크
+        트레일링 스탑 체크 (P0-104: 백테스트 호환용)
+
+        주의: 실전(Live) 트레이딩에서는 position_manager.update_price()를 사용하세요.
+        이 함수는 백테스트 호환성을 위해서만 유지됩니다.
 
         조건:
-        1. 수익이 +2% 넘으면 트레일링 시작
-        2. 고점 대비 -2% 하락 시 청산
+        1. 수익이 trailing_start_pct 넘으면 트레일링 시작
+        2. 고점 대비 trailing_stop_pct 하락 시 청산
 
         Args:
             current_pnl: 현재 손익률 (0.02 = +2%)
@@ -204,7 +219,11 @@ class RiskManager:
         return False, self.highest_profit_pct
 
     def reset_trailing_stop(self):
-        """트레일링 스탑 리셋 (포지션 청산 시)"""
+        """
+        트레일링 스탑 리셋 (P0-104: 백테스트 호환용)
+
+        주의: 실전(Live) 트레이딩에서는 position_manager가 상태를 관리합니다.
+        """
         self.highest_profit_pct = 0
 
     def get_trade_plan(self, current_balance, entry_price, side='BUY'):

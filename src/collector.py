@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/collector.py
+
 """
 데이터 수집 모듈 (Collector)
 - 업비트 API에서 4시간 봉 데이터 수집

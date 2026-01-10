@@ -1,3 +1,6 @@
+# Tag: testfile
+# Path: /Users/hodduk/Documents/git/coinet/src/dry_run.py
+
 """
 드라이런 통합 테스트
 - 모든 모듈 연결 테스트

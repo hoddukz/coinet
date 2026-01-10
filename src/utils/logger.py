@@ -1,3 +1,6 @@
+# Tag: util
+# Path: /Users/hodduk/Documents/git/coinet/src/utils/logger.py
+
 """
 로그 관리 모듈
 - 파일 로그 저장

@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/prompts/trading_prompt.py
+
 """
 트레이딩 프롬프트
 - AI에게 전달할 프롬프트 템플릿

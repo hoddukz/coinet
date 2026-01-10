@@ -1,3 +1,6 @@
+# Tag: util
+# Path: /Users/hodduk/Documents/git/coinet/src/utils/telegram_bot.py
+
 """
 텔레그램 알림 모듈
 - 매매 알림

@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/strategy.py
+
 """
 전략 모듈 (Strategy)
 - MA 기울기 기반 추세 추종 전략
@@ -7,10 +10,16 @@
 v2 업데이트:
 - 하락장 진입 금지 (숏 전략)
 - 추세 판단 강화 (MA5 > MA20 > MA60 정배열)
+
+P0-105: NaN/inf 방어 추가
+- RSI loss=0 안전 처리
+- volume_ratio division-by-zero 방어
+- check_signal() 유효성 검증 + HOLD 폴백
 """
 
 import pandas as pd
 import numpy as np
+from datetime import datetime
 
 
 class Strategy:
@@ -51,8 +60,12 @@ class Strategy:
         # MA 기울기 (Slope) - 이전 봉 대비 변화율
         df['MA_slope'] = df['MA'].pct_change()
 
-        # 가격과 MA의 거리 (%)
-        df['price_to_ma'] = (df['close'] - df['MA']) / df['MA']
+        # 가격과 MA의 거리 (%) - P0-105: MA=0 방어
+        df['price_to_ma'] = np.where(
+            df['MA'] != 0,
+            (df['close'] - df['MA']) / df['MA'],
+            0
+        )
 
         # 추세 판단 (v2)
         df['trend'] = 'NEUTRAL'
@@ -66,16 +79,25 @@ class Strategy:
         df['BB_upper'] = df['MA'] + (df['BB_std'] * 2)
         df['BB_lower'] = df['MA'] - (df['BB_std'] * 2)
 
-        # RSI
+        # RSI - P0-105: loss=0 안전 처리
         delta = df['close'].diff()
         gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
         loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-        rs = gain / loss
+        # loss=0이면 rs=inf → RSI=100으로 처리 (연속 상승 = 과매수)
+        # loss를 최소값으로 클램프하여 inf 방지
+        loss_safe = loss.replace(0, 1e-10)
+        rs = gain / loss_safe
+        # inf 발생 시 RSI=100으로 처리
         df['RSI'] = 100 - (100 / (1 + rs))
+        df['RSI'] = df['RSI'].replace([np.inf, -np.inf], 100)
 
-        # 거래량 비율
+        # 거래량 비율 - P0-105: volume_ma=0 방어
         df['volume_ma'] = df['volume'].rolling(window=20).mean()
-        df['volume_ratio'] = df['volume'] / df['volume_ma']
+        # volume_ma=0이면 inf 방지 (최소값으로 클램프)
+        volume_ma_safe = df['volume_ma'].replace(0, 1e-10)
+        df['volume_ratio'] = df['volume'] / volume_ma_safe
+        # inf 발생 시 1.0으로 처리 (정상 거래량으로 간주)
+        df['volume_ratio'] = df['volume_ratio'].replace([np.inf, -np.inf], 1.0)
 
         return df
 
@@ -103,7 +125,53 @@ class Strategy:
         # 임계값 이하면 급락 구간
         return drop_rate < self.crash_filter_threshold
 
-    def check_signal(self, df):
+    def _validate_indicators(self, latest, symbol: str = "UNKNOWN") -> tuple:
+        """
+        P0-105: 지표 유효성 검증
+
+        핵심 지표들이 NaN/inf인지 검사하고, 무효한 지표 목록 반환
+
+        Args:
+            latest: DataFrame의 마지막 행 (Series)
+            symbol: 심볼명 (로그용)
+
+        Returns:
+            (is_valid, invalid_indicators, indicator_values)
+            - is_valid: True면 유효, False면 HOLD 반환 필요
+            - invalid_indicators: 무효한 지표 이름 리스트
+            - indicator_values: 지표 값 dict (로그용)
+        """
+        # 검증할 핵심 지표들
+        check_fields = ['RSI', 'MA', 'MA_slope', 'volume_ratio']
+        invalid_indicators = []
+        indicator_values = {}
+
+        for field in check_fields:
+            value = latest.get(field, None)
+            indicator_values[field] = value
+
+            # None 체크
+            if value is None:
+                invalid_indicators.append(field)
+                continue
+
+            # NaN/inf 체크
+            if pd.isna(value) or np.isinf(value):
+                invalid_indicators.append(field)
+
+        is_valid = len(invalid_indicators) == 0
+
+        # P0-105: 무효 지표 감지 시 로그
+        if not is_valid:
+            print(f"[Strategy] 지표 무효 감지 - HOLD 반환")
+            print(f"  symbol: {symbol}")
+            print(f"  invalid: {invalid_indicators}")
+            print(f"  values: {indicator_values}")
+            print(f"  timestamp: {datetime.now().isoformat()}")
+
+        return is_valid, invalid_indicators, indicator_values
+
+    def check_signal(self, df, symbol: str = "UNKNOWN"):
         """
         매매 신호 생성 (v2 - 하락장 차단)
 
@@ -122,10 +190,20 @@ class Strategy:
         """
         # 데이터가 충분하지 않으면 관망
         if len(df) < self.ma_period + 1:
-            return "HOLD", None
+            return "HOLD", {'reason': 'insufficient_data', 'data_len': len(df), 'required': self.ma_period + 1}
 
         # 최신 데이터
         latest = df.iloc[-1]
+
+        # P0-105: 지표 유효성 검증 (NaN/inf 방어)
+        is_valid, invalid_indicators, raw_values = self._validate_indicators(latest, symbol)
+        if not is_valid:
+            return "HOLD", {
+                'reason': 'invalid_indicators',
+                'invalid': invalid_indicators,
+                'values': raw_values,
+            }
+
         current_price = latest['close']
         current_ma = latest['MA']
         ma_slope = latest['MA_slope']
@@ -133,16 +211,12 @@ class Strategy:
         rsi = latest.get('RSI', 50)
         volume_ratio = latest.get('volume_ratio', 1.0)
 
-        # NaN 체크
-        if pd.isna(current_ma) or pd.isna(ma_slope):
-            return "HOLD", None
-
         # 디버깅용 지표 값
         indicator_values = {
             'price': current_price,
             'ma': current_ma,
             'ma_slope': ma_slope,
-            'price_to_ma': (current_price - current_ma) / current_ma,
+            'price_to_ma': (current_price - current_ma) / current_ma if current_ma != 0 else 0,
             'rsi': rsi,
             'trend': trend,
             'volume_ratio': volume_ratio,

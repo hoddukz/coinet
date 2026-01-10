@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/news_filter.py
+
 """
 뉴스 필터 모듈
 - 암호화폐 뉴스 수집 (RSS)

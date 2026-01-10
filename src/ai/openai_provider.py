@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/ai/openai_provider.py
+
 """
 OpenAI GPT Provider
 - OpenAI API를 사용한 매매 판단

@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/main.py
+
 #!/usr/bin/env python3
 """
 coinet 자동매매 봇
@@ -21,23 +24,417 @@ import os
 import sys
 import argparse
 import time
+import json
 from datetime import datetime, timedelta
+from typing import Tuple, Optional, Dict
 
 from dotenv import load_dotenv
 
 # 경로 설정
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from src.ai import get_ai_provider, TradingDecision
+import pyupbit
+
+from src.ai import get_ai_provider, TradingDecision, validate_decision, create_fallback_decision
 from src.ai.base_provider import Action
 from src.market_analyzer import MarketAnalyzer
 from src.trader import Trader
 from src.database import Database
+from src.config import LIVE_TEST_PARAMS
 from src.utils.telegram_bot import TelegramNotifier
 from src.utils.logger import get_logger
 from src.position_manager import PositionManager, ExitReason
 from src.trading_stats import TradingStats
 from src.coin_scanner import CoinScanner
+
+# P0-102: 정합성 검사 실패 시 거래 중지 상태
+_trading_halted = False
+_halt_reason = ""
+
+# 최소 유효 포지션 기준 (5000원 이상)
+MIN_POSITION_VALUE = 5000
+
+# P0-103: 진입 상태 파일 경로
+ENTRY_STATE_FILE = "data/entry_state.json"
+
+# 4시간봉 기준 (초)
+CANDLE_4H_SECONDS = 4 * 60 * 60
+
+
+def get_4h_candle_key(timestamp: datetime = None) -> str:
+    """
+    현재 4시간봉의 시작 시각을 candle_key로 반환 (P0-103)
+
+    4시간봉은 00:00, 04:00, 08:00, 12:00, 16:00, 20:00 에 시작
+    KST 기준으로 계산
+
+    Args:
+        timestamp: 기준 시각 (None이면 현재 시각)
+
+    Returns:
+        str: 4시간봉 시작 시각 (ISO format, 예: "2025-01-09T12:00:00")
+    """
+    if timestamp is None:
+        timestamp = datetime.now()
+
+    # 4시간 단위로 내림
+    hour = timestamp.hour
+    candle_start_hour = (hour // 4) * 4
+
+    candle_start = timestamp.replace(
+        hour=candle_start_hour,
+        minute=0,
+        second=0,
+        microsecond=0
+    )
+
+    return candle_start.isoformat()
+
+
+def get_4h_candle_end(candle_key: str) -> datetime:
+    """
+    4시간봉 종료 시각 계산 (P0-103-R01-01)
+
+    Args:
+        candle_key: 4시간봉 시작 시각 (ISO format)
+
+    Returns:
+        datetime: 4시간봉 종료 시각 (시작 + 4시간)
+    """
+    candle_start = datetime.fromisoformat(candle_key)
+    return candle_start + timedelta(hours=4)
+
+
+def load_entry_state(auto_cleanup: bool = True) -> Dict:
+    """
+    진입 상태 파일 로드 (P0-103-R01-01)
+
+    Args:
+        auto_cleanup: True면 만료된 항목 자동 삭제
+
+    Returns:
+        dict: 심볼별 진입 상태
+        예: {"KRW-BTC": {"candle_key": "...", "created_at": "...", "expires_at": "...", "version": 2}}
+    """
+    if not os.path.exists(ENTRY_STATE_FILE):
+        return {}
+
+    try:
+        with open(ENTRY_STATE_FILE, 'r') as f:
+            state = json.load(f)
+    except Exception as e:
+        print(f"[EntryGuard] 상태 파일 로드 실패: {e}")
+        return {}
+
+    if not auto_cleanup:
+        return state
+
+    # P0-103-R01-01: 만료된 항목 자동 삭제
+    now = datetime.now()
+    expired_symbols = []
+    cleaned_state = {}
+
+    for symbol, data in state.items():
+        expires_at_str = data.get("expires_at")
+
+        # 구버전 데이터 호환성: expires_at 없으면 즉시 만료 처리
+        if not expires_at_str:
+            # 구버전: last_entry_candle_key로 expires_at 계산 시도
+            old_candle_key = data.get("last_entry_candle_key")
+            if old_candle_key:
+                try:
+                    expires_at = get_4h_candle_end(old_candle_key)
+                    expires_at_str = expires_at.isoformat()
+                except:
+                    expires_at_str = None
+
+            if not expires_at_str:
+                print(f"[EntryGuard] 구버전 데이터 만료 처리: {symbol}")
+                expired_symbols.append(symbol)
+                continue
+
+        # 만료 체크
+        try:
+            expires_at = datetime.fromisoformat(expires_at_str)
+            if now >= expires_at:
+                print(f"[EntryGuard] ENTRY_STATE expired -> cleared: {symbol}")
+                print(f"  만료 시각: {expires_at_str}")
+                print(f"  현재 시각: {now.isoformat()}")
+                expired_symbols.append(symbol)
+            else:
+                # 구버전 데이터 업그레이드 (version 필드가 없으면 v1)
+                if data.get("version") is None:
+                    old_candle_key = data.get("last_entry_candle_key", "")
+                    old_time = data.get("last_entry_time", now.isoformat())
+                    upgraded_data = {
+                        "candle_key": old_candle_key,
+                        "created_at": old_time,
+                        "expires_at": expires_at_str,
+                        "reason": "SAME_CANDLE",
+                        "version": 2,
+                    }
+                    cleaned_state[symbol] = upgraded_data
+                    print(f"[EntryGuard] 구버전 데이터 업그레이드: {symbol}")
+                else:
+                    cleaned_state[symbol] = data
+        except Exception as e:
+            print(f"[EntryGuard] 만료 시각 파싱 실패: {symbol}, {e}")
+            expired_symbols.append(symbol)
+
+    # 만료/업그레이드된 항목이 있으면 파일 업데이트
+    if expired_symbols or state != cleaned_state:
+        save_entry_state(cleaned_state)
+
+    return cleaned_state
+
+
+def save_entry_state(state: Dict):
+    """
+    진입 상태 파일 저장 (P0-103)
+
+    Args:
+        state: 저장할 상태 딕셔너리
+    """
+    try:
+        os.makedirs(os.path.dirname(ENTRY_STATE_FILE), exist_ok=True)
+        with open(ENTRY_STATE_FILE, 'w') as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        print(f"[EntryGuard] 상태 파일 저장 실패: {e}")
+
+
+def can_enter_trade(
+    symbol: str,
+    position_manager: PositionManager,
+) -> Tuple[bool, str, Optional[str]]:
+    """
+    진입 가능 여부 판단 (P0-103-R01-01)
+
+    두 가지 조건을 확인:
+    1. 해당 심볼 포지션이 없어야 함
+    2. 동일 4시간봉에서 이미 진입 시도하지 않았어야 함
+
+    Args:
+        symbol: 거래 심볼 (예: KRW-BTC)
+        position_manager: PositionManager 인스턴스
+
+    Returns:
+        tuple: (can_enter: bool, reason: str, candle_key: str)
+        - can_enter: True면 진입 가능
+        - reason: 차단 사유 (ALREADY_IN_POSITION, SAME_CANDLE, 또는 빈 문자열)
+        - candle_key: 현재 4시간봉 키
+    """
+    timestamp = datetime.now()
+    candle_key = get_4h_candle_key(timestamp)
+
+    # 1. 포지션 존재 여부 확인
+    if position_manager.has_position(symbol):
+        reason = "ALREADY_IN_POSITION"
+        print(f"[EntryGuard] 진입 차단: {symbol}")
+        print(f"  사유: {reason}")
+        print(f"  candle_key: {candle_key}")
+        print(f"  timestamp: {timestamp.isoformat()}")
+        return False, reason, candle_key
+
+    # 2. 동일 4시간봉 재진입 확인 (만료된 항목은 자동 삭제됨)
+    entry_state = load_entry_state()
+    if symbol in entry_state:
+        data = entry_state[symbol]
+        # 신버전: candle_key, 구버전 호환: last_entry_candle_key
+        stored_candle_key = data.get("candle_key") or data.get("last_entry_candle_key", "")
+
+        if stored_candle_key == candle_key:
+            reason = "SAME_CANDLE"
+            expires_at = data.get("expires_at", "N/A")
+            created_at = data.get("created_at") or data.get("last_entry_time", "N/A")
+
+            print(f"[EntryGuard] 진입 차단: {symbol}")
+            print(f"  사유: {reason}")
+            print(f"  candle_key: {candle_key}")
+            print(f"  진입 시각: {created_at}")
+            print(f"  해제 예정: {expires_at}")
+            print(f"  현재 시각: {timestamp.isoformat()}")
+            return False, reason, candle_key
+
+    # 진입 가능
+    return True, "", candle_key
+
+
+def record_entry_attempt(symbol: str, candle_key: str, success: bool = True):
+    """
+    진입 시도 기록 (P0-103-R01-01)
+
+    Args:
+        symbol: 거래 심볼
+        candle_key: 4시간봉 키
+        success: 진입 성공 여부 (True면 기록, False면 재시도 허용을 위해 기록 안함)
+    """
+    if not success:
+        # 진입 실패 시 재시도 허용 (candle_key 기록 안함)
+        print(f"[EntryGuard] 진입 실패 - 재시도 허용: {symbol}")
+        return
+
+    timestamp = datetime.now()
+    expires_at = get_4h_candle_end(candle_key)
+
+    # auto_cleanup=False로 로드 (기록 직전이므로 클린업 불필요)
+    entry_state = load_entry_state(auto_cleanup=False)
+
+    entry_state[symbol] = {
+        "candle_key": candle_key,
+        "created_at": timestamp.isoformat(),
+        "expires_at": expires_at.isoformat(),
+        "reason": "SAME_CANDLE",
+        "version": 2,
+    }
+
+    save_entry_state(entry_state)
+    print(f"[EntryGuard] 진입 기록: {symbol}")
+    print(f"  candle_key: {candle_key}")
+    print(f"  해제 예정: {expires_at.isoformat()}")
+
+
+def check_position_sync(
+    symbol: str,
+    trader: Trader,
+    position_manager: PositionManager,
+    notifier: TelegramNotifier = None,
+    dry_run: bool = False,
+) -> tuple:
+    """
+    포지션/잔고 정합성 검사 (P0-102)
+
+    매 사이클 시작 시 내부 포지션 기록과 거래소 실제 잔고를 비교하여
+    불일치 발생 시 거래를 중지합니다.
+
+    Args:
+        symbol: 거래 심볼 (예: KRW-BTC)
+        trader: Trader 인스턴스
+        position_manager: PositionManager 인스턴스
+        notifier: TelegramNotifier 인스턴스 (선택)
+        dry_run: Dry Run 모드 여부
+
+    Returns:
+        tuple: (is_synced: bool, reason: str)
+        - is_synced: 정합성 확인 여부 (True=정상, False=불일치)
+        - reason: 불일치 사유 (정상 시 빈 문자열)
+    """
+    global _trading_halted, _halt_reason
+
+    timestamp = datetime.now().isoformat()
+    logger = get_logger()
+
+    # 내부 포지션 확인
+    has_internal_position = position_manager.has_position(symbol)
+    internal_qty = 0.0
+    if has_internal_position:
+        pos = position_manager.get_position(symbol)
+        internal_qty = pos.quantity if pos else 0.0
+
+    # 거래소 실제 잔고 확인
+    if dry_run:
+        # Dry Run: 내부 포지션 기준으로 검사 (Trader.get_position은 0 반환)
+        # Dry Run에서는 내부 기록만 있으므로 항상 정상으로 간주
+        exchange_qty = internal_qty
+        exchange_value = 0.0
+        has_exchange_position = has_internal_position
+        print(f"[SYNC] Dry Run 모드 - 정합성 검사 스킵 (내부 기록 기준)")
+        return True, ""
+    else:
+        # Live: 실제 거래소 잔고 조회
+        exchange_qty = trader.get_position(symbol)
+        current_price = pyupbit.get_current_price(symbol) or 0
+        exchange_value = exchange_qty * current_price
+        has_exchange_position = exchange_value >= MIN_POSITION_VALUE
+
+    # 케이스 1: 내부 포지션 있음 + 실제 잔고 없음 (유령 포지션)
+    if has_internal_position and not has_exchange_position:
+        reason = (
+            f"유령 포지션 감지: 내부 기록에는 {symbol} 포지션이 있으나 "
+            f"거래소 잔고가 없습니다 (실제: {exchange_qty:.8f}, 가치: {exchange_value:,.0f}원)"
+        )
+
+        print(f"\n{'='*60}")
+        print(f"🚨 [SYNC ERROR] 포지션 정합성 불일치 감지!")
+        print(f"{'='*60}")
+        print(f"  케이스: 유령 포지션 (내부 기록 있음 + 거래소 잔고 없음)")
+        print(f"  symbol: {symbol}")
+        print(f"  internal_position: True (qty={internal_qty:.8f})")
+        print(f"  exchange_quantity: {exchange_qty:.8f}")
+        print(f"  exchange_value: {exchange_value:,.0f}원")
+        print(f"  timestamp: {timestamp}")
+        print(f"  조치: 자동 매매 중지")
+        print(f"{'='*60}\n")
+
+        # 거래 중지 상태 설정
+        _trading_halted = True
+        _halt_reason = reason
+
+        # 로그 기록
+        logger.log_error("포지션 정합성 검사", Exception(reason))
+
+        # 텔레그램 알림
+        if notifier:
+            notifier.send_message(
+                f"🚨 <b>포지션 정합성 불일치 감지!</b>\n\n"
+                f"<b>케이스:</b> 유령 포지션\n"
+                f"<b>심볼:</b> {symbol}\n"
+                f"<b>내부 기록:</b> {internal_qty:.8f}\n"
+                f"<b>거래소 잔고:</b> {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
+                f"⛔️ <b>자동 매매가 중지되었습니다.</b>\n"
+                f"수동 확인 후 positions.json을 정리하거나 봇을 재시작해주세요."
+            )
+
+        return False, reason
+
+    # 케이스 2: 내부 포지션 없음 + 실제 잔고 있음 (미추적 포지션)
+    if not has_internal_position and has_exchange_position:
+        reason = (
+            f"미추적 포지션 감지: 거래소에 {symbol} 잔고가 있으나 "
+            f"내부 기록이 없습니다 (실제: {exchange_qty:.8f}, 가치: {exchange_value:,.0f}원)"
+        )
+
+        print(f"\n{'='*60}")
+        print(f"🚨 [SYNC ERROR] 포지션 정합성 불일치 감지!")
+        print(f"{'='*60}")
+        print(f"  케이스: 미추적 포지션 (내부 기록 없음 + 거래소 잔고 있음)")
+        print(f"  symbol: {symbol}")
+        print(f"  internal_position: False")
+        print(f"  exchange_quantity: {exchange_qty:.8f}")
+        print(f"  exchange_value: {exchange_value:,.0f}원")
+        print(f"  timestamp: {timestamp}")
+        print(f"  조치: 자동 매매 중지")
+        print(f"{'='*60}\n")
+
+        # 거래 중지 상태 설정
+        _trading_halted = True
+        _halt_reason = reason
+
+        # 로그 기록
+        logger.log_error("포지션 정합성 검사", Exception(reason))
+
+        # 텔레그램 알림
+        if notifier:
+            notifier.send_message(
+                f"🚨 <b>포지션 정합성 불일치 감지!</b>\n\n"
+                f"<b>케이스:</b> 미추적 포지션\n"
+                f"<b>심볼:</b> {symbol}\n"
+                f"<b>내부 기록:</b> 없음\n"
+                f"<b>거래소 잔고:</b> {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
+                f"⛔️ <b>자동 매매가 중지되었습니다.</b>\n"
+                f"손절/트레일링 로직이 동작하지 않을 수 있습니다.\n"
+                f"수동으로 매도하거나 포지션을 등록해주세요."
+            )
+
+        return False, reason
+
+    # 정상 상태
+    if has_internal_position:
+        print(f"[SYNC OK] {symbol} 포지션 정합성 확인 (내부: {internal_qty:.8f}, 거래소: {exchange_qty:.8f})")
+    else:
+        print(f"[SYNC OK] {symbol} 포지션 없음 확인")
+
+    return True, ""
 
 
 def print_header(symbol: str, dry_run: bool, ai_provider: str):
@@ -99,6 +496,31 @@ def run_trading_cycle(
 
     print_header(symbol, dry_run, ai.name)
     logger.log_cycle_start(symbol, mode)
+
+    # P0-102: 포지션 정합성 검사 (매 사이클 시작 시)
+    global _trading_halted, _halt_reason
+
+    # 이미 거래 중지 상태인 경우
+    if _trading_halted:
+        print(f"🚫 거래 중단 상태: {_halt_reason}")
+        print("   수동 확인 후 봇을 재시작해주세요.")
+        logger.log_cycle_end("거래 중단 - 정합성 불일치")
+        return
+
+    # 정합성 검사 실행
+    is_synced, sync_error = check_position_sync(
+        symbol=symbol,
+        trader=trader,
+        position_manager=position_manager,
+        notifier=notifier,
+        dry_run=dry_run,
+    )
+
+    if not is_synced:
+        print(f"🚫 거래 중단: 포지션 정합성 불일치")
+        print(f"   사유: {sync_error}")
+        logger.log_cycle_end("거래 중단 - 정합성 불일치")
+        return
 
     # 일일 손실 한도 체크
     trading_allowed, halt_reason = trading_stats.is_trading_allowed()
@@ -214,14 +636,31 @@ def run_trading_cycle(
         indicators.get('price_change_24h', 0),
     )
 
-    # 4. AI 분석 요청
+    # 4. AI 분석 요청 (P0-106: 실패 시 HOLD 폴백)
     print(f"🧠 {ai.name} 분석 요청 중...")
+    ai_failed = False
     try:
         decision: TradingDecision = ai.analyze(context)
+        # P0-106: 응답 스키마 검증 (confidence/amount 클램프)
+        decision = validate_decision(decision, balance=balance)
     except Exception as e:
-        print(f"❌ AI 분석 실패: {e}")
+        # P0-106: AI 실패 시 HOLD로 폴백 (return 금지)
+        error_type = type(e).__name__
+        decision = create_fallback_decision(
+            symbol=symbol,
+            error_type=error_type,
+            error_msg=str(e),
+            provider=ai.name,
+        )
         logger.log_error("AI 분석", e)
-        return
+        ai_failed = True
+
+        # AI 실패 알림 (rate limit은 notifier에서 관리)
+        if notifier:
+            notifier.send_error_alert(
+                f"AI 분석 실패 ({error_type})",
+                f"{symbol} - HOLD로 처리됨"
+            )
 
     logger.log_ai_decision(
         ai.name,
@@ -275,22 +714,51 @@ def run_trading_cycle(
                 )
             return
 
-        # 매수 금액 결정
+        # P0-103: 진입 가드 체크 (포지션 중복 + 동일 4시간봉 재진입 방지)
+        can_enter, guard_reason, candle_key = can_enter_trade(symbol, position_manager)
+        if not can_enter:
+            print(f"⏸️ 진입 가드에 의해 매수 차단됨: {guard_reason}")
+            logger.log_error("진입 가드", Exception(f"{guard_reason} (candle_key={candle_key})"))
+            return
+
+        # 매수 금액 결정 (P1-107: 소액 테스트 상한 적용)
         amount = decision.amount
         if not amount:
             # 기본: 잔고의 50%
             amount = balance * 0.5
 
-        # 최소 금액 체크
-        if amount < 10000:
-            print(f"⏸️ 매수 금액 부족: {amount:,.0f}원 < 10,000원")
-            return
+        # P1-107: 소액 테스트 상한 클램프
+        if LIVE_TEST_PARAMS.get('enabled', False):
+            max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.2)
+            max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', 50000)
+            min_order = LIVE_TEST_PARAMS.get('min_order_krw', 5000)
+
+            # 가용 잔고의 20%와 절대 상한 중 작은 값 적용
+            max_buy_by_ratio = balance * max_buy_ratio
+            max_buy = min(max_buy_by_ratio, max_buy_krw)
+
+            if amount > max_buy:
+                print(f"[P1-107] 매수 금액 클램프: {amount:,.0f}원 → {max_buy:,.0f}원 (잔고 {max_buy_ratio*100:.0f}% 또는 절대상한)")
+                amount = max_buy
+
+            # 최소 금액 체크 (소액 테스트 기준)
+            if amount < min_order:
+                print(f"⏸️ 매수 금액 부족: {amount:,.0f}원 < {min_order:,.0f}원")
+                return
+        else:
+            # 기존 로직: 최소 금액 체크
+            if amount < 10000:
+                print(f"⏸️ 매수 금액 부족: {amount:,.0f}원 < 10,000원")
+                return
 
         print(f"🟢 매수 실행: {amount:,.0f}원")
         result = trader.execute_buy(symbol, amount)
 
         if result.success:
             print(f"✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
+
+            # P0-103: 진입 성공 기록 (동일 4시간봉 재진입 방지)
+            record_entry_attempt(symbol, candle_key, success=True)
 
             # 포지션 기록 (손절 추적용)
             position_manager.open_position(symbol, result.price, result.quantity)
@@ -309,6 +777,8 @@ def run_trading_cycle(
                 )
         else:
             print(f"❌ 매수 실패: {result.message}")
+            # P0-103: 진입 실패 - 재시도 허용 (candle_key 기록 안함)
+            record_entry_attempt(symbol, candle_key, success=False)
             logger.log_trade_execution("BUY", symbol, 0, 0, amount, False, result.message)
             if notifier:
                 notifier.send_error_alert(result.message, "매수 실패")
@@ -432,6 +902,15 @@ def main():
     )
 
     args = parser.parse_args()
+
+    # P1-107: 심볼 enabled 체크 (--symbol 우회 방지)
+    from src.config import SHORT_TRACK_SYMBOLS
+    if args.symbol in SHORT_TRACK_SYMBOLS:
+        if not SHORT_TRACK_SYMBOLS[args.symbol].get('enabled', False):
+            print(f"\n❌ 오류: {args.symbol}은 현재 비활성화 상태입니다.")
+            print(f"   config.py에서 enabled=False로 설정되어 있습니다.")
+            print(f"   활성화된 심볼: {[s for s, c in SHORT_TRACK_SYMBOLS.items() if c.get('enabled')]}")
+            return
 
     # Dry Run 설정
     if args.live:

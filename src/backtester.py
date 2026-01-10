@@ -1,3 +1,6 @@
+# Tag: testfile
+# Path: /Users/hodduk/Documents/git/coinet/src/backtester.py
+
 """
 백테스트 엔진 (Backtester)
 - 과거 데이터로 전략 검증

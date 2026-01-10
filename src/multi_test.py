@@ -1,3 +1,6 @@
+# Tag: debug (삭제 가능 - 멀티 상황 테스트 완료 후 제거)
+# Path: /Users/hodduk/Documents/git/coinet/src/multi_test.py
+
 """
 다양한 상황 백테스트
 1. BTC 2023년 - 바닥 → 회복

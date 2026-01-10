@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/database.py
+
 """
 데이터베이스 관리 모듈
 - OHLCV 데이터 저장/조회

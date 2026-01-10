@@ -1,3 +1,6 @@
+# Tag: debug (삭제 가능 - 청산 분석 완료 후 제거)
+# Path: /Users/hodduk/Documents/git/coinet/src/signal_analysis.py
+
 """
 SIGNAL 청산 분석 스크립트
 - "안 팔았으면 어땠을까?" 시뮬레이션

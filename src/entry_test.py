@@ -1,3 +1,6 @@
+# Tag: debug (삭제 가능 - 백테스트 비교 완료 후 제거)
+# Path: /Users/hodduk/Documents/git/coinet/src/entry_test.py
+
 """
 진입 조건 강화 백테스트 비교
 - 현재: RSI < 40, volume_ratio > 0.8

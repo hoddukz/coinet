@@ -1,3 +1,6 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/telegram_command_bot.py
+
 """
 텔레그램 명령어 봇
 - /stats: 전체 기간별 통계
