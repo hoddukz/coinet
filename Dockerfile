@@ -20,3 +20,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 CMD ["python", "main.py"]
+
+# 6) 10분 주기 실행 (원하는 주기로 변경)
+ENV INTERVAL_SEC=600
+
+CMD ["bash", "-lc", "while true; do python main.py --symbol KRW-BTC; sleep ${INTERVAL_SEC}; done"]
+ 
