@@ -1,0 +1,9 @@
+version: '3.8'
+services:
+  bot:
+    build: .
+    volumes:
+      - .:/app  # 코드를 수정하면 도커 안에도 바로 반영되게 설정
+    environment:
+      - BINANCE_API_KEY=your_key
+      - BINANCE_SECRET=your_secret

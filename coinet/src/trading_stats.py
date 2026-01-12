@@ -1,0 +1,425 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/trading_stats.py
+
+"""
+거래 통계 및 리스크 관리
+- 일일 손실 한도
+- 승률/손익비 추적
+- 성과 기록
+"""
+
+import os
+import json
+from datetime import datetime, date, timedelta
+from dataclasses import dataclass, asdict, field
+from typing import List, Optional
+
+
+@dataclass
+class TradeRecord:
+    """개별 거래 기록"""
+    timestamp: str
+    symbol: str
+    action: str  # BUY, SELL
+    entry_price: float
+    exit_price: float = 0
+    quantity: float = 0
+    pnl: float = 0  # 손익 금액
+    pnl_pct: float = 0  # 손익률
+    exit_reason: str = ""  # ai_signal, stop_loss, trailing_stop
+
+
+@dataclass
+class DailyStats:
+    """일일 통계"""
+    date: str
+    starting_balance: float
+    ending_balance: float = 0
+    total_pnl: float = 0
+    total_pnl_pct: float = 0
+    trade_count: int = 0
+    wins: int = 0
+    losses: int = 0
+    trades: List[dict] = field(default_factory=list)
+
+
+class TradingStats:
+    """
+    거래 통계 관리자
+
+    기능:
+    1. 일일 손실 한도 체크 (-3%)
+    2. 거래 기록 저장
+    3. 승률/손익비 계산
+    """
+
+    def __init__(
+        self,
+        daily_loss_limit: float = 0.03,  # 일일 손실 한도 3%
+        data_file: str = "data/trading_stats.json",
+        initial_balance: float = None,
+    ):
+        self.daily_loss_limit = daily_loss_limit
+        self.data_file = data_file
+        self.initial_balance = initial_balance or float(os.getenv("INITIAL_BALANCE", 500000))
+
+        # 데이터 로드
+        self.daily_stats: dict = {}  # date_str -> DailyStats
+        self.all_trades: List[TradeRecord] = []
+        self._load_data()
+
+    def _load_data(self):
+        """저장된 데이터 로드"""
+        if os.path.exists(self.data_file):
+            try:
+                with open(self.data_file, 'r') as f:
+                    data = json.load(f)
+
+                    # 일일 통계 로드
+                    for date_str, stats in data.get("daily_stats", {}).items():
+                        self.daily_stats[date_str] = stats
+
+                    # 전체 거래 로드
+                    self.all_trades = [
+                        TradeRecord(**t) for t in data.get("all_trades", [])
+                    ]
+
+                print(f"[TradingStats] {len(self.all_trades)}개 거래 기록 로드됨")
+            except Exception as e:
+                print(f"[TradingStats] 데이터 로드 실패: {e}")
+
+    def _save_data(self):
+        """데이터 저장"""
+        try:
+            os.makedirs(os.path.dirname(self.data_file), exist_ok=True)
+            data = {
+                "daily_stats": self.daily_stats,
+                "all_trades": [asdict(t) for t in self.all_trades],
+            }
+            with open(self.data_file, 'w') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            print(f"[TradingStats] 데이터 저장 실패: {e}")
+
+    def _get_today(self) -> str:
+        """오늘 날짜 문자열"""
+        return date.today().isoformat()
+
+    def _get_today_stats(self) -> dict:
+        """오늘 통계 가져오기 (없으면 생성)"""
+        today = self._get_today()
+
+        if today not in self.daily_stats:
+            self.daily_stats[today] = {
+                "date": today,
+                "starting_balance": self.initial_balance,
+                "ending_balance": self.initial_balance,
+                "total_pnl": 0,
+                "total_pnl_pct": 0,
+                "trade_count": 0,
+                "wins": 0,
+                "losses": 0,
+                "trades": [],
+                "trading_halted": False,
+            }
+            self._save_data()
+
+        return self.daily_stats[today]
+
+    def is_trading_allowed(self) -> tuple:
+        """
+        거래 허용 여부 체크
+
+        Returns:
+            (allowed: bool, reason: str)
+        """
+        stats = self._get_today_stats()
+
+        # 이미 거래 중단 상태면
+        if stats.get("trading_halted", False):
+            return False, f"일일 손실 한도 초과로 거래 중단됨 (손실: {stats['total_pnl_pct']*100:.2f}%)"
+
+        # 손실 한도 체크
+        if stats["total_pnl_pct"] <= -self.daily_loss_limit:
+            stats["trading_halted"] = True
+            self._save_data()
+            return False, f"일일 손실 한도 도달 ({stats['total_pnl_pct']*100:.2f}% <= -{self.daily_loss_limit*100:.0f}%)"
+
+        return True, "거래 가능"
+
+    def record_trade(
+        self,
+        symbol: str,
+        entry_price: float,
+        exit_price: float,
+        quantity: float,
+        exit_reason: str,
+    ):
+        """
+        거래 기록
+
+        Args:
+            symbol: 종목
+            entry_price: 진입가
+            exit_price: 청산가
+            quantity: 수량
+            exit_reason: 청산 이유
+        """
+        pnl = (exit_price - entry_price) * quantity
+        pnl_pct = (exit_price - entry_price) / entry_price
+
+        # 거래 기록 생성
+        trade = TradeRecord(
+            timestamp=datetime.now().isoformat(),
+            symbol=symbol,
+            action="SELL",
+            entry_price=entry_price,
+            exit_price=exit_price,
+            quantity=quantity,
+            pnl=pnl,
+            pnl_pct=pnl_pct,
+            exit_reason=exit_reason,
+        )
+
+        self.all_trades.append(trade)
+
+        # 오늘 통계 업데이트
+        stats = self._get_today_stats()
+        stats["trade_count"] += 1
+        stats["total_pnl"] += pnl
+        stats["total_pnl_pct"] = stats["total_pnl"] / stats["starting_balance"]
+        stats["ending_balance"] = stats["starting_balance"] + stats["total_pnl"]
+        stats["trades"].append(asdict(trade))
+
+        if pnl >= 0:
+            stats["wins"] += 1
+        else:
+            stats["losses"] += 1
+
+        self._save_data()
+
+        print(f"[TradingStats] 거래 기록: {symbol} {pnl:+,.0f}원 ({pnl_pct*100:+.2f}%)")
+        print(f"[TradingStats] 오늘 누적: {stats['total_pnl']:+,.0f}원 ({stats['total_pnl_pct']*100:+.2f}%)")
+
+    def get_daily_summary(self) -> dict:
+        """오늘 요약"""
+        stats = self._get_today_stats()
+
+        win_rate = 0
+        if stats["trade_count"] > 0:
+            win_rate = stats["wins"] / stats["trade_count"]
+
+        return {
+            "date": stats["date"],
+            "total_pnl": stats["total_pnl"],
+            "total_pnl_pct": stats["total_pnl_pct"],
+            "trade_count": stats["trade_count"],
+            "wins": stats["wins"],
+            "losses": stats["losses"],
+            "win_rate": win_rate,
+            "trading_halted": stats.get("trading_halted", False),
+        }
+
+    def get_overall_stats(self) -> dict:
+        """전체 기간 통계"""
+        if not self.all_trades:
+            return {
+                "total_trades": 0,
+                "total_pnl": 0,
+                "win_rate": 0,
+                "avg_win": 0,
+                "avg_loss": 0,
+                "profit_factor": 0,
+            }
+
+        wins = [t for t in self.all_trades if t.pnl >= 0]
+        losses = [t for t in self.all_trades if t.pnl < 0]
+
+        total_pnl = sum(t.pnl for t in self.all_trades)
+        win_rate = len(wins) / len(self.all_trades) if self.all_trades else 0
+
+        avg_win = sum(t.pnl for t in wins) / len(wins) if wins else 0
+        avg_loss = sum(t.pnl for t in losses) / len(losses) if losses else 0
+
+        # Profit Factor = 총 수익 / 총 손실
+        total_wins = sum(t.pnl for t in wins)
+        total_losses = abs(sum(t.pnl for t in losses))
+        profit_factor = total_wins / total_losses if total_losses > 0 else float('inf')
+
+        return {
+            "total_trades": len(self.all_trades),
+            "total_pnl": total_pnl,
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate": win_rate,
+            "avg_win": avg_win,
+            "avg_loss": avg_loss,
+            "profit_factor": profit_factor,
+        }
+
+    def print_daily_summary(self):
+        """오늘 요약 출력"""
+        summary = self.get_daily_summary()
+
+        print(f"\n{'='*50}")
+        print(f"📊 오늘의 거래 요약 ({summary['date']})")
+        print(f"{'='*50}")
+        print(f"  총 손익: {summary['total_pnl']:+,.0f}원 ({summary['total_pnl_pct']*100:+.2f}%)")
+        print(f"  거래 횟수: {summary['trade_count']}회")
+        print(f"  승/패: {summary['wins']}/{summary['losses']}")
+        print(f"  승률: {summary['win_rate']*100:.1f}%")
+
+        if summary['trading_halted']:
+            print(f"  ⚠️ 거래 중단됨 (일일 손실 한도 초과)")
+
+        # 손실 한도까지 남은 금액
+        remaining = (self.daily_loss_limit + summary['total_pnl_pct']) * 100
+        print(f"  손실 한도까지: {remaining:.2f}%")
+        print(f"{'='*50}\n")
+
+    def print_overall_stats(self):
+        """전체 통계 출력"""
+        stats = self.get_overall_stats()
+
+        print(f"\n{'='*50}")
+        print(f"📈 전체 거래 통계")
+        print(f"{'='*50}")
+        print(f"  총 거래: {stats['total_trades']}회")
+        print(f"  총 손익: {stats['total_pnl']:+,.0f}원")
+        print(f"  승/패: {stats['wins']}/{stats['losses']}")
+        print(f"  승률: {stats['win_rate']*100:.1f}%")
+        print(f"  평균 수익: {stats['avg_win']:+,.0f}원")
+        print(f"  평균 손실: {stats['avg_loss']:+,.0f}원")
+        print(f"  Profit Factor: {stats['profit_factor']:.2f}")
+        print(f"{'='*50}\n")
+
+    def _get_period_stats(self, start_date: date, end_date: date) -> dict:
+        """특정 기간 통계 계산"""
+        # 해당 기간의 거래 필터링
+        trades_in_period = [
+            t for t in self.all_trades
+            if start_date <= datetime.fromisoformat(t.timestamp).date() <= end_date
+        ]
+
+        if not trades_in_period:
+            return {
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "total_trades": 0,
+                "total_pnl": 0,
+                "wins": 0,
+                "losses": 0,
+                "win_rate": 0,
+                "avg_win": 0,
+                "avg_loss": 0,
+                "profit_factor": 0,
+            }
+
+        wins = [t for t in trades_in_period if t.pnl >= 0]
+        losses = [t for t in trades_in_period if t.pnl < 0]
+
+        total_pnl = sum(t.pnl for t in trades_in_period)
+        win_rate = len(wins) / len(trades_in_period)
+
+        avg_win = sum(t.pnl for t in wins) / len(wins) if wins else 0
+        avg_loss = sum(t.pnl for t in losses) / len(losses) if losses else 0
+
+        total_wins = sum(t.pnl for t in wins)
+        total_losses = abs(sum(t.pnl for t in losses))
+        profit_factor = total_wins / total_losses if total_losses > 0 else float('inf')
+
+        return {
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "total_trades": len(trades_in_period),
+            "total_pnl": total_pnl,
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate": win_rate,
+            "avg_win": avg_win,
+            "avg_loss": avg_loss,
+            "profit_factor": profit_factor,
+        }
+
+    def get_weekly_stats(self) -> dict:
+        """이번 주 통계 (월요일~오늘)"""
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        return self._get_period_stats(monday, today)
+
+    def get_monthly_stats(self) -> dict:
+        """이번 달 통계"""
+        today = date.today()
+        first_day = today.replace(day=1)
+        return self._get_period_stats(first_day, today)
+
+    def get_yearly_stats(self) -> dict:
+        """올해 통계"""
+        today = date.today()
+        first_day = today.replace(month=1, day=1)
+        return self._get_period_stats(first_day, today)
+
+    def get_all_period_stats(self) -> dict:
+        """일/주/월/년 전체 통계"""
+        return {
+            "daily": self.get_daily_summary(),
+            "weekly": self.get_weekly_stats(),
+            "monthly": self.get_monthly_stats(),
+            "yearly": self.get_yearly_stats(),
+            "overall": self.get_overall_stats(),
+        }
+
+    def print_all_stats(self):
+        """전체 기간별 통계 출력"""
+        print(f"\n{'='*60}")
+        print("📊 기간별 거래 통계")
+        print(f"{'='*60}")
+
+        # 일간
+        daily = self.get_daily_summary()
+        print(f"\n📅 오늘 ({daily['date']})")
+        print(f"   거래: {daily['trade_count']}회 | 손익: {daily['total_pnl']:+,.0f}원 ({daily['total_pnl_pct']*100:+.2f}%)")
+        print(f"   승률: {daily['win_rate']*100:.1f}% ({daily['wins']}/{daily['losses']})")
+
+        # 주간
+        weekly = self.get_weekly_stats()
+        print(f"\n📅 이번 주 ({weekly['start_date']} ~ {weekly['end_date']})")
+        print(f"   거래: {weekly['total_trades']}회 | 손익: {weekly['total_pnl']:+,.0f}원")
+        print(f"   승률: {weekly['win_rate']*100:.1f}% ({weekly['wins']}/{weekly['losses']})")
+
+        # 월간
+        monthly = self.get_monthly_stats()
+        print(f"\n📅 이번 달 ({monthly['start_date']} ~ {monthly['end_date']})")
+        print(f"   거래: {monthly['total_trades']}회 | 손익: {monthly['total_pnl']:+,.0f}원")
+        print(f"   승률: {monthly['win_rate']*100:.1f}% ({monthly['wins']}/{monthly['losses']})")
+
+        # 연간
+        yearly = self.get_yearly_stats()
+        print(f"\n📅 올해 ({yearly['start_date']} ~ {yearly['end_date']})")
+        print(f"   거래: {yearly['total_trades']}회 | 손익: {yearly['total_pnl']:+,.0f}원")
+        print(f"   승률: {yearly['win_rate']*100:.1f}% ({yearly['wins']}/{yearly['losses']})")
+
+        # 전체
+        overall = self.get_overall_stats()
+        print(f"\n📅 전체")
+        print(f"   거래: {overall['total_trades']}회 | 손익: {overall['total_pnl']:+,.0f}원")
+        print(f"   승률: {overall['win_rate']*100:.1f}% | PF: {overall['profit_factor']:.2f}")
+
+        print(f"\n{'='*60}\n")
+
+
+# 테스트
+if __name__ == "__main__":
+    stats = TradingStats(data_file="data/test_stats.json")
+
+    # 거래 기록 테스트
+    print("=== 거래 기록 테스트 ===")
+    stats.record_trade("KRW-BTC", 100000000, 103000000, 0.005, "trailing_stop")  # +3%
+    stats.record_trade("KRW-BTC", 100000000, 98000000, 0.005, "stop_loss")       # -2%
+
+    stats.print_daily_summary()
+    stats.print_overall_stats()
+
+    # 거래 허용 체크
+    allowed, reason = stats.is_trading_allowed()
+    print(f"거래 허용: {allowed}, 이유: {reason}")

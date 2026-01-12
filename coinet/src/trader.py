@@ -1,0 +1,527 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/trader.py
+
+"""
+Trader
+- 업비트 API를 통한 실제 주문 실행
+- Dry Run 모드 지원
+"""
+
+import os
+import time
+from typing import Dict, Any, Optional, Tuple
+from datetime import datetime
+from dataclasses import dataclass
+
+import pyupbit
+
+
+@dataclass
+class TradeResult:
+    """거래 결과"""
+    success: bool
+    order_type: str  # BUY, SELL
+    symbol: str
+    price: float          # 실제 평균 체결가 (Live) 또는 조회 시점 가격 (Dry Run)
+    quantity: float       # 실제 체결 수량 (Live) 또는 예상 수량 (Dry Run)
+    amount: float         # 총 금액
+    fee: float
+    message: str
+    timestamp: datetime
+    is_dry_run: bool = False
+    uuid: Optional[str] = None  # 주문 UUID (Live 전용)
+
+    def __str__(self):
+        status = "[DRY RUN] " if self.is_dry_run else ""
+        return f"{status}{self.order_type} {self.symbol}: {self.quantity:.8f} @ {self.price:,.0f}원"
+
+
+class Trader:
+    """
+    트레이더
+
+    환경변수:
+        UPBIT_ACCESS_KEY: 업비트 Access Key
+        UPBIT_SECRET_KEY: 업비트 Secret Key
+        DRY_RUN: true/false (기본: true)
+    """
+
+    def __init__(
+        self,
+        access_key: str = None,
+        secret_key: str = None,
+        dry_run: bool = None,
+    ):
+        self.access_key = access_key or os.getenv("UPBIT_ACCESS_KEY")
+        self.secret_key = secret_key or os.getenv("UPBIT_SECRET_KEY")
+
+        # dry_run 설정 (기본값: True - 안전을 위해)
+        if dry_run is None:
+            dry_run_env = os.getenv("DRY_RUN", "true").lower()
+            self.dry_run = dry_run_env in ("true", "1", "yes")
+        else:
+            self.dry_run = dry_run
+
+        # 업비트 객체 초기화
+        self.upbit = None
+        if not self.dry_run:
+            if not self.access_key or not self.secret_key:
+                raise ValueError("실거래 모드에서는 UPBIT_ACCESS_KEY와 UPBIT_SECRET_KEY가 필요합니다.")
+            self.upbit = pyupbit.Upbit(self.access_key, self.secret_key)
+
+        # 거래 기록
+        self.trade_history = []
+
+        # 설정
+        self.min_buy_amount = 10000  # 최소 매수 금액
+        self.min_sell_amount = 5000  # 최소 매도 금액
+        self.fee_rate = 0.0005  # 수수료 0.05%
+
+        # 체결 조회 설정
+        self.fill_timeout = 5.0       # 체결 조회 최대 대기 시간 (초)
+        self.fill_poll_interval = 0.3  # 폴링 간격 (초)
+
+    def _fetch_fill_info(
+        self,
+        uuid: str,
+        side: str,
+    ) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+        """
+        주문 UUID 기반 체결 내역 조회 (폴링)
+
+        Args:
+            uuid: 주문 UUID
+            side: 'BUY' 또는 'SELL'
+
+        Returns:
+            (avg_price, filled_qty, fail_reason)
+            - 성공 시: (평균 체결가, 체결 수량, None)
+            - 실패 시: (None, None, 실패 사유)
+        """
+        start_time = time.time()
+        elapsed = 0
+
+        while elapsed < self.fill_timeout:
+            try:
+                order_info = self.upbit.get_order(uuid)
+
+                if order_info is None:
+                    elapsed = time.time() - start_time
+                    time.sleep(self.fill_poll_interval)
+                    continue
+
+                state = order_info.get('state', '')
+
+                # 체결 완료 상태 확인
+                if state in ['done', 'cancel']:
+                    filled_qty = float(order_info.get('executed_volume', 0))
+
+                    # trades 배열에서 체결 금액 합계 계산
+                    trades = order_info.get('trades', [])
+                    if trades:
+                        total_funds = sum(float(t.get('funds', 0)) for t in trades)
+                        avg_price = total_funds / filled_qty if filled_qty > 0 else 0
+                    else:
+                        # trades가 없으면 executed_funds 시도 (fallback)
+                        exec_funds = float(order_info.get('executed_funds', 0))
+                        if exec_funds > 0 and filled_qty > 0:
+                            avg_price = exec_funds / filled_qty
+                        else:
+                            avg_price = 0
+
+                    if filled_qty > 0 and avg_price > 0:
+                        latency_ms = int((time.time() - start_time) * 1000)
+                        print(f"[Trader] 체결 확인: uuid={uuid}, avg_price={avg_price:,.0f}, "
+                              f"filled_qty={filled_qty:.8f}, latency={latency_ms}ms")
+                        return (avg_price, filled_qty, None)
+                    else:
+                        return (None, None, f"체결 수량 또는 가격 없음 (state={state})")
+
+                # 아직 체결 중
+                elapsed = time.time() - start_time
+                time.sleep(self.fill_poll_interval)
+
+            except Exception as e:
+                return (None, None, f"체결 조회 예외: {str(e)}")
+
+        return (None, None, f"체결 조회 타임아웃 ({self.fill_timeout}초)")
+
+    def execute_buy(self, symbol: str, amount: float) -> TradeResult:
+        """
+        시장가 매수
+
+        Args:
+            symbol: 종목 (예: "KRW-BTC")
+            amount: 매수 금액 (원화)
+
+        Returns:
+            TradeResult: 거래 결과
+        """
+        timestamp = datetime.now()
+
+        # 최소 금액 체크
+        if amount < self.min_buy_amount:
+            return TradeResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=0,
+                quantity=0,
+                amount=amount,
+                fee=0,
+                message=f"최소 매수 금액 미달: {amount:,.0f}원 < {self.min_buy_amount:,}원",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+            )
+
+        # 현재가 조회
+        current_price = pyupbit.get_current_price(symbol)
+        if not current_price:
+            return TradeResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=0,
+                quantity=0,
+                amount=amount,
+                fee=0,
+                message=f"현재가 조회 실패: {symbol}",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+            )
+
+        # 수수료 계산
+        fee = amount * self.fee_rate
+        actual_amount = amount - fee
+        quantity = actual_amount / current_price
+
+        if self.dry_run:
+            # Dry Run 모드
+            result = TradeResult(
+                success=True,
+                order_type="BUY",
+                symbol=symbol,
+                price=current_price,
+                quantity=quantity,
+                amount=amount,
+                fee=fee,
+                message="[DRY RUN] 매수 시뮬레이션 완료",
+                timestamp=timestamp,
+                is_dry_run=True,
+            )
+            self._log_trade(result)
+            return result
+
+        # 실제 주문
+        try:
+            order = self.upbit.buy_market_order(symbol, amount)
+
+            if order and 'uuid' in order:
+                order_uuid = order['uuid']
+
+                # 체결 정보 조회 (P0-101: 실제 체결가/수량 확보)
+                avg_price, filled_qty, fail_reason = self._fetch_fill_info(order_uuid, 'BUY')
+
+                if avg_price is None or filled_qty is None:
+                    # 체결 조회 실패 → 매매 실패로 처리 (포지션 기록 방지)
+                    print(f"[Trader] 체결 조회 실패: {fail_reason}")
+                    result = TradeResult(
+                        success=False,
+                        order_type="BUY",
+                        symbol=symbol,
+                        price=current_price,  # 폴백용 조회가
+                        quantity=0,
+                        amount=amount,
+                        fee=0,
+                        message=f"매수 주문 후 체결 확인 실패: {fail_reason}",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        uuid=order_uuid,
+                    )
+                    self._log_trade(result)
+                    return result
+
+                # 체결 성공: 실제 체결가/수량 사용
+                actual_amount = avg_price * filled_qty
+                actual_fee = actual_amount * self.fee_rate
+
+                result = TradeResult(
+                    success=True,
+                    order_type="BUY",
+                    symbol=symbol,
+                    price=avg_price,       # 실제 평균 체결가
+                    quantity=filled_qty,   # 실제 체결 수량
+                    amount=actual_amount,
+                    fee=actual_fee,
+                    message=f"매수 완료 (주문번호: {order_uuid})",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    uuid=order_uuid,
+                )
+            else:
+                result = TradeResult(
+                    success=False,
+                    order_type="BUY",
+                    symbol=symbol,
+                    price=current_price,
+                    quantity=0,
+                    amount=amount,
+                    fee=0,
+                    message=f"매수 실패: {order}",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                )
+
+            self._log_trade(result)
+            return result
+
+        except Exception as e:
+            return TradeResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=current_price,
+                quantity=0,
+                amount=amount,
+                fee=0,
+                message=f"매수 오류: {str(e)}",
+                timestamp=timestamp,
+                is_dry_run=False,
+            )
+
+    def execute_sell(self, symbol: str, quantity: float = None, sell_all: bool = False) -> TradeResult:
+        """
+        시장가 매도
+
+        Args:
+            symbol: 종목 (예: "KRW-BTC")
+            quantity: 매도 수량 (None이면 전량 매도)
+            sell_all: 전량 매도 여부
+
+        Returns:
+            TradeResult: 거래 결과
+        """
+        timestamp = datetime.now()
+
+        # 현재가 조회
+        current_price = pyupbit.get_current_price(symbol)
+        if not current_price:
+            return TradeResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=0,
+                quantity=0,
+                amount=0,
+                fee=0,
+                message=f"현재가 조회 실패: {symbol}",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+            )
+
+        # 보유 수량 확인
+        if sell_all or quantity is None:
+            quantity = self.get_position(symbol)
+
+        if quantity <= 0:
+            return TradeResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=current_price,
+                quantity=0,
+                amount=0,
+                fee=0,
+                message=f"매도할 수량이 없습니다: {symbol}",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+            )
+
+        # 금액 계산
+        amount = quantity * current_price
+        fee = amount * self.fee_rate
+
+        # 최소 금액 체크
+        if amount < self.min_sell_amount:
+            return TradeResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=current_price,
+                quantity=quantity,
+                amount=amount,
+                fee=0,
+                message=f"최소 매도 금액 미달: {amount:,.0f}원 < {self.min_sell_amount:,}원",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+            )
+
+        if self.dry_run:
+            # Dry Run 모드
+            result = TradeResult(
+                success=True,
+                order_type="SELL",
+                symbol=symbol,
+                price=current_price,
+                quantity=quantity,
+                amount=amount,
+                fee=fee,
+                message="[DRY RUN] 매도 시뮬레이션 완료",
+                timestamp=timestamp,
+                is_dry_run=True,
+            )
+            self._log_trade(result)
+            return result
+
+        # 실제 주문
+        try:
+            order = self.upbit.sell_market_order(symbol, quantity)
+
+            if order and 'uuid' in order:
+                order_uuid = order['uuid']
+
+                # 체결 정보 조회 (P0-101: 실제 체결가/수량 확보)
+                avg_price, filled_qty, fail_reason = self._fetch_fill_info(order_uuid, 'SELL')
+
+                if avg_price is None or filled_qty is None:
+                    # 체결 조회 실패 → 매매 실패로 처리
+                    print(f"[Trader] 체결 조회 실패: {fail_reason}")
+                    result = TradeResult(
+                        success=False,
+                        order_type="SELL",
+                        symbol=symbol,
+                        price=current_price,  # 폴백용 조회가
+                        quantity=quantity,
+                        amount=0,
+                        fee=0,
+                        message=f"매도 주문 후 체결 확인 실패: {fail_reason}",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        uuid=order_uuid,
+                    )
+                    self._log_trade(result)
+                    return result
+
+                # 체결 성공: 실제 체결가/수량 사용
+                actual_amount = avg_price * filled_qty
+                actual_fee = actual_amount * self.fee_rate
+
+                result = TradeResult(
+                    success=True,
+                    order_type="SELL",
+                    symbol=symbol,
+                    price=avg_price,       # 실제 평균 체결가
+                    quantity=filled_qty,   # 실제 체결 수량
+                    amount=actual_amount,
+                    fee=actual_fee,
+                    message=f"매도 완료 (주문번호: {order_uuid})",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    uuid=order_uuid,
+                )
+            else:
+                result = TradeResult(
+                    success=False,
+                    order_type="SELL",
+                    symbol=symbol,
+                    price=current_price,
+                    quantity=quantity,
+                    amount=0,
+                    fee=0,
+                    message=f"매도 실패: {order}",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                )
+
+            self._log_trade(result)
+            return result
+
+        except Exception as e:
+            return TradeResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=current_price,
+                quantity=quantity,
+                amount=0,
+                fee=0,
+                message=f"매도 오류: {str(e)}",
+                timestamp=timestamp,
+                is_dry_run=False,
+            )
+
+    def get_balance(self, currency: str = "KRW") -> float:
+        """원화 잔고 조회"""
+        if self.dry_run:
+            # Dry Run 모드에서는 환경변수 또는 기본값 사용
+            return float(os.getenv("DRY_RUN_BALANCE", 500000))
+
+        try:
+            balances = self.upbit.get_balances()
+            for b in balances:
+                if b['currency'] == currency:
+                    return float(b['balance'])
+            return 0
+        except Exception as e:
+            print(f"잔고 조회 실패: {e}")
+            return 0
+
+    def get_position(self, symbol: str) -> float:
+        """보유 수량 조회"""
+        currency = symbol.replace("KRW-", "")
+
+        if self.dry_run:
+            # Dry Run 모드에서는 0 반환 (가상 포지션은 별도 관리 필요)
+            return 0
+
+        try:
+            balances = self.upbit.get_balances()
+            for b in balances:
+                if b['currency'] == currency:
+                    return float(b['balance'])
+            return 0
+        except Exception as e:
+            print(f"포지션 조회 실패: {e}")
+            return 0
+
+    def get_holdings(self) -> Dict[str, float]:
+        """전체 보유 현황 조회"""
+        if self.dry_run:
+            return {}
+
+        try:
+            balances = self.upbit.get_balances()
+            holdings = {}
+            for b in balances:
+                if b['currency'] != 'KRW' and float(b['balance']) > 0:
+                    symbol = f"KRW-{b['currency']}"
+                    holdings[symbol] = float(b['balance'])
+            return holdings
+        except Exception as e:
+            print(f"보유 현황 조회 실패: {e}")
+            return {}
+
+    def _log_trade(self, result: TradeResult):
+        """거래 기록"""
+        self.trade_history.append(result)
+        print(f"{'🟢' if result.order_type == 'BUY' else '🔴'} {result}")
+
+    def get_trade_history(self) -> list:
+        """거래 기록 반환"""
+        return self.trade_history
+
+
+if __name__ == "__main__":
+    # 테스트 (Dry Run 모드)
+    trader = Trader(dry_run=True)
+
+    print(f"Dry Run 모드: {trader.dry_run}")
+    print(f"잔고: {trader.get_balance():,}원")
+
+    # 매수 테스트
+    result = trader.execute_buy("KRW-BTC", 100000)
+    print(f"매수 결과: {result}")
+
+    # 매도 테스트 (포지션 없어서 실패할 것)
+    result = trader.execute_sell("KRW-BTC")
+    print(f"매도 결과: {result}")

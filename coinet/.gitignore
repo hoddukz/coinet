@@ -1,0 +1,44 @@
+# API 키 및 환경 변수
+keys/
+.env
+
+# 데이터베이스
+data/
+*.db
+*.sqlite
+
+# 백테스트 결과
+backtest_result.csv
+equity_curve.csv
+
+# 로그 파일
+logs/
+*.log
+
+# Python 캐시
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# 가상환경
+venv/
+env/
+ENV/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Jupyter Notebook (향후)
+.ipynb_checkpoints/
+
+# 테스트 커버리지
+.coverage
+htmlcov/
