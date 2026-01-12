@@ -916,11 +916,23 @@ def main():
     if args.live:
         dry_run = False
         print("\n⚠️  경고: 실거래 모드로 실행됩니다!")
-        print("⚠️  실제 돈이 거래됩니다. 계속하시겠습니까? (y/N)")
-        confirm = input().strip().lower()
-        if confirm != 'y':
-            print("취소됨.")
-            return
+
+        # P1-501: LIVE_CONFIRM 환경변수로 비대화형 승인 지원
+        live_confirm = os.getenv("LIVE_CONFIRM", "").strip().lower()
+        if live_confirm in ("y", "yes", "true", "1"):
+            print("✅ LIVE_CONFIRM 환경변수로 실거래 확인 자동 승인")
+        else:
+            print("⚠️  실제 돈이 거래됩니다. 계속하시겠습니까? (y/N)")
+            try:
+                confirm = input().strip().lower()
+                if confirm != 'y':
+                    print("취소됨.")
+                    return
+            except EOFError:
+                print("\n❌ 무인 환경에서는 LIVE_CONFIRM 환경변수가 필요합니다.")
+                print("   .env 파일에 LIVE_CONFIRM=yes 를 추가하거나")
+                print("   docker run -e LIVE_CONFIRM=yes 옵션을 사용하세요.")
+                return
     elif args.dry_run:
         dry_run = True
     else:

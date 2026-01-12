@@ -145,6 +145,33 @@ python main.py [옵션]
 
 ---
 
+## Docker 무인 환경 실거래
+
+Docker detached 모드(`-d`)에서는 STDIN이 없으므로 `--live` 단독 실행 시 프로세스가 종료됩니다.
+무인 운용 실거래는 **`LIVE_CONFIRM=yes` 환경변수가 반드시 필요**합니다.
+
+### 환경변수 설정 (.env)
+```bash
+# 무인 환경 실거래 승인
+LIVE_CONFIRM=yes
+```
+
+### Docker 실행 예시
+```bash
+# 방법 1: .env 파일에 LIVE_CONFIRM=yes 설정 후 실행
+docker run -d --env-file .env coinet python main.py --live --loop
+
+# 방법 2: -e 옵션으로 직접 지정
+docker run -d -e LIVE_CONFIRM=yes --env-file .env coinet python main.py --live --loop
+```
+
+### 주의
+- `LIVE_CONFIRM` 없이 Docker detached + `--live` 실행 시 자동으로 종료됩니다.
+- 로컬 터미널에서는 기존대로 y/N 대화형 확인이 작동합니다.
+- `LIVE_CONFIRM=yes`는 실거래 진입에 대한 **명시적 동의**입니다.
+
+---
+
 ## 로그 확인
 
 ```bash
