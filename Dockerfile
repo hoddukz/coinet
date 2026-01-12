@@ -19,19 +19,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # 5. 소스 복사
 COPY . .
 
-<<<<<<< HEAD
-CMD ["python", "main.py"]
-
-# 6) 10분 주기 실행 (원하는 주기로 변경)
-ENV INTERVAL_SEC=600
-
-CMD ["bash", "-lc", "while true; do python main.py --symbol KRW-BTC; sleep ${INTERVAL_SEC}; done"]
- 
-=======
 # 6. 실행 주기 (초 단위, 기본 10분)
 ENV INTERVAL_SEC=600
 
 # 7. 무한 실행 루프 (실전/장기 테스트용)
 CMD ["bash", "-lc", "while true; do python coinet/main.py --symbol KRW-BTC; sleep ${INTERVAL_SEC}; done"]
-
->>>>>>> b4b1b8f (NAS: unify repo (remove nested git), docker runtime fixes)
