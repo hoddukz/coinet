@@ -66,10 +66,28 @@ class MarketAnalyzer:
 
         # DB가 비어있으면 pyupbit에서 직접 가져오기
         if df.empty:
-            print(f"[MarketAnalyzer] DB 데이터 없음, pyupbit에서 직접 수집: {self.symbol}")
+            print(f"[MarketAnalyzer] ⚠️ DB가 비어있습니다, pyupbit에서 직접 수집: {self.symbol}")
             df = self._fetch_live_data(count=200)
             if df is None or df.empty:
                 raise ValueError(f"데이터가 없습니다: {self.symbol}")
+
+            # P1-502: DB에 수집된 데이터 영속 저장
+            try:
+                data_list = []
+                for _, row in df.iterrows():
+                    data_list.append({
+                        'timestamp': str(row['timestamp']),
+                        'symbol': self.symbol,
+                        'open': float(row['open']),
+                        'high': float(row['high']),
+                        'low': float(row['low']),
+                        'close': float(row['close']),
+                        'volume': float(row['volume'])
+                    })
+                saved_rows = self.db.insert_ohlcv(data_list)
+                print(f"[MarketAnalyzer] ✅ DB 저장 완료: saved_rows={saved_rows}, symbol={self.symbol}")
+            except Exception as e:
+                print(f"[MarketAnalyzer] ⚠️ DB 저장 실패 (분석은 계속): {e}")
 
         # 3. 지표 계산
         df = self._calculate_indicators(df)
