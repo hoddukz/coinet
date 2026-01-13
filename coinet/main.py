@@ -884,17 +884,24 @@ def run_trading_cycle(
         print(f"  ai_action=HOLD")
         print("=" * 50)
 
-        # P1-503: BudgetContext 로그 (참고용)
+        # P1-503/P1-504: BudgetContext 로그 (참고용)
         max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.5) if LIVE_TEST_PARAMS.get('enabled', False) else 0.5
         max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', balance) if LIVE_TEST_PARAMS.get('enabled', False) else balance
+        min_order = LIVE_TEST_PARAMS.get('min_order_krw', 5000) if LIVE_TEST_PARAMS.get('enabled', False) else 10000
         effective_buy = min(balance * max_buy_ratio, max_buy_krw)
+        limit_applied = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
+        can_buy = effective_buy >= min_order
+
         print("\n[BudgetContext]")
         print(f"  total_krw={balance:,.0f}")
         print(f"  max_buy_ratio={max_buy_ratio}")
         print(f"  max_buy_krw={max_buy_krw:,.0f}")
-        print(f"  effective_buy_krw={effective_buy:,.0f} (if BUY)")
+        print(f"  effective_buy_krw={effective_buy:,.0f}")
+        print(f"  min_order_krw={min_order:,.0f}")
+        print(f"  limit_applied={limit_applied}")
+        print(f"  can_buy={can_buy}")
 
-        # P1-503: HOLD_SUMMARY 로그
+        # P1-503/P1-504: HOLD_SUMMARY 로그
         hold_reasons = []
         trend = indicators.get('trend', 'N/A')
         if trend == 'DOWNTREND':
@@ -908,6 +915,9 @@ def run_trading_cycle(
             hold_reasons.append("RSI_OVERSOLD")
         if ai_failed:
             hold_reasons.append("AI_FALLBACK")
+        # P1-504: 예산 부족 사유 추가
+        if not can_buy:
+            hold_reasons.append(f"INSUFFICIENT_KRW(<{min_order})")
         if not hold_reasons:
             hold_reasons.append("AI_DECISION")
 
