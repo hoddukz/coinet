@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# 파일명 예시:
-#   scripts/run_dry.sh   (DRY RUN)
-#   scripts/run_live.sh  (LIVE)
-# 공통 전제:
-#   - /volume2/data1/my_project/coinet 에서 실행
-#   - .env 파일 존재 (UPBIT/GEMINI 키 등 포함)
-#   - 이미지: coinet:latest
+# coinet runner (NAS)
+# - DRY:  ./run.sh dry
+# - LIVE: ./run.sh live
+# - STOP: ./run.sh stop
+# - LOGS: ./run.sh logs
+#
+# Overrides (shell):
+#   SYMBOL=KRW-BTC INTERVAL_SEC=1800 ./run.sh live
 
 set -euo pipefail
 
@@ -15,20 +16,27 @@ DATA_DIR="${PROJECT_DIR}/data"
 LOGS_DIR="${PROJECT_DIR}/logs"
 IMAGE="coinet:latest"
 NAME="coinet"
+
+# Shell-level defaults (do NOT rely on .env parsing here)
 SYMBOL="${SYMBOL:-KRW-BTC}"
-INTERVAL_SEC="${INTERVAL_SEC:-600}"
+INTERVAL_SEC="${INTERVAL_SEC:-1800}"   # default: 30 minutes
 
 usage() {
   cat <<EOF
 Usage:
-  $0 dry   # DRY RUN 컨테이너 실행
-  $0 live  # LIVE(실거래) 컨테이너 실행
-  $0 stop  # 컨테이너 중지/삭제
-  $0 logs  # 최근 로그 보기
+  $0 dry    # DRY RUN container (loop)
+  $0 live   # LIVE container (loop)
+  $0 stop   # stop/remove container
+  $0 logs   # show recent logs
 
-Env overrides:
+Overrides (shell):
   SYMBOL=KRW-BTC
-  INTERVAL_SEC=600
+  INTERVAL_SEC=1800
+
+Notes:
+- This script does NOT source .env (safe with inline comments).
+- .env is passed to the container via --env-file only.
+- Avoid defining INTERVAL_SEC inside .env to prevent duplicates.
 EOF
 }
 
@@ -44,59 +52,63 @@ stop_container() {
 }
 
 show_logs() {
-  sudo docker logs --tail 120 "$NAME" || true
+  sudo docker logs --tail 200 "$NAME" || true
 }
 
-run_dry() {
-  require_env_file
-  stop_container
-
-  echo "[INFO] Starting DRY RUN container..."
-  echo "       SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"
-
-  sudo docker run -d --name "$NAME" --restart unless-stopped \
-    --env-file "$ENV_FILE" \
-    -e INTERVAL_SEC="$INTERVAL_SEC" \
-    -v "$DATA_DIR":/app/data \
-    -v "$LOGS_DIR":/app/logs \
-    --network host \
-    "$IMAGE" \
-    bash -lc "while true; do python coinet/main.py --dry-run --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
-
-  echo "[INFO] DRY RUN started: $NAME"
+# Optional: ensure dirs exist
+ensure_dirs() {
+  sudo mkdir -p "$DATA_DIR" "$LOGS_DIR" >/dev/null 2>&1 || true
+  # Do not chmod aggressively here; keep minimal touch.
 }
 
-run_live() {
+run_container_loop() {
+  local mode="$1"   # "dry" or "live"
+
   require_env_file
+  ensure_dirs
   stop_container
 
-  # LIVE_CONFIRM은 .env에 있어야 함 (P1-501)
-  if ! grep -qE '^[[:space:]]*LIVE_CONFIRM[[:space:]]*=' "$ENV_FILE"; then
-    echo "[ERROR] LIVE_CONFIRM is missing in $ENV_FILE" >&2
-    echo "        Add: LIVE_CONFIRM=yes" >&2
+  local python_args=""
+  if [[ "$mode" == "dry" ]]; then
+    python_args="--dry-run"
+  elif [[ "$mode" == "live" ]]; then
+    python_args="--live"
+    # LIVE_CONFIRM must exist in .env (P1-501)
+    if ! grep -qE '^[[:space:]]*LIVE_CONFIRM[[:space:]]*=' "$ENV_FILE"; then
+      echo "[ERROR] LIVE_CONFIRM is missing in $ENV_FILE" >&2
+      echo "        Add: LIVE_CONFIRM=yes" >&2
+      exit 1
+    fi
+  else
+    echo "[ERROR] invalid mode: $mode" >&2
     exit 1
   fi
 
-  echo "[INFO] Starting LIVE container..."
+  echo "[INFO] Starting ${mode^^} container..."
   echo "       SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"
-  echo "       (Make sure MAX_BUY_RATIO / MAX_BUY_KRW are set as intended in .env)"
+  if [[ "$mode" == "live" ]]; then
+    echo "       (Make sure MAX_BUY_RATIO / MAX_BUY_KRW are set as intended in .env)"
+  fi
 
+  # NOTE:
+  # - INTERVAL_SEC is injected ONCE (single source of truth: this script).
+  # - .env is passed as-is to the container (keys, risk params, etc.).
   sudo docker run -d --name "$NAME" --restart unless-stopped \
     --env-file "$ENV_FILE" \
-    -e INTERVAL_SEC="$INTERVAL_SEC" \
+    -e "INTERVAL_SEC=$INTERVAL_SEC" \
     -v "$DATA_DIR":/app/data \
     -v "$LOGS_DIR":/app/logs \
     --network host \
     "$IMAGE" \
-    bash -lc "while true; do python coinet/main.py --live --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
+    bash -lc "while true; do python coinet/main.py ${python_args} --symbol '$SYMBOL'; sleep \"\${INTERVAL_SEC}\"; done"
 
-  echo "[INFO] LIVE started: $NAME"
+  echo "[INFO] ${mode^^} started: $NAME"
 }
 
 cmd="${1:-}"
 case "$cmd" in
-  dry)  run_dry ;;
-  live) run_live ;;
+  dry)  run_container_loop "dry" ;;
+  live) run_container_loop "live" ;;
   stop) stop_container; echo "[INFO] stopped: $NAME" ;;
   logs) show_logs ;;
   *) usage; exit 1 ;;
