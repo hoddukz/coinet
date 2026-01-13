@@ -40,7 +40,7 @@ from src.ai.base_provider import Action
 from src.market_analyzer import MarketAnalyzer
 from src.trader import Trader
 from src.database import Database
-from src.config import LIVE_TEST_PARAMS
+from src.config import LIVE_TEST_PARAMS, RISK_PARAMS
 from src.utils.telegram_bot import TelegramNotifier
 from src.utils.logger import get_logger
 from src.position_manager import PositionManager, ExitReason
@@ -721,6 +721,20 @@ def run_trading_cycle(
             logger.log_error("진입 가드", Exception(f"{guard_reason} (candle_key={candle_key})"))
             return
 
+        # P1-503: DecisionContext 로그 (BUY 진입 직전)
+        ma5 = indicators.get('MA5')
+        ma20 = indicators.get('MA20')
+        ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        print("\n" + "=" * 50)
+        print("[DecisionContext]")
+        print(f"  mode={'DRY' if dry_run else 'LIVE'}")
+        print(f"  trend={indicators.get('trend', 'N/A')}")
+        print(f"  ma_alignment={ma_alignment}")
+        print(f"  rsi={indicators.get('RSI', 0):.1f}")
+        print(f"  news_block={news_blocked}")
+        print(f"  entry_guard=ALLOW")
+        print("=" * 50)
+
         # 매수 금액 결정 (P1-107: 소액 테스트 상한 적용)
         amount = decision.amount
         if not amount:
@@ -747,9 +761,33 @@ def run_trading_cycle(
                 return
         else:
             # 기존 로직: 최소 금액 체크
+            max_buy_ratio = 0.5  # 기본값
+            max_buy_krw = balance  # 제한 없음
             if amount < 10000:
                 print(f"⏸️ 매수 금액 부족: {amount:,.0f}원 < 10,000원")
                 return
+
+        # P1-503: BudgetContext 로그
+        effective_limit = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
+        print("\n[BudgetContext]")
+        print(f"  total_krw={balance:,.0f}")
+        print(f"  max_buy_ratio={max_buy_ratio}")
+        print(f"  max_buy_krw={max_buy_krw:,.0f}")
+        print(f"  effective_buy_krw={amount:,.0f}")
+        print(f"  limit_applied={effective_limit}")
+
+        # P1-503: BUY_PREVIEW 로그
+        current_price = context.current_price
+        expected_qty = amount / current_price if current_price > 0 else 0
+        stop_loss_pct = RISK_PARAMS.get('stop_loss_pct', 0.02)
+        take_profit_pct = RISK_PARAMS.get('take_profit_pct', 0.05)
+        print("\n[BUY_PREVIEW]")
+        print(f"  price={current_price:,.0f}")
+        print(f"  qty={expected_qty:.8f}")
+        print(f"  krw={amount:,.0f}")
+        print(f"  stop_loss=-{stop_loss_pct*100:.0f}%")
+        print(f"  take_profit=+{take_profit_pct*100:.0f}%")
+        print()
 
         print(f"🟢 매수 실행: {amount:,.0f}원")
         result = trader.execute_buy(symbol, amount)
@@ -833,6 +871,51 @@ def run_trading_cycle(
                 notifier.send_error_alert(result.message, "매도 실패")
 
     else:  # HOLD
+        # P1-503: DecisionContext 로그 (HOLD)
+        ma5 = indicators.get('MA5')
+        ma20 = indicators.get('MA20')
+        ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        print("\n" + "=" * 50)
+        print("[DecisionContext]")
+        print(f"  mode={'DRY' if dry_run else 'LIVE'}")
+        print(f"  trend={indicators.get('trend', 'N/A')}")
+        print(f"  ma_alignment={ma_alignment}")
+        print(f"  rsi={indicators.get('RSI', 0):.1f}")
+        print(f"  ai_action=HOLD")
+        print("=" * 50)
+
+        # P1-503: BudgetContext 로그 (참고용)
+        max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.5) if LIVE_TEST_PARAMS.get('enabled', False) else 0.5
+        max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', balance) if LIVE_TEST_PARAMS.get('enabled', False) else balance
+        effective_buy = min(balance * max_buy_ratio, max_buy_krw)
+        print("\n[BudgetContext]")
+        print(f"  total_krw={balance:,.0f}")
+        print(f"  max_buy_ratio={max_buy_ratio}")
+        print(f"  max_buy_krw={max_buy_krw:,.0f}")
+        print(f"  effective_buy_krw={effective_buy:,.0f} (if BUY)")
+
+        # P1-503: HOLD_SUMMARY 로그
+        hold_reasons = []
+        trend = indicators.get('trend', 'N/A')
+        if trend == 'DOWNTREND':
+            hold_reasons.append("TREND_DOWN")
+        if ma_alignment == 'BEARISH':
+            hold_reasons.append("MA_BEARISH")
+        rsi_val = indicators.get('RSI', 50)
+        if rsi_val > 70:
+            hold_reasons.append("RSI_OVERBOUGHT")
+        elif rsi_val < 30:
+            hold_reasons.append("RSI_OVERSOLD")
+        if ai_failed:
+            hold_reasons.append("AI_FALLBACK")
+        if not hold_reasons:
+            hold_reasons.append("AI_DECISION")
+
+        print("\n[HOLD_SUMMARY]")
+        print(f"  reason={' + '.join(hold_reasons)}")
+        print(f"  confidence={decision.confidence:.0%}")
+        print()
+
         print("⏸️ 관망 (HOLD) - 거래 없음")
 
     logger.log_cycle_end()
