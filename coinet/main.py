@@ -46,6 +46,26 @@ from src.utils.logger import get_logger
 from src.position_manager import PositionManager, ExitReason
 from src.trading_stats import TradingStats
 from src.coin_scanner import CoinScanner
+from src.error_reporter import save_error_report, install_excepthook, reset_cycle_flag
+
+# P1-507: 에러 리포트용 글로벌 컨텍스트
+_error_context = {
+    "mode": "UNKNOWN",
+    "symbol": "",
+    "name": os.getenv("NAME", "coinet"),
+    "balance": 0,
+    "holdings": {},
+    "current_price": 0,
+    "last_action": None,
+    "decision_context": {},
+    "budget_context": {},
+}
+
+
+def get_error_context():
+    """excepthook에서 사용할 컨텍스트 반환"""
+    return _error_context.copy()
+
 
 # P0-102: 정합성 검사 실패 시 거래 중지 상태
 _trading_halted = False
@@ -466,10 +486,18 @@ def run_trading_cycle(
     4. AI 분석 요청
     5. 매매 결정 실행
     """
+    global _error_context
+
+    # P1-507: 사이클 시작 - 에러 리포트 중복 방지 플래그 리셋
+    reset_cycle_flag()
 
     # 로거 초기화
     logger = get_logger()
     mode = "DRY RUN" if dry_run else "LIVE"
+
+    # P1-507: 에러 컨텍스트 업데이트
+    _error_context["mode"] = mode
+    _error_context["symbol"] = symbol
 
     # 포지션 매니저 초기화
     if position_manager is None:
@@ -542,6 +570,10 @@ def run_trading_cycle(
     balance = trader.get_balance()
     holdings = trader.get_holdings()
     position = trader.get_position(symbol)
+
+    # P1-507: 에러 컨텍스트 업데이트
+    _error_context["balance"] = balance
+    _error_context["holdings"] = holdings
 
     print(f"💰 보유 원화: {balance:,.0f}원")
     if position > 0:
@@ -622,6 +654,7 @@ def run_trading_cycle(
 
     # 지표 요약
     indicators = context.indicators
+    _error_context["current_price"] = context.current_price  # P1-507
     print(f"  현재가: {context.current_price:,.0f}원")
     print(f"  RSI: {indicators.get('RSI', 'N/A'):.1f}")
     print(f"  추세: {indicators.get('trend', 'N/A')}")
@@ -725,6 +758,16 @@ def run_trading_cycle(
         ma5 = indicators.get('MA5')
         ma20 = indicators.get('MA20')
         ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        # P1-507: 에러 컨텍스트 업데이트
+        _error_context["decision_context"] = {
+            "mode": "DRY" if dry_run else "LIVE",
+            "trend": indicators.get('trend', 'N/A'),
+            "ma_alignment": ma_alignment,
+            "rsi": indicators.get('RSI', 0),
+            "news_block": news_blocked,
+            "entry_guard": "ALLOW",
+        }
+        _error_context["last_action"] = "BUY"
         print("\n" + "=" * 50)
         print("[DecisionContext]")
         print(f"  mode={'DRY' if dry_run else 'LIVE'}")
@@ -769,6 +812,14 @@ def run_trading_cycle(
 
         # P1-503: BudgetContext 로그
         effective_limit = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
+        # P1-507: 에러 컨텍스트 업데이트
+        _error_context["budget_context"] = {
+            "total_krw": balance,
+            "max_buy_ratio": max_buy_ratio,
+            "max_buy_krw": max_buy_krw,
+            "effective_buy_krw": amount,
+            "limit_applied": effective_limit,
+        }
         print("\n[BudgetContext]")
         print(f"  total_krw={balance:,.0f}")
         print(f"  max_buy_ratio={max_buy_ratio}")
@@ -875,6 +926,15 @@ def run_trading_cycle(
         ma5 = indicators.get('MA5')
         ma20 = indicators.get('MA20')
         ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        # P1-507: 에러 컨텍스트 업데이트
+        _error_context["decision_context"] = {
+            "mode": "DRY" if dry_run else "LIVE",
+            "trend": indicators.get('trend', 'N/A'),
+            "ma_alignment": ma_alignment,
+            "rsi": indicators.get('RSI', 0),
+            "ai_action": "HOLD",
+        }
+        _error_context["last_action"] = "HOLD"
         print("\n" + "=" * 50)
         print("[DecisionContext]")
         print(f"  mode={'DRY' if dry_run else 'LIVE'}")
@@ -937,6 +997,9 @@ def run_trading_cycle(
 
 def main():
     """메인 함수"""
+    # P1-507: uncaught exception 자동 저장용 excepthook 설치
+    install_excepthook(context_provider=get_error_context)
+
     # 환경변수 로드
     load_dotenv()
 
@@ -1189,6 +1252,9 @@ def main():
                 break
             except Exception as e:
                 print(f"\n❌ 오류 발생: {e}")
+                # P1-507: 에러 리포트 저장
+                import sys
+                save_error_report(type(e), e, sys.exc_info()[2], context=get_error_context())
                 notifier.send_error_alert(str(e), "메인 루프")
                 print(f"⏰ {args.interval}분 후 재시도...")
                 time.sleep(args.interval * 60)
