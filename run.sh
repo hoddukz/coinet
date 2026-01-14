@@ -17,6 +17,7 @@ PROJECT_DIR="/volume2/data1/my_project/coinet"
 ENV_FILE="${PROJECT_DIR}/.env"
 DATA_DIR="${PROJECT_DIR}/data"
 LOGS_DIR="${PROJECT_DIR}/logs"
+CODE_DIR="${PROJECT_DIR}/coinet"   # ✅ 추가: 호스트 코드 디렉토리(coinet/main.py가 있는 경로)
 IMAGE="coinet:latest"
 NAME="${NAME:-coinet}"
 
@@ -44,6 +45,36 @@ EOF
 require_env_file() {
   if [[ ! -f "$ENV_FILE" ]]; then
     echo "[ERROR] ENV file not found: $ENV_FILE" >&2
+    exit 1
+  fi
+}
+
+# ✅ 추가: 컨테이너에서 실행할 코드(호스트)를 읽을 수 있는지 사전 점검
+# - 현재 장애는 /app/coinet/main.py 가 root:root 0700 이라 non-root 실행 시 Permission denied 발생
+# - 해결책: 호스트 ${CODE_DIR}를 /app/coinet 로 read-only 마운트하여 권한을 호스트 기준으로 통제
+# - 단, 호스트 파일도 0700이면 동일 문제 발생 가능 → 여기서 즉시 감지하고 안내 후 종료
+require_code_readable() {
+  if [[ ! -d "$CODE_DIR" ]]; then
+    echo "[ERROR] CODE_DIR not found: $CODE_DIR" >&2
+    echo "        Expected: ${PROJECT_DIR}/coinet (contains main.py)" >&2
+    exit 1
+  fi
+
+  if [[ ! -f "${CODE_DIR}/main.py" ]]; then
+    echo "[ERROR] main.py not found: ${CODE_DIR}/main.py" >&2
+    exit 1
+  fi
+
+  # 최소 요구: 읽기 가능 + 디렉토리 접근 가능
+  # (컨테이너는 --user 로 실행될 수 있으므로, 너무 빡빡한 권한(0700)은 실전에서 문제가 됨)
+  if [[ ! -r "${CODE_DIR}/main.py" ]]; then
+    echo "[ERROR] main.py is not readable: ${CODE_DIR}/main.py" >&2
+    echo "        Fix (recommended): chmod 755 ${CODE_DIR}/main.py" >&2
+    exit 1
+  fi
+  if [[ ! -x "${CODE_DIR}" ]]; then
+    echo "[ERROR] CODE_DIR is not searchable (execute bit missing): ${CODE_DIR}" >&2
+    echo "        Fix (recommended): chmod 755 ${CODE_DIR}" >&2
     exit 1
   fi
 }
@@ -125,12 +156,14 @@ run_container_loop() {
 
   require_env_file
   load_env_vars
+  require_code_readable   # ✅ 추가: 코드 권한/존재 점검
   stop_container
 
   mkdir -p "$DATA_DIR" "$LOGS_DIR"
 
   echo "[INFO] Starting ${mode^^} container..."
   echo "       NAME=$NAME  SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"
+  echo "       CODE_DIR=$CODE_DIR  -> /app/coinet (read-only mount)"
   echo "       (Make sure MAX_BUY_RATIO / MAX_BUY_KRW are set as intended in .env)"
 
   # --env-file로 대부분 주입하고, INTERVAL_SEC는 "딱 1번만" 명시적으로 -e로 오버라이드
@@ -145,6 +178,7 @@ run_container_loop() {
     -e "INTERVAL_SEC=$INTERVAL_SEC" \
     -v "$DATA_DIR":/app/data \
     -v "$LOGS_DIR":/app/logs \
+    -v "$CODE_DIR":/app/coinet:ro \
     --network host \
     "$IMAGE" \
     bash -lc "while true; do python coinet/main.py ${py_flag} --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
@@ -190,4 +224,3 @@ case "$cmd" in
   ""|help|-h|--help) usage ;;
   *) usage; exit 1 ;;
 esac
-
