@@ -25,6 +25,7 @@ import sys
 import argparse
 import time
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 
@@ -47,6 +48,7 @@ from src.position_manager import PositionManager, ExitReason
 from src.trading_stats import TradingStats
 from src.coin_scanner import CoinScanner
 from src.error_reporter import save_error_report, install_excepthook, reset_cycle_flag
+from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -739,6 +741,45 @@ def run_trading_cycle(
         # 뉴스 필터로 차단된 경우
         if news_blocked:
             print("⏸️ 뉴스 필터에 의해 매수 차단됨")
+
+            # P1-509: 뉴스 차단 이벤트 계측
+            try:
+                # effective_buy_krw 계산 (차단되지 않았다면 주문했을 금액)
+                blocked_amount = decision.amount if decision.amount else balance * 0.5
+                if LIVE_TEST_PARAMS.get('enabled', False):
+                    max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.2)
+                    max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', 50000)
+                    blocked_amount = min(blocked_amount, balance * max_buy_ratio, max_buy_krw)
+                min_order_krw = LIVE_TEST_PARAMS.get('min_order_krw', 5000) if LIVE_TEST_PARAMS.get('enabled', False) else 10000
+
+                # MA alignment 계산
+                ma5 = indicators.get('MA5')
+                ma20 = indicators.get('MA20')
+                ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+
+                # 뉴스 카운트
+                news_count_total = len(news_result.news_items) if news_result.news_items else 0
+                # news_result.reason에서 악재 건수 추출 (예: "악재 뉴스 2건 감지")
+                neg_match = re.search(r'(\d+)건', news_result.reason)
+                news_count_negative = int(neg_match.group(1)) if neg_match else news_count_total
+
+                # 추적기에 기록
+                tracker = get_news_block_tracker()
+                tracker.record_block(
+                    symbol=symbol,
+                    effective_buy_krw=blocked_amount,
+                    min_order_krw=min_order_krw,
+                    news_count_total=news_count_total,
+                    news_count_negative=news_count_negative,
+                    decision_confidence=decision.confidence if decision.confidence else 0,
+                    trend=indicators.get('trend', 'N/A'),
+                    rsi=indicators.get('RSI', 0),
+                    ma_alignment=ma_alignment,
+                    block_reason=news_result.reason,
+                )
+            except Exception as e:
+                print(f"[P1-509] 뉴스 차단 계측 실패 (무시): {e}")
+
             if notifier:
                 notifier.send_message(
                     f"📰 <b>뉴스 필터 발동</b>\n\n"

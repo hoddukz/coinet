@@ -182,6 +182,61 @@ build_report() {
     echo "(no trading_stats.json found)"
   fi
   echo ""
+
+  # P1-509: 뉴스 필터 차단 통계
+  local news_blocked="${ROOT_DIR}/data/news_blocked_events.json"
+  echo "[5] News Filter – BUY Block Summary (P1-509)"
+  echo "------------------------------------------------------------"
+  if [[ -f "$news_blocked" ]]; then
+    # Python으로 통계 계산 (jq보다 정확한 날짜 필터링 가능)
+    python3 - "$news_blocked" "$SINCE_HOURS" <<'PYEOF' 2>/dev/null || {
+import sys
+import json
+from datetime import datetime, timedelta
+
+events_file = sys.argv[1]
+hours = int(sys.argv[2]) if len(sys.argv) > 2 else 24
+
+try:
+    with open(events_file, 'r') as f:
+        events = json.load(f)
+except:
+    events = []
+
+cutoff = (datetime.now() - timedelta(hours=hours)).isoformat()
+filtered = [e for e in events if e.get('timestamp', '') >= cutoff]
+
+if not filtered:
+    print(f"- period: last {hours}h")
+    print("- blocked_by_news: 0")
+    print("- total_blocked_krw: ₩0")
+else:
+    blocked_krw = [e.get('effective_buy_krw', 0) for e in filtered]
+    total = sum(blocked_krw)
+    avg = total / len(filtered)
+    print(f"- period: last {hours}h")
+    print(f"- blocked_by_news: {len(filtered)}")
+    print(f"- total_blocked_krw: ₩{total:,.0f}")
+    print(f"- avg_blocked_krw: ₩{avg:,.0f}")
+    print(f"- min/max_blocked_krw: ₩{min(blocked_krw):,.0f} / ₩{max(blocked_krw):,.0f}")
+PYEOF
+      # Python 실패 시 fallback (jq)
+      if command -v jq >/dev/null 2>&1; then
+        local count
+        count=$(jq 'length' "$news_blocked" 2>/dev/null || echo "0")
+        echo "- blocked_events_total: ${count}"
+        echo "(run with Python for detailed stats)"
+      else
+        echo "(Python/jq not available for stats)"
+      fi
+    }
+  else
+    echo "- period: last ${SINCE_HOURS}h"
+    echo "- blocked_by_news: 0"
+    echo "- total_blocked_krw: ₩0"
+    echo "(no news_blocked_events.json found)"
+  fi
+  echo ""
 }
 
 # ---------- execute ----------
