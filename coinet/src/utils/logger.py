@@ -167,9 +167,20 @@ class TradingLogger:
         self.trading_logger.info(f"{'='*50}")
 
     def log_error(self, context: str, error: Exception):
-        """에러 로그"""
+        """에러 로그 (실제 예외/장애용)"""
+        import sys
         self.error_logger.error(f"{context} | {type(error).__name__}: {error}")
-        self.debug_logger.exception(f"{context} | 상세 정보")
+        # P1-514: 예외 컨텍스트가 있을 때만 traceback 출력 (NoneType: None 방지)
+        exc_info = sys.exc_info()
+        if exc_info[0] is not None:
+            self.debug_logger.exception(f"{context} | 상세 정보")
+        else:
+            self.debug_logger.error(f"{context} | {type(error).__name__}: {error}")
+
+    def log_policy_block(self, context: str, reason: str, details: str = ""):
+        """정책 차단 로그 (INFO 레벨 - EntryGuard, INSUFFICIENT_KRW 등)"""
+        detail_str = f" | {details}" if details else ""
+        self.trading_logger.info(f"{context} | 차단: {reason}{detail_str}")
 
     def log_debug(self, message: str):
         """디버그 로그"""

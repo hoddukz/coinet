@@ -792,7 +792,8 @@ def run_trading_cycle(
         can_enter, guard_reason, candle_key = can_enter_trade(symbol, position_manager)
         if not can_enter:
             print(f"⏸️ 진입 가드에 의해 매수 차단됨: {guard_reason}")
-            logger.log_error("진입 가드", Exception(f"{guard_reason} (candle_key={candle_key})"))
+            # P1-514: 정책 차단은 ERROR가 아닌 INFO로 기록
+            logger.log_policy_block("EntryGuard", guard_reason, f"candle_key={candle_key}")
             return
 
         # P1-503: DecisionContext 로그 (BUY 진입 직전)

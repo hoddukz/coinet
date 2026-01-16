@@ -125,10 +125,14 @@ build_report() {
   echo "============================================================"
   echo ""
 
-  # 1) 에러/예외/레이트리밋
+  # 1) 에러/예외/레이트리밋 (P1-514: 실제 장애 중심 필터)
   echo "[1] Errors / Exceptions / Rate limits"
   echo "------------------------------------------------------------"
-  echo "$LOGS" | grep -Eai "ERROR|Exception|Traceback|429|timeout|rate limit|할당량|quota" | tail -n 200 || true
+  # P1-514: 운영 장애성 이벤트 중심 필터 + EntryGuard 정책 차단 제외
+  echo "$LOGS" \
+    | grep -Eai "ERROR|Exception|Traceback|PermissionError|429|503|timeout|rate limit|할당량|quota|RESOURCE_EXHAUSTED|UNAVAILABLE|write failed" \
+    | grep -v "EntryGuard.*차단" \
+    | tail -n 200 || true
   echo ""
 
   # 2) HOLD 이유 빈도(최근 24h)
