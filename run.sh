@@ -144,6 +144,18 @@ require_live_confirm() {
   fi
 }
 
+# ✅ 권한 자가치유: Synology에서 root 생성물 섞일 때 재발 방지
+fix_runtime_perms() {
+  # 디렉토리 보장
+  sudo mkdir -p "$DATA_DIR" "$LOGS_DIR"
+
+  # 소유권을 실행 유저로 정렬
+  sudo chown -R "$(id -u)":"$(id -g)" "$DATA_DIR" "$LOGS_DIR" 2>/dev/null || true
+
+  # 최소 권한 보장
+  sudo chmod -R u+rwX,g+rwX "$DATA_DIR" "$LOGS_DIR" 2>/dev/null || true
+}
+
 run_container_loop() {
   local mode="$1"   # dry or live
   local py_flag     # --dry-run or --live
@@ -159,7 +171,7 @@ run_container_loop() {
   require_code_readable   # ✅ 추가: 코드 권한/존재 점검
   stop_container
 
-  mkdir -p "$DATA_DIR" "$LOGS_DIR"
+  fix_runtime_perms
 
   echo "[INFO] Starting ${mode^^} container..."
   echo "       NAME=$NAME  SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"
