@@ -10,29 +10,100 @@
 
 ## 오류/수정사항/해야할 작업
 
-### 테스트 미완료
-- [ ] P1-501: NAS 테스트 (TC5.1, TC5.3 - LIVE_CONFIRM 환경변수)
-- [ ] P1-502: NAS 테스트 (rowcount, mtime 검증 - DB seed 저장)
-- [ ] P1-507: NAS 테스트 (에러 리포트 저장 확인)
+### 확인 필요
+- [ ] P1-509: 뉴스 차단 계측 데이터 축적 확인 (24h 후 daily_report 검증)
+- [ ] NAS 컨테이너 재시작 필요 (sudo 권한 문제로 SSH 자동화 불가)
 
 ### 후속 작업 후보 (미착수)
-- [ ] P1-509: Ollama Provider Skeleton (비활성 상태로 뼈대만)
-- [ ] P1-510: LLM 결과 정규화 레이어 (action enum 강제, confidence clamp)
-- [ ] P1-511: LLM 비교 로그 (Gemini vs Local, DRY RUN only)
+- [ ] P1-5XX: Ollama Provider Skeleton (비활성 상태로 뼈대만)
+- [ ] P1-5XX: LLM 결과 정규화 레이어 (action enum 강제, confidence clamp)
+- [ ] P1-5XX: LLM 비교 로그 (Gemini vs Local, DRY RUN only)
 - [ ] 에러 리포트 텔레그램 즉시 전송 기능
 - [ ] 로그 로테이션/삭제 정책
+
+### 의도적 보류 항목 (Backlog)
+
+아래는 **의도적으로 미루기로 합의된 항목**들이다.
+
+#### 1. 뉴스 필터 완화 관련
+
+**(a) 옵션 2: Soft Gate (비율 감점 매수)**
+- 상태: 보류
+- 이유: 전략 변경에 해당 → 백테스트/데이터 없이 위험
+- 재개 조건: 뉴스 차단 빈도 vs 실제 수익 기회 상관관계 데이터 확보 후 (최소 1~2주 계측 데이터 필요)
+- 핵심: "위험하면 약하게 들어간다" (의사결정 단계 변경)
+
+**(b) 옵션 3: 마이크로 BUY**
+- 상태: 보류 (1회성 검증용 후보)
+- 이유: 테스트 구멍이 정책으로 굳어질 위험
+- 재개 조건: end-to-end 파이프라인 검증이 필요할 때 단 1회
+- 핵심: 실행 단계 예외, 지속 사용 금지
+
+#### 2. 뉴스 필터 Hard / Soft 분리 (옵션 4)
+- 상태: 보류 (중기 설계)
+- 이유: 구조 설계 작업, 당장 수익/안정성에 영향 없음
+- 재개 조건: Soft Gate를 도입하기로 결정된 이후
+- 핵심: Hard = 무조건 차단, Soft = 감점/비율 조정
+
+#### 3. run.sh 관련 확장 작업
+- 상태: 보류
+- 이유: 현재 운영 안정, 정책/계측은 코드 레벨에서 충분
+- 보류된 아이디어: 관측 모드 플래그 (NEWS_FILTER_MODE=observe), 테스트/운영 phase 분리
+- 재개 조건: 운영 모드가 2개 이상으로 갈 때
+
+#### 4. Gemini / LLM 관련 추가 정리
+- 상태: 보류
+- 이유: P1-308으로 Provider 확장 대비 구조 정비 완료 (실사용은 Gemini 고정), 지금은 안정성 > 확장성
+- 보류 항목: 로컬 LLM 전환, LLM 장애 시 리포트 표현 개선
+
+### 현재 진행 중 (Active)
+- **옵션 1: 계측 강화 (P1-509/P1-510)** - 로그 축적 중
+- 뉴스 차단 로그 축적
+- 매수 차단 금액 / 빈도 / 신뢰도 기록
+- 정책 변경 없이 관측 지속
 
 ---
 
 ## 날짜별 작업 내역
 
-### 2026-01-14 (오늘)
-- **P1-508-R01-00**: LLM Provider 확장 대비 구조 정비
+### 2026-01-16
+- **P1-512**: database.py ORDER BY 버그 수정 (Critical)
+  - 문제: `ORDER BY timestamp ASC LIMIT 100` → 가장 오래된 100개 반환
+  - 원인: DB에 223개 데이터 중 오래된 100개만 사용 → 48시간 동결된 시세 데이터
+  - 수정: 서브쿼리로 최신 N개 선택 후 시간순 정렬
+  - 상태: 완료 (0d49b99)
+
+- **run.sh**: fix_runtime_perms() 권한 자가치유 추가
+  - Synology root 생성물 권한 문제 사전 방지
+  - 상태: 완료 (0d49b99)
+
+- **워크오더 카테고리 재배정** (10개 파일)
+  - P0-101~104 → P0-201~204 (2XX Exchange)
+  - P0-105~106 → P0-305~306 (3XX AI/Decision)
+  - P1-501 → P1-101 (1XX Runtime)
+  - P1-502 → P1-402 (4XX Data/DB)
+  - P1-508 → P1-308 (3XX AI/Decision)
+  - 상태: 완료 (0d49b99)
+
+- **P1-509**: 뉴스 필터 차단 계측 강화
+  - `news_block_tracker.py` 신규: 차단 이벤트 JSON 저장
+  - `main.py` 수정: 뉴스 차단 시 계측 로직 추가
+  - `daily_report.sh` 수정: [5] News Filter 통계 섹션 추가
+  - 상태: 완료 (0d49b99)
+
+- **P1-510**: 뉴스 필터 차단 계측 유지 및 데이터 축적 단계 고정
+  - 코드 변경 없는 운영 정책 고정/관측 단계 선언용 문서 작업
+  - 정책 변경 없이 데이터 수집만 진행
+  - 의사결정 보류 항목 문서화 (Soft Gate, Micro BUY 등)
+  - 상태: 완료 (문서화)
+
+### 2026-01-14
+- **P1-308**: LLM Provider 확장 대비 구조 정비 (구 P1-508)
   - `disabled_provider.py` 신규 생성 (항상 HOLD 반환)
   - `__init__.py` 수정: `LLM_PROVIDER` 환경변수 지원, `disabled` 옵션 추가
   - `.env.example` 수정: 미래 LLM 설정 주석 추가 (OLLAMA_BASE_URL 등)
   - Provider 선택 우선순위: 파라미터 → LLM_PROVIDER → AI_PROVIDER → gemini
-  - 상태: ✅ 완료 (커밋 대기)
+  - 상태: 완료 (0d49b99)
 
 ### 2026-01-13
 - **P1-507**: 에러 발생 즉시 Error Report 저장
@@ -40,14 +111,14 @@
   - `sys.excepthook` + `threading.excepthook` 설치
   - 민감정보 화이트리스트 필터링
   - 저장 경로: `logs/errors/YYYYMM/error_*.log`
-  - 상태: ✅ 완료 (83ebb87)
+  - 상태: 완료 (83ebb87)
 
 - **P1-506**: daily_report.sh 개선 - 크론/수동 모드 분리
   - 기본 실행: 콘솔 출력만 (옵션 안내 포함)
   - `--save-only`: 저장만 (크론용)
   - `--save`: 저장 + 콘솔 출력
   - 저장 경로: `logs/reports/daily/YYYYMM/`
-  - 상태: ✅ 완료 (30d6f8f)
+  - 상태: 완료 (30d6f8f)
 
 - **P1-504**: 운영 안정성 및 관측성 강화 묶음
   - `scripts/` 디렉토리 생성 및 스크립트 이동
@@ -56,23 +127,23 @@
   - `migrate_ohlcv_pk.py` DB 스키마 마이그레이션
   - `rebuild.sh` Docker 재빌드 스크립트
   - HOLD BudgetContext 로그 강화 (min_order, can_buy, INSUFFICIENT_KRW)
-  - 상태: ✅ 완료 (d2856d8)
+  - 상태: 완료 (d2856d8)
 
 - **P1-503**: LIVE 운용 관측 가시성 강화
   - DecisionContext 로그 추가 (mode, trend, ma_alignment, rsi)
   - BudgetContext 로그 추가 (total_krw, max_buy_ratio, limit_applied)
   - BUY_PREVIEW / HOLD_SUMMARY 로그 추가
-  - 상태: ✅ 완료 (d4dcaf1)
+  - 상태: 완료 (d4dcaf1)
 
 ### 2026-01-12
-- **P1-502**: DB empty fallback 시 OHLCV 영속 저장
+- **P1-402**: DB empty fallback 시 OHLCV 영속 저장 (구 P1-502)
   - `market_analyzer.py` 수정: DB 비어있을 때 수집 데이터 저장
-  - 상태: ✅ 완료 (64af96e)
+  - 상태: 완료 (64af96e)
 
-- **P1-501**: LIVE_CONFIRM 환경변수 비대화형 승인 지원
+- **P1-101**: LIVE_CONFIRM 환경변수 비대화형 승인 지원 (구 P1-501)
   - Docker detached 모드 지원
   - EOFError 안전 처리
-  - 상태: ✅ 완료 (b2ae2bc)
+  - 상태: 완료 (b2ae2bc)
 
 - Dockerfile merge conflict 해결
 - docker 명령어 오류로 생성된 쓰레기 파일 삭제
@@ -81,26 +152,129 @@
 - P0 패치 완료 및 P1-107 live test 설정
 - Dockerfile 주기 실행 추가 (10분 간격)
 
-### 2025-12-30
-- 전략 최적화 완료 및 dry-run 테스트
-- BudgetManager 추가 (4:3:3 포트폴리오)
-- 포트폴리오 구조 40/30/30으로 변경
-- 트레일링 스탑 추가
-- 크래시 필터 포함 트레이딩 봇 핵심 모듈 추가
+### 2025-01-09
+- **P1-107**: 소액 실전 운용 플랜 설정 (운영 체크리스트/중단 기준)
+  - config.py: LIVE_TEST_PARAMS 추가 (max_buy_krw=20,000원, min_order_krw=5,000원)
+  - main.py: 매수 금액 클램프 로직 추가
+  - 실행 명령어: `python3 main.py --live --loop --interval 30`
+  - 상태: 완료
+
+- **P0-306 (구 P0-106)**: AI 분석 실패 시 HOLD 폴백 및 안전한 사이클 지속 처리
+  - validate_decision(): confidence 클램프(0~1), amount 검증
+  - create_fallback_decision(): HOLD 생성 + 민감 정보 마스킹
+  - main.py: AI 예외 시 return 제거, HOLD로 처리하고 사이클 계속
+  - 상태: 완료
+
+- **P0-305 (구 P0-105)**: 지표 계산 NaN/inf 방어 및 신호 생성 안전화
+  - calculate_indicators(): RSI loss=0 클램프, volume_ma=0 클램프, inf→유한값 치환
+  - _validate_indicators(): 핵심 지표 NaN/inf 검증 헬퍼 함수 추가
+  - check_signal(): 무효 지표 시 HOLD 반환 + reason/invalid 플래그
+  - 상태: 완료
+
+- **P0-204 (구 P0-104)**: 트레일링 스탑 설정 충돌 제거 및 SSOT 정립
+  - config.py: `trailing_start_pct` → `trailing_activation_pct` 명칭 통일
+  - position_manager.py: config.RISK_PARAMS에서 직접 참조
+  - 최종 설정: 트레일링 활성화 +2%, 고점 대비 -2% 청산
+  - 상태: 완료
+
+- **P0-203 (구 P0-103)**: 중복 매수 방지: 포지션 가드 + 동일 4시간봉 재진입 차단
+  - can_enter_trade(): 진입 가드 함수 (포지션 + 동일봉 체크)
+  - record_entry_attempt(): 진입 시도 기록 (영구 저장)
+  - data/entry_state.json: 진입 상태 영구 저장 파일
+  - 상태: 완료
+
+- **P0-202 (구 P0-102)**: 포지션/잔고 정합성 동기화 구현 및 테스트
+  - check_position_sync() 함수 추가
+  - 매 사이클 시작 시 내부 포지션 vs 거래소 잔고 비교
+  - 불일치 감지 시 거래 중지 + 텔레그램 알림
+  - 상태: 완료
+
+- **P0-201 (구 P0-101)**: 체결가/체결수량 기반 포지션 기록 구현
+  - `_fetch_fill_info()` 함수로 UUID 기반 체결 정보 폴링
+  - Live 테스트: 매수/매도 2회 정상 동작
+  - 상태: 완료
+
+- **로직 검증 및 P0 이슈 도출**
+  - P0 (치명적) 6개, P1 (중요) 4개, P2 (개선) 3개 확인
+  - 문서: `docs/LOGIC_REVIEW_PROMPT.md`
+  - 상태: 완료
+
+### 2024-12-30
+- 드라이런 통합 테스트 (BTC/ETH 매수, 익절/손절 확인)
+- BudgetManager 방화벽 구현 (숏 트랙 40% 제한)
+- 포트폴리오 4:3:3 구조 확정 (숏 40% + 롱 30% + 예비금 30%)
+- 다양한 상황 백테스트 (BTC/ETH 양호, SOL 제외 결정)
+- RSI 진입 조건 강화 (40 → 35)
+- 슬리피지 최적화 (0.2% → 0.1%)
 
 ### 2025-12-29
 - 첫 커밋: 로컬 환경 설정
 
 ---
 
+## 참고 정보
+
+### 백테스트 최종 결과
+
+| 코인 | 수익률 | 승률 | MDD | 거래 |
+|------|--------|------|-----|------|
+| BTC | +13.28% | 56.2% | 6.36% | 16회 |
+| ETH | +21.32% | 52.2% | 7.7% | 23회 |
+
+### 핵심 설정값
+
+```python
+# 전략
+RSI_BUY_THRESHOLD = 35
+RSI_SELL_THRESHOLD = 70
+STOP_LOSS = 2%
+TAKE_PROFIT = 5%
+TRAILING_START = 2%
+TRAILING_STOP = 2%
+
+# 비용
+FEE_RATE = 0.05%
+SLIPPAGE = 0.1%
+
+# 배분
+SHORT_TRACK = 40%  # BTC 60% + ETH 40%
+LONG_TRACK = 30%   # 추후
+RESERVE = 30%      # 현금
+```
+
+### 메모
+- SIGNAL 청산 분석 결과: 10봉 홀딩 시 +0.44%p 개선 가능 → LLM 필터로 선별
+- SOL은 변동성 너무 높아서 손절 과다 (17회) → 제외 결정
+- 예비금 30%는 당분간 현금 보유, 급락 시에만 투입
+
+---
+
 ## 완료된 작업 이력
+
+*(최근 처리 내역이 위로)*
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
-| 2026-01-14 | P1-508 | LLM Provider 확장 대비 구조 정비 | (대기) |
+| 2026-01-16 | P1-512 | database.py ORDER BY 버그 수정 | 0d49b99 |
+| 2026-01-16 | P1-510 | 뉴스 필터 데이터 축적 단계 고정 | 0d49b99 |
+| 2026-01-16 | P1-509 | 뉴스 필터 차단 계측 강화 | 0d49b99 |
+| 2026-01-16 | - | 워크오더 카테고리 재배정 | 0d49b99 |
+| 2026-01-14 | P1-308 | LLM Provider 확장 대비 구조 정비 (구 P1-508) | 0d49b99 |
 | 2026-01-13 | P1-507 | 에러 발생 즉시 Error Report 저장 | 83ebb87 |
 | 2026-01-13 | P1-506 | daily_report.sh 크론/수동 모드 분리 | 30d6f8f |
 | 2026-01-13 | P1-504 | 운영 안정성 및 관측성 강화 묶음 | d2856d8 |
 | 2026-01-13 | P1-503 | LIVE 운용 관측 가시성 강화 | d4dcaf1 |
-| 2026-01-12 | P1-502 | DB empty fallback OHLCV 저장 | 64af96e |
-| 2026-01-12 | P1-501 | LIVE_CONFIRM 환경변수 지원 | b2ae2bc |
+| 2026-01-12 | P1-402 | DB empty fallback OHLCV 저장 (구 P1-502) | 64af96e |
+| 2026-01-12 | P1-101 | LIVE_CONFIRM 환경변수 지원 (구 P1-501) | b2ae2bc |
+| 2025-01-09 | P1-107 | 소액 실전 운용 플랜 설정 | - |
+| 2025-01-09 | P0-306 | AI 분석 실패 시 HOLD 폴백 (구 P0-106) | - |
+| 2025-01-09 | P0-305 | 지표 NaN/inf 방어 (구 P0-105) | - |
+| 2025-01-09 | P0-204 | 트레일링 스탑 SSOT 정립 (구 P0-104) | - |
+| 2025-01-09 | P0-203 | 중복 매수 방지 구현 (구 P0-103) | - |
+| 2025-01-09 | P0-202 | 포지션/잔고 동기화 (구 P0-102) | - |
+| 2025-01-09 | P0-201 | 체결가 기반 포지션 기록 (구 P0-101) | - |
+| 2024-12-30 | - | 드라이런 통합 테스트 완료 | - |
+| 2024-12-30 | - | BudgetManager 방화벽 구현 | - |
+| 2024-12-30 | - | 포트폴리오 4:3:3 구조 확정 | - |
+| 2024-12-30 | - | 백테스트 완료 | - |
+| 2024-12-29 | - | 첫 커밋 | - |
