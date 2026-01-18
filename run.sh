@@ -144,16 +144,105 @@ require_live_confirm() {
   fi
 }
 
-# ✅ 권한 자가치유: Synology에서 root 생성물 섞일 때 재발 방지
+# ✅ P1-518: 권한 자가치유 강화 (Per-Run Self-Heal)
 fix_runtime_perms() {
-  # 디렉토리 보장
-  sudo mkdir -p "$DATA_DIR" "$LOGS_DIR"
+  echo "[PERMS] Starting runtime permission self-heal..."
 
-  # 소유권을 실행 유저로 정렬
-  sudo chown -R "$(id -u)":"$(id -g)" "$DATA_DIR" "$LOGS_DIR" 2>/dev/null || true
+  # 1. 핵심 디렉토리 보장
+  local dirs=(
+    "$DATA_DIR"
+    "$LOGS_DIR"
+    "$LOGS_DIR/debug"
+    "$LOGS_DIR/error"
+    "$LOGS_DIR/trading"
+    "$LOGS_DIR/reports_daily"
+    "$LOGS_DIR/reports"
+    "$LOGS_DIR/errors"
+  )
 
-  # 최소 권한 보장
-  sudo chmod -R u+rwX,g+rwX "$DATA_DIR" "$LOGS_DIR" 2>/dev/null || true
+  for dir in "${dirs[@]}"; do
+    if [[ ! -d "$dir" ]]; then
+      echo "[PERMS] Creating directory: $dir"
+      sudo mkdir -p "$dir" 2>/dev/null || true
+    fi
+  done
+
+  # 2. 소유권 정렬 (전체 -R, 실패해도 계속)
+  local uid gid
+  uid="$(id -u)"
+  gid="$(id -g)"
+  sudo chown -R "${uid}:${gid}" "$DATA_DIR" "$LOGS_DIR" 2>/dev/null || {
+    echo "[PERMS][WARN] chown failed (some files may be owned by root)"
+  }
+
+  # 3. 디렉토리 권한 완화 (핵심 디렉토리만)
+  for dir in "${dirs[@]}"; do
+    if [[ -d "$dir" ]]; then
+      sudo chmod u+rwX,g+rwX "$dir" 2>/dev/null || true
+    fi
+  done
+
+  # 4. 핵심 파일 권한 완화 (있으면)
+  local files=(
+    "$DATA_DIR/trading_stats.json"
+    "$DATA_DIR/news_blocked_events.json"
+    "$LOGS_DIR/trading/trading.log"
+    "$LOGS_DIR/debug/debug.log"
+    "$LOGS_DIR/error/error.log"
+  )
+
+  for file in "${files[@]}"; do
+    if [[ -f "$file" ]]; then
+      sudo chmod u+rw,g+rw "$file" 2>/dev/null || true
+    fi
+  done
+
+  # 5. 심링크 타겟 파일도 권한 완화 (심링크가 가리키는 실제 파일)
+  for link in "$LOGS_DIR/trading.log" "$LOGS_DIR/debug.log" "$LOGS_DIR/error.log"; do
+    if [[ -L "$link" ]]; then
+      local target
+      target="$(readlink -f "$link" 2>/dev/null || true)"
+      if [[ -f "$target" ]]; then
+        sudo chmod u+rw,g+rw "$target" 2>/dev/null || true
+      fi
+    fi
+  done
+
+  # 6. 쓰기 테스트 (핵심 경로)
+  local test_paths=("$DATA_DIR" "$LOGS_DIR/trading")
+  local failed_paths=()
+
+  for path in "${test_paths[@]}"; do
+    if [[ -d "$path" ]]; then
+      local test_file="${path}/.perm_test"
+      if touch "$test_file" 2>/dev/null; then
+        rm -f "$test_file" 2>/dev/null || true
+      else
+        failed_paths+=("$path")
+      fi
+    fi
+  done
+
+  if [[ ${#failed_paths[@]} -gt 0 ]]; then
+    echo "[PERMS][WARN] Write test failed for: ${failed_paths[*]}"
+    echo "[PERMS][WARN] Try: sudo chown -R \$(id -u):\$(id -g) data logs"
+  else
+    echo "[PERMS] Permission self-heal completed."
+  fi
+}
+
+# P1-516: 로그 디렉토리 구조 복구 (심링크/권한 보장)
+fix_logs_layout() {
+  local script="${PROJECT_DIR}/scripts/fix_logs_layout.sh"
+  if [[ -x "$script" ]]; then
+    echo "[INFO] Running fix_logs_layout.sh..."
+    if ! bash "$script"; then
+      echo "[ERROR] fix_logs_layout.sh failed (symlink/move error). Aborting." >&2
+      exit 1
+    fi
+  else
+    echo "[WARN] fix_logs_layout.sh not found or not executable: $script"
+  fi
 }
 
 run_container_loop() {
@@ -172,6 +261,7 @@ run_container_loop() {
   stop_container
 
   fix_runtime_perms
+  fix_logs_layout         # P1-516: 로그 구조 복구
 
   echo "[INFO] Starting ${mode^^} container..."
   echo "       NAME=$NAME  SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"

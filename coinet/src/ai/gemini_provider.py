@@ -1,22 +1,59 @@
 # Tag: core
-# Path: /Users/hodduk/Documents/git/coinet/src/ai/gemini_provider.py
+# Path: /Users/hodduk/Documents/git/coinet/coinet/src/ai/gemini_provider.py
 
 """
 Gemini AI Provider
 - Google Gemini API를 사용한 매매 판단
 - 라운드 로빈으로 여러 API 키 순환 사용
+- P1-515: 키 쿨타임 관리 (429/503 시 자동 제외)
+- P1-517: 쿨타임 환경변수 파라미터화 + 파싱 방어
 """
 
 import os
 import json
-from typing import List, Optional
+from datetime import datetime, timedelta
+from typing import List, Optional, Dict
 
 from .base_provider import AIProvider, TradingDecision, MarketContext, Action
 
 
+# P1-517-R01-01: 환경변수 파싱 방어 (모듈 레벨)
+_cooldown_parse_warned = False
+
+
+def _parse_cooldown_seconds() -> int:
+    """GEMINI_COOLDOWN_SEC 환경변수를 안전하게 파싱 (크래시 방지)"""
+    global _cooldown_parse_warned
+    default = 3600
+    min_value = 60
+
+    raw = os.getenv("GEMINI_COOLDOWN_SEC", "").strip()
+
+    # 빈 값이면 기본값 사용
+    if not raw:
+        return default
+
+    try:
+        sec = int(raw)
+    except (ValueError, TypeError):
+        if not _cooldown_parse_warned:
+            print(f"[Gemini][WARN] GEMINI_COOLDOWN_SEC 파싱 실패 ('{raw}') → 기본값 {default}s 사용")
+            _cooldown_parse_warned = True
+        return default
+
+    # 최소값 방어
+    if sec < min_value:
+        if not _cooldown_parse_warned:
+            print(f"[Gemini][WARN] GEMINI_COOLDOWN_SEC={sec}s < {min_value}s → {min_value}s로 보정")
+            _cooldown_parse_warned = True
+        return min_value
+
+    return sec
+
+
 class GeminiProvider(AIProvider):
     """
-    Google Gemini API Provider (라운드 로빈)
+    Google Gemini API Provider (라운드 로빈 + 쿨타임)
 
     환경변수:
         GEMINI_API_KEY: 기본 API 키
@@ -24,8 +61,12 @@ class GeminiProvider(AIProvider):
         GEMINI_MODEL: 사용할 모델 (기본: gemini-2.5-flash)
     """
 
-    # 클래스 변수로 현재 인덱스 관리 (인스턴스 간 공유)
+    # 클래스 변수 (인스턴스 간 공유)
     _current_key_index = 0
+    _key_cooldown: Dict[int, Dict] = {}  # P1-515: {index: {"cooldown_until": datetime, "last_error": str}}
+
+    # P1-515: 쿨타임 설정, P1-517: 환경변수 파라미터화 + 파싱 방어
+    COOLDOWN_SECONDS = _parse_cooldown_seconds()
 
     def __init__(self, api_keys: List[str] = None, model: str = None):
         super().__init__()
@@ -67,25 +108,99 @@ class GeminiProvider(AIProvider):
 
         return keys
 
-    def _get_next_key(self) -> str:
-        """라운드 로빈으로 다음 API 키 반환"""
-        key = self.api_keys[GeminiProvider._current_key_index]
-        GeminiProvider._current_key_index = (GeminiProvider._current_key_index + 1) % len(self.api_keys)
-        return key
+    # P1-515: 쿨타임 관련 메서드들
+    def _is_cooldown_error(self, error_msg: str) -> bool:
+        """쿨타임 진입 조건 에러인지 확인"""
+        error_lower = error_msg.lower()
+        cooldown_patterns = [
+            "429", "resource_exhausted", "quota", "rate limit", "rate_limit",
+            "503", "unavailable", "overloaded"
+        ]
+        return any(pattern in error_lower for pattern in cooldown_patterns)
+
+    def _set_cooldown(self, key_index: int, error_msg: str):
+        """키를 쿨타임 상태로 설정"""
+        cooldown_until = datetime.now() + timedelta(seconds=self.COOLDOWN_SECONDS)
+        GeminiProvider._key_cooldown[key_index] = {
+            "cooldown_until": cooldown_until,
+            "last_error": error_msg
+        }
+        minutes = self.COOLDOWN_SECONDS / 60
+        err_summary = error_msg[:120] if len(error_msg) > 120 else error_msg
+        print(f"[Gemini][COOLDOWN] API key #{key_index + 1} disabled for {minutes:.1f}m (cooldown={self.COOLDOWN_SECONDS}s) err=\"{err_summary}\"")
+
+    def _is_in_cooldown(self, key_index: int) -> bool:
+        """키가 쿨타임 상태인지 확인"""
+        if key_index not in GeminiProvider._key_cooldown:
+            return False
+        cooldown_info = GeminiProvider._key_cooldown[key_index]
+        return datetime.now() < cooldown_info["cooldown_until"]
+
+    def _get_remaining_cooldown_seconds(self, key_index: int) -> int:
+        """남은 쿨타임 시간(초) 반환 (음수면 0으로 클램프)"""
+        if key_index not in GeminiProvider._key_cooldown:
+            return 0
+        cooldown_info = GeminiProvider._key_cooldown[key_index]
+        remaining = (cooldown_info["cooldown_until"] - datetime.now()).total_seconds()
+        return max(0, int(remaining))
+
+    def _clear_cooldown(self, key_index: int):
+        """키의 쿨타임 해제"""
+        if key_index in GeminiProvider._key_cooldown:
+            del GeminiProvider._key_cooldown[key_index]
+            print(f"[Gemini][RECOVER] API key #{key_index + 1} cooldown expired (cooldown={self.COOLDOWN_SECONDS}s)")
+
+    def _get_next_key(self) -> Optional[str]:
+        """쿨타임을 고려한 다음 API 키 반환 (모든 키 쿨타임이면 None)"""
+        start_index = GeminiProvider._current_key_index
+        checked = 0
+
+        while checked < len(self.api_keys):
+            key_index = GeminiProvider._current_key_index
+            GeminiProvider._current_key_index = (GeminiProvider._current_key_index + 1) % len(self.api_keys)
+
+            # 쿨타임 만료 체크 → 자동 해제
+            if key_index in GeminiProvider._key_cooldown:
+                if not self._is_in_cooldown(key_index):
+                    self._clear_cooldown(key_index)
+                else:
+                    # 아직 쿨타임 중 → 스킵
+                    remaining_sec = self._get_remaining_cooldown_seconds(key_index)
+                    print(f"[Gemini][SKIP] API key #{key_index + 1} in cooldown (remaining={remaining_sec}s)")
+                    checked += 1
+                    continue
+
+            # 사용 가능한 키 반환
+            return self.api_keys[key_index]
+
+        # 모든 키가 쿨타임
+        return None
 
     def _get_client(self, api_key: str):
         """API 키로 클라이언트 생성"""
         return self._genai.Client(api_key=api_key)
 
     def analyze(self, context: MarketContext) -> TradingDecision:
-        """단일 종목 분석 (라운드 로빈 + 실패 시 다음 키 시도)"""
+        """단일 종목 분석 (P1-515: 쿨타임 기반 키 선택 + 폴백)"""
         prompt = self._build_prompt(context)
 
         # 모든 키 시도
         last_error = None
         for attempt in range(len(self.api_keys)):
             api_key = self._get_next_key()
-            key_num = self.api_keys.index(api_key) + 1
+
+            # P1-515: 모든 키가 쿨타임이면 HOLD 폴백
+            if api_key is None:
+                print(f"[Gemini] 모든 API 키가 쿨타임 상태입니다")
+                return TradingDecision(
+                    action=Action.HOLD,
+                    symbol=context.symbol,
+                    confidence=0.0,
+                    reason="모든 API 키 쿨타임 (HOLD 폴백)",
+                )
+
+            key_index = self.api_keys.index(api_key)
+            key_num = key_index + 1
 
             try:
                 client = self._get_client(api_key)
@@ -100,9 +215,9 @@ class GeminiProvider(AIProvider):
                 error_msg = str(e)
                 last_error = e
 
-                # 할당량 초과면 다음 키로
-                if "429" in error_msg or "RESOURCE_EXHAUSTED" in error_msg:
-                    print(f"[Gemini] API 키 #{key_num} 할당량 초과, 다음 키 시도...")
+                # P1-515: 쿨타임 조건 에러면 쿨타임 설정 후 다음 키로
+                if self._is_cooldown_error(error_msg):
+                    self._set_cooldown(key_index, error_msg)
                     continue
                 else:
                     # 다른 에러면 바로 반환
@@ -119,13 +234,28 @@ class GeminiProvider(AIProvider):
         )
 
     def analyze_multiple(self, contexts: List[MarketContext]) -> List[TradingDecision]:
-        """여러 종목 한 번에 분석"""
+        """여러 종목 한 번에 분석 (P1-515: 쿨타임 기반 키 선택 + 폴백)"""
         prompt = self._build_multi_prompt(contexts)
 
         last_error = None
         for attempt in range(len(self.api_keys)):
             api_key = self._get_next_key()
-            key_num = self.api_keys.index(api_key) + 1
+
+            # P1-515: 모든 키가 쿨타임이면 HOLD 폴백
+            if api_key is None:
+                print(f"[Gemini] 모든 API 키가 쿨타임 상태입니다")
+                return [
+                    TradingDecision(
+                        action=Action.HOLD,
+                        symbol=ctx.symbol,
+                        confidence=0.0,
+                        reason="모든 API 키 쿨타임 (HOLD 폴백)",
+                    )
+                    for ctx in contexts
+                ]
+
+            key_index = self.api_keys.index(api_key)
+            key_num = key_index + 1
 
             try:
                 client = self._get_client(api_key)
@@ -140,8 +270,9 @@ class GeminiProvider(AIProvider):
                 error_msg = str(e)
                 last_error = e
 
-                if "429" in error_msg or "RESOURCE_EXHAUSTED" in error_msg:
-                    print(f"[Gemini] API 키 #{key_num} 할당량 초과, 다음 키 시도...")
+                # P1-515: 쿨타임 조건 에러면 쿨타임 설정 후 다음 키로
+                if self._is_cooldown_error(error_msg):
+                    self._set_cooldown(key_index, error_msg)
                     continue
                 else:
                     print(f"[Gemini] API 키 #{key_num} 오류: {e}")

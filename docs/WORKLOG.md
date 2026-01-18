@@ -11,8 +11,11 @@
 ## 오류/수정사항/해야할 작업
 
 ### 확인 필요
-- [ ] P1-509: 뉴스 차단 계측 데이터 축적 확인 (24h 후 daily_report 검증)
-- [ ] NAS 컨테이너 재시작 필요 (sudo 권한 문제로 SSH 자동화 불가)
+- [ ] 뉴스 차단 원장 개수 vs daily_report 24h 집계 비교
+- [ ] NAS 컨테이너 재시작 후 P1-514 로그 품질 검증
+- [ ] NAS 컨테이너 재시작 후 P1-515/P1-517 쿨타임 동작 검증
+- [ ] NAS 컨테이너 재시작 후 P1-516 로그 구조 자동 복구 검증
+- [ ] NAS 컨테이너 재시작 후 P1-518 권한 자가치유 검증
 
 ### 후속 작업 후보 (미착수)
 - [ ] P1-5XX: Ollama Provider Skeleton (비활성 상태로 뼈대만)
@@ -20,6 +23,12 @@
 - [ ] P1-5XX: LLM 비교 로그 (Gemini vs Local, DRY RUN only)
 - [ ] 에러 리포트 텔레그램 즉시 전송 기능
 - [ ] 로그 로테이션/삭제 정책
+
+### 기술 부채 / 확장 시 이관 필요 (Tech Debt)
+- **P1-515 쿨타임 상태 저장**: 현재 메모리 기반 (클래스 변수)
+  - 현재: 단일 프로세스 → 문제 없음, 재시작 시 초기화 허용
+  - **확장 시**: 멀티프로세스/멀티컨테이너 → `data/gemini_key_state.json` 또는 Redis로 이관 필요
+  - 트리거: 봇 인스턴스 2개 이상 운영할 때
 
 ### 의도적 보류 항목 (Backlog)
 
@@ -66,6 +75,56 @@
 
 ## 날짜별 작업 내역
 
+### 2026-01-18
+
+#### P1-517: Gemini API Key 쿨타임 파라미터화 + 파싱 방어 (P1-515 기반)
+- `coinet/src/ai/gemini_provider.py` 수정
+- **R01-00**: 환경변수 `GEMINI_COOLDOWN_SEC` 파라미터화
+  - 기본값: 3600초 (60분)
+  - 최소 60초 방어 (잘못된 값 자동 보정)
+- **R01-01**: 파싱 방어 강화
+  - 빈 값 / 문자열 / 음수 → 기본값 폴백
+  - `_parse_cooldown_seconds()` 유틸 함수 분리
+  - 경고 1회만 출력 (스팸 방지)
+- **로그 포맷 개선**:
+  - `[COOLDOWN]`: 분(소수점 1자리) + err 요약
+  - `[SKIP]`: remaining=초 단위
+  - `[RECOVER]`: cooldown=초 단위
+- 상태: 구현 완료, 검증 대기
+
+#### P1-516: 로그 디렉토리 구조 표준화 + 자동 복구
+- `scripts/fix_logs_layout.sh` 신규 생성
+- **R01-00**: 로그 구조 자동 복구 스크립트
+  - 디렉토리 강제 생성: logs/{debug,error,trading,reports_daily,reports}
+  - 루트 파일 안전 이동: `debug.log.*`, `error.log.*`, `trading.log.*`만 대상
+  - 심링크 보장: debug.log → debug/debug.log 등
+  - 레거시 호환: logs/reports/daily → ../reports_daily
+  - 권한 완화: chmod g+rwX
+- **R01-01**: 심링크 교체 원자적 처리
+  - `rm -f` + `ln -s` → `ln -sfn` (원자적 교체)
+- `run.sh`에서 컨테이너 시작 전 자동 실행
+- 상태: 구현 완료, 검증 대기
+
+#### P1-518: 런타임 권한 Self-heal 강화
+- `run.sh` `fix_runtime_perms()` 강화
+- **핵심 기능**:
+  - 핵심 디렉토리 8개 개별 생성 (data, logs, logs/{debug,error,trading,...,errors})
+  - chown -R 시도 (실패 시 WARN, 중단 없음)
+  - 디렉토리 권한: u+rwX,g+rwX
+  - 핵심 파일 권한: trading_stats.json, news_blocked_events.json, 로그 파일들
+  - 심링크 타겟(readlink -f) 실제 파일까지 chmod
+  - 쓰기 검증: .perm_test 생성/삭제
+- **로그 태그**: `[PERMS]`
+- **목적**: NAS/Docker/root 생성물 권한 문제로 인한 운영 중단 방지
+- 상태: 구현 완료, 검증 대기
+
+#### 오늘 작업 성격 요약
+- ❌ 전략/정책 변경 없음
+- ❌ 매매 로직 변경 없음
+- ✅ 운영 내구성 강화
+- ✅ 로그/권한/재시작 안정성 확보
+- → **운영 인프라 Phase 종료 시점으로 판단 가능**
+
 ### 2026-01-16
 - **P1-512**: database.py ORDER BY 버그 수정 (Critical)
   - 문제: `ORDER BY timestamp ASC LIMIT 100` → 가장 오래된 100개 반환
@@ -96,6 +155,27 @@
   - 정책 변경 없이 데이터 수집만 진행
   - 의사결정 보류 항목 문서화 (Soft Gate, Micro BUY 등)
   - 상태: 완료 (문서화)
+
+- **P1-509 검증 완료**
+  - 저장/집계/리포트 정상 동작 확인
+  - `data/news_blocked_events.json` 누적 데이터 정상
+  - 상태: ✅ 완료
+
+- **P1-513**: 로그 디렉토리 구조 표준화 + 심링크 (NAS 작업)
+  - `logs/` 하위: trading/, debug/, error/, reports_daily/ 분리
+  - 심링크 하위호환: logs/trading.log → trading/trading.log 등
+  - logs/reports/daily → ../reports_daily 심링크
+  - 상태: ✅ 완료 (NAS 직접 작업, 코드 변경 없음)
+
+- **P1-514**: 로그 품질/분류 개선 (bc06fd2)
+  - `logger.py`: log_error() 예외 컨텍스트 체크 (NoneType: None 방지)
+  - `logger.py`: log_policy_block() 메서드 추가 (INFO 레벨)
+  - `main.py`: EntryGuard 차단 → log_policy_block() 변경 (ERROR→INFO)
+  - `daily_report.sh`: [1] Errors 필터 강화 + EntryGuard 제외
+  - 상태: ✅ 완료
+
+- **미적용 소소한 개선 (다음 작업 시)**
+  - news_blocked_events.json 파일 끝 개행 추가 (가독성/툴링용, 기능 무관)
 
 ### 2026-01-14
 - **P1-308**: LLM Provider 확장 대비 구조 정비 (구 P1-508)
