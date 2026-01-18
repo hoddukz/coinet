@@ -80,4 +80,7 @@ Notes:
 - Telegram excluded.
 REPORT
 
+# 누구나 읽을 수 있도록 권한 설정 (root로 실행 시에도)
+chmod 644 "${OUT_FILE}"
+
 echo "[P1-520] wrote ${OUT_FILE}"
