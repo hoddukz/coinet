@@ -2,11 +2,12 @@
 # Tag: util
 # Path: /Users/hodduk/Documents/git/coinet/scripts/p1_520_observe_p1_519.sh
 #
-# P1-520-R01-02: P1-519 관측 결과 자동 스냅샷
-# - grep -c 0매칭 시 "0\n0" 출력 버그 수정
-# - VAR="$(cmd)" || VAR=0 패턴 사용
+# P1-520-R01-03: P1-519 관측 결과 자동 스냅샷
+# - R01-02: grep -c 0매칭 시 "0\n0" 버그 수정
+# - R01-03: umask 022로 파일 생성 권한 기본값 644 보장
 
 set -euo pipefail
+umask 022  # root cron에서도 스냅샷을 사용자 계정이 읽을 수 있게 보장
 
 BASE_DIR="/volume2/data1/my_project/coinet"
 LOG_TRADING="${BASE_DIR}/logs/trading/trading.log"
@@ -54,7 +55,7 @@ if [ -f "${NEWS_JSON}" ]; then
 fi
 
 cat > "${OUT_FILE}" <<REPORT
-P1-520 (R01-02): P1-519 관측 자동 스냅샷
+P1-520 (R01-03): P1-519 관측 자동 스냅샷
 ==================================================
 Generated: $(date +%Y-%m-%d\ %H:%M:%S)
 
