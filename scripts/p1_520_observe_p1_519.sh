@@ -2,9 +2,10 @@
 # Tag: util
 # Path: /Users/hodduk/Documents/git/coinet/scripts/p1_520_observe_p1_519.sh
 #
-# P1-520-R01-03: P1-519 관측 결과 자동 스냅샷
+# P1-520-R01-04: P1-519 관측 결과 자동 스냅샷
 # - R01-02: grep -c 0매칭 시 "0\n0" 버그 수정
 # - R01-03: umask 022로 파일 생성 권한 기본값 644 보장
+# - R01-04: Last 24h 뉴스 차단 이벤트 정확 계산 (python3)
 
 set -euo pipefail
 umask 022  # root cron에서도 스냅샷을 사용자 계정이 읽을 수 있게 보장
@@ -43,19 +44,36 @@ SIGNAL_WEAK_CNT="$(grep -ciE 'SIGNAL[_ ]?WEAK|신호 약|매수신호 부재|반
 SYSTEM_FALLBACK_CNT="$(grep -ciE '\[COOLDOWN\]|\[SKIP\]|\[RECOVER\]|LLM 실패|fallback|폴백' "${LOG_TRADING}" 2>/dev/null)" || SYSTEM_FALLBACK_CNT=0
 
 NEWS_TOTAL="0"
-NEWS_LAST_24H="(not-computed)"
+NEWS_LAST_24H="0"
 
 if [ -f "${NEWS_JSON}" ]; then
+  # Total count (jq 우선, 없으면 python3)
   if command -v jq >/dev/null 2>&1; then
     NEWS_TOTAL="$(jq 'length' "${NEWS_JSON}" 2>/dev/null)" || NEWS_TOTAL=0
+  elif command -v python3 >/dev/null 2>&1; then
+    NEWS_TOTAL="$(python3 -c 'import sys,json; print(len(json.load(open(sys.argv[1]))))' "${NEWS_JSON}" 2>/dev/null)" || NEWS_TOTAL=0
+  fi
+
+  # Last 24h count (python3 필수)
+  if command -v python3 >/dev/null 2>&1; then
+    NEWS_LAST_24H="$(python3 -c '
+import sys, json
+from datetime import datetime, timedelta
+try:
+    data = json.load(open(sys.argv[1]))
+    cutoff = datetime.now() - timedelta(hours=24)
+    count = sum(1 for e in data if datetime.fromisoformat(e.get("timestamp","")[:19]) > cutoff)
+    print(count)
+except:
+    print(0)
+' "${NEWS_JSON}" 2>/dev/null)" || NEWS_LAST_24H=0
   else
-    NEWS_TOTAL="$(wc -l < "${NEWS_JSON}" 2>/dev/null)" || NEWS_TOTAL=0
-    NEWS_LAST_24H="(jq-not-found)"
+    NEWS_LAST_24H="(python3-not-found)"
   fi
 fi
 
 cat > "${OUT_FILE}" <<REPORT
-P1-520 (R01-03): P1-519 관측 자동 스냅샷
+P1-520 (R01-04): P1-519 관측 자동 스냅샷
 ==================================================
 Generated: $(date +%Y-%m-%d\ %H:%M:%S)
 
