@@ -710,12 +710,24 @@ def run_trading_cycle(
                 if result.success:
                     print(f"[LONG] ✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
 
-                    # 상태 기록
+                    # 상태 기록 (long_state.json)
                     long_strategy.record_buy(
                         symbol=symbol,
                         price=result.price,
                         reason=long_decision.reason,
                     )
+
+                    # P1-529: 내부 포지션 등록 (PositionManager)
+                    # LONG도 SHORT와 동일하게 손절/트레일링 추적 가능하도록
+                    try:
+                        position_manager.open_position(
+                            symbol=symbol,
+                            entry_price=result.price,
+                            quantity=result.quantity,
+                        )
+                        print(f"[LONG][POS] registered: symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f}")
+                    except Exception as e:
+                        print(f"[LONG][POS][WARN] register failed: {e}")
 
                     # 로그 기록
                     logger.log_trade_execution(
