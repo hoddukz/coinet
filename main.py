@@ -414,12 +414,12 @@ def check_position_sync(
         # 텔레그램 알림
         if notifier:
             notifier.send_message(
-                f"🚨 <b>포지션 정합성 불일치 감지!</b>\n\n"
-                f"<b>케이스:</b> 유령 포지션\n"
-                f"<b>심볼:</b> {symbol}\n"
-                f"<b>내부 기록:</b> {internal_qty:.8f}\n"
-                f"<b>거래소 잔고:</b> {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
-                f"⛔️ <b>자동 매매가 중지되었습니다.</b>\n"
+                f"🚨 [포지션 정합성 불일치 감지!]\n\n"
+                f"[케이스] 유령 포지션\n"
+                f"[심볼] {symbol}\n"
+                f"[내부 기록] {internal_qty:.8f}\n"
+                f"[거래소 잔고] {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
+                f"⛔️ [자동 매매가 중지되었습니다.]\n"
                 f"수동 확인 후 positions.json을 정리하거나 봇을 재시작해주세요."
             )
 
@@ -459,12 +459,12 @@ def check_position_sync(
         # 텔레그램 알림
         if notifier:
             notifier.send_message(
-                f"🚨 <b>포지션 정합성 불일치 감지!</b>\n\n"
-                f"<b>케이스:</b> 미추적 포지션\n"
-                f"<b>심볼:</b> {symbol}\n"
-                f"<b>내부 기록:</b> 없음\n"
-                f"<b>거래소 잔고:</b> {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
-                f"⛔️ <b>자동 매매가 중지되었습니다.</b>\n"
+                f"🚨 [포지션 정합성 불일치 감지!]\n\n"
+                f"[케이스] 미추적 포지션\n"
+                f"[심볼] {symbol}\n"
+                f"[내부 기록] 없음\n"
+                f"[거래소 잔고] {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
+                f"⛔️ [자동 매매가 중지되었습니다.]\n"
                 f"손절/트레일링 로직이 동작하지 않을 수 있습니다.\n"
                 f"수동으로 매도하거나 포지션을 등록해주세요."
             )
@@ -581,7 +581,7 @@ def run_trading_cycle(
 
         if notifier and "손실 한도" in halt_reason:
             notifier.send_message(
-                f"🚫 <b>거래 중단</b>\n\n"
+                f"🚫 [거래 중단]\n\n"
                 f"{halt_reason}\n\n"
                 f"내일까지 거래가 중단됩니다."
             )
@@ -919,7 +919,7 @@ def run_trading_cycle(
 
             if notifier:
                 notifier.send_message(
-                    f"📰 <b>뉴스 필터 발동</b>\n\n"
+                    f"📰 [뉴스 필터 발동]\n\n"
                     f"AI 매수 신호가 발생했으나 뉴스 필터에 의해 차단되었습니다.\n"
                     f"이유: {news_result.reason}"
                 )
@@ -1347,10 +1347,11 @@ def main():
             current_best_symbol = best.symbol
 
             if notifier:
+                # P1-531: HTML 태그 제거
                 notifier.send_message(
-                    f"🔍 <b>코인 스캔 완료</b>\n\n"
+                    f"🔍 [코인 스캔 완료]\n\n"
                     f"BUY 신호: {', '.join(c.name for c in buy_candidates[:3])}\n"
-                    f"선택: <b>{best.name}</b> (점수: {best.total_score:.1f})"
+                    f"선택: [{best.name}] (점수: {best.total_score:.1f})"
                 )
 
             return best.symbol

@@ -75,12 +75,12 @@ class TelegramCommandBot:
         return []
 
     def send_message(self, chat_id: str, text: str) -> bool:
-        """메시지 전송"""
+        """메시지 전송 (P1-531: plain text 모드)"""
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         payload = {
             "chat_id": chat_id,
             "text": text,
-            "parse_mode": "HTML",
+            # P1-531: parse_mode 제거 (HTML 파싱 오류 방지)
         }
 
         try:
@@ -115,7 +115,7 @@ class TelegramCommandBot:
         payload = {
             "chat_id": chat_id,
             "text": text,
-            "parse_mode": "HTML",
+            # P1-531: parse_mode 제거 (HTML 파싱 오류 방지)
             "reply_markup": keyboard,
         }
 

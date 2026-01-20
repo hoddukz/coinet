@@ -6,12 +6,18 @@
 - 매매 알림
 - 데일리 리포트
 - 에러 알림
+
+P1-531: HTML 파싱 오류 방지를 위해 plain text 모드 사용
 """
 
 import os
 import requests
 from datetime import datetime
 from typing import Optional
+
+
+# P1-531: 텔레그램 메시지 최대 길이
+TELEGRAM_MAX_LENGTH = 4096
 
 
 class TelegramNotifier:
@@ -40,13 +46,29 @@ class TelegramNotifier:
         else:
             print(f"[Telegram] {len(self.chat_ids)}명에게 알림 전송")
 
-    def send_message(self, message: str, parse_mode: str = "HTML") -> bool:
+    def _truncate_message(self, message: str) -> str:
+        """
+        P1-531: 메시지 길이 제한 (4096자)
+        초과 시 안전하게 절단하고 (truncated) 표시
+        """
+        if len(message) <= TELEGRAM_MAX_LENGTH:
+            return message
+
+        truncated_suffix = "\n\n... (truncated)"
+        max_content_length = TELEGRAM_MAX_LENGTH - len(truncated_suffix)
+        return message[:max_content_length] + truncated_suffix
+
+    def send_message(self, message: str, parse_mode: str = None) -> bool:
         """
         메시지 전송 (모든 등록된 사용자에게)
 
+        P1-531: parse_mode 기본값을 None(plain text)으로 변경
+        - HTML 파싱 오류 원천 제거
+        - 어떤 문자가 포함되어도 전송 실패하지 않음
+
         Args:
-            message: 전송할 메시지 (HTML 형식 지원)
-            parse_mode: HTML 또는 Markdown
+            message: 전송할 메시지
+            parse_mode: None(기본), HTML, Markdown (권장: None)
 
         Returns:
             성공 여부 (하나라도 성공하면 True)
@@ -55,6 +77,9 @@ class TelegramNotifier:
             print(f"[Telegram 비활성화] {message[:50]}...")
             return False
 
+        # P1-531: 길이 제한 적용
+        message = self._truncate_message(message)
+
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         success_count = 0
 
@@ -62,8 +87,10 @@ class TelegramNotifier:
             payload = {
                 "chat_id": chat_id,
                 "text": message,
-                "parse_mode": parse_mode,
             }
+            # P1-531: parse_mode가 명시적으로 지정된 경우에만 추가
+            if parse_mode:
+                payload["parse_mode"] = parse_mode
 
             try:
                 response = requests.post(url, json=payload, timeout=10)
@@ -110,24 +137,25 @@ class TelegramNotifier:
             emoji = "⏸️"
             action_text = "관망"
 
+        # P1-531: HTML 태그 제거, 대괄호로 강조
         message = f"""
-{emoji} <b>{action_text} 알림</b>
+{emoji} [{action_text} 알림]
 
-<b>종목:</b> {symbol}
-<b>가격:</b> {price:,.0f}원"""
+[종목] {symbol}
+[가격] {price:,.0f}원"""
 
         if quantity:
-            message += f"\n<b>수량:</b> {quantity:.8f}"
+            message += f"\n[수량] {quantity:.8f}"
 
         if amount:
-            message += f"\n<b>금액:</b> {amount:,.0f}원"
+            message += f"\n[금액] {amount:,.0f}원"
 
         if reason:
-            message += f"\n<b>이유:</b> {reason}"
+            message += f"\n[이유] {reason}"
 
         if pnl is not None:
             pnl_emoji = "📈" if pnl >= 0 else "📉"
-            message += f"\n\n{pnl_emoji} <b>손익:</b> {pnl:+,.0f}원 ({pnl_pct:+.2f}%)"
+            message += f"\n\n{pnl_emoji} [손익] {pnl:+,.0f}원 ({pnl_pct:+.2f}%)"
 
         message += f"\n\n⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
 
@@ -159,23 +187,24 @@ class TelegramNotifier:
         """
         pnl_emoji = "📈" if daily_pnl >= 0 else "📉"
 
+        # P1-531: HTML 태그 제거, 대괄호로 강조
         message = f"""
-📊 <b>일일 리포트</b>
+📊 [일일 리포트]
 ━━━━━━━━━━━━━━━━━━
 
-💰 <b>자산 현황</b>
+💰 [자산 현황]
 총 자산: {total_value:,.0f}원
 {pnl_emoji} 일일 손익: {daily_pnl:+,.0f}원 ({daily_pnl_pct:+.2f}%)
 
-📈 <b>거래 현황</b>
+📈 [거래 현황]
 오늘 거래: {trade_count}회
 승/패: {wins}/{losses}"""
 
         if mdd is not None:
-            message += f"\n\n🛡️ <b>리스크</b>\nMDD: {mdd:.2f}%"
+            message += f"\n\n🛡️ [리스크]\nMDD: {mdd:.2f}%"
 
         if holdings:
-            message += "\n\n📦 <b>보유 현황</b>"
+            message += "\n\n📦 [보유 현황]"
             for symbol, qty in holdings.items():
                 message += f"\n{symbol}: {qty:.8f}"
 
@@ -191,13 +220,14 @@ class TelegramNotifier:
             error_message: 에러 메시지
             context: 에러 발생 상황
         """
+        # P1-531: HTML 태그 제거, 대괄호로 강조
         message = f"""
-🚨 <b>에러 발생</b>
+🚨 [에러 발생]
 
 {error_message}"""
 
         if context:
-            message += f"\n\n<b>상황:</b> {context}"
+            message += f"\n\n[상황] {context}"
 
         message += f"\n\n⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
         message += "\n\n즉시 확인이 필요합니다!"
@@ -206,8 +236,9 @@ class TelegramNotifier:
 
     def send_startup_message(self, mode: str, symbol: str) -> bool:
         """봇 시작 알림"""
+        # P1-531: HTML 태그 제거, 대괄호로 강조
         message = f"""
-🤖 <b>coinet 봇 시작</b>
+🤖 [coinet 봇 시작]
 
 모드: {mode}
 종목: {symbol}
@@ -219,8 +250,9 @@ class TelegramNotifier:
 
     def send_shutdown_message(self, reason: str = "정상 종료") -> bool:
         """봇 종료 알림"""
+        # P1-531: HTML 태그 제거, 대괄호로 강조
         message = f"""
-👋 <b>coinet 봇 종료</b>
+👋 [coinet 봇 종료]
 
 이유: {reason}
 시간: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
