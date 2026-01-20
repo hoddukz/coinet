@@ -283,6 +283,7 @@ run_container_loop() {
   # shellcheck disable=SC2086
   # P1-527: DRY_RUN을 -e로 단일 주입 (임시 env에서 제거됨)
   # P1-532: --env-file은 DRY_RUN 필터링된 임시 파일 사용
+  # P1-533-R00-01: ALLOW_LONG_LIVE_EXEC는 커맨드 레벨에서만 주입 (exec 단발은 가드 발동)
   sudo docker run -d --name "$NAME" --restart unless-stopped \
     $user_args \
     --env-file "$tmp_env" \
@@ -293,7 +294,7 @@ run_container_loop() {
     -v "$CODE_DIR":/app:ro \
     --network host \
     "$IMAGE" \
-    bash -lc "while true; do python main.py ${py_flag} --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
+    bash -lc "while true; do ALLOW_LONG_LIVE_EXEC=yes python main.py ${py_flag} --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
 
   # P1-532: 임시 env 파일 정리
   rm -f "$tmp_env" 2>/dev/null || true

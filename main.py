@@ -699,6 +699,14 @@ def run_trading_cycle(
             print(f"\n[LONG] 판단: {long_decision.action.value}")
             print(f"[LONG] 사유: {long_decision.reason}")
 
+            # P1-533: LIVE exec 단발 실행 시 LONG 주문 금지 가드
+            # 정상 컨테이너 루프는 run.sh에서 ALLOW_LONG_LIVE_EXEC=yes 주입
+            if long_decision.action == LongAction.BUY:
+                allow_long_exec = os.getenv("ALLOW_LONG_LIVE_EXEC", "").lower() == "yes"
+                if not dry_run and not allow_long_exec:
+                    print("[LONG][GUARD] LIVE exec에서는 LONG 주문 금지 (ALLOW_LONG_LIVE_EXEC!=yes) → HOLD")
+                    long_decision = long_decision._replace(action=LongAction.HOLD)
+
             if long_decision.action == LongAction.BUY:
                 print(f"\n[LONG] 🟢 매수 트리거 충족!")
                 print(f"[LONG] RSI(1D): {long_decision.rsi_1d:.1f}")
