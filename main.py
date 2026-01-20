@@ -50,6 +50,7 @@ from src.coin_scanner import CoinScanner
 from src.error_reporter import save_error_report, install_excepthook, reset_cycle_flag
 from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
 from src.strategies.long_track import get_long_strategy, LongAction  # P1-526
+from src.state.long_state import get_long_state_manager  # P1-528
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -347,12 +348,20 @@ def check_position_sync(
     timestamp = datetime.now().isoformat()
     logger = get_logger()
 
-    # 내부 포지션 확인
+    # 내부 포지션 확인 (SHORT)
     has_internal_position = position_manager.has_position(symbol)
     internal_qty = 0.0
     if has_internal_position:
         pos = position_manager.get_position(symbol)
         internal_qty = pos.quantity if pos else 0.0
+
+    # P1-528: LONG 상태도 확인 (SHORT 포지션이 없을 때)
+    if not has_internal_position:
+        long_state_manager = get_long_state_manager()
+        if long_state_manager.has_position(symbol):
+            has_internal_position = True
+            # LONG은 수량이 상태 파일에 없으므로 internal_qty는 0 유지
+            # 실제 수량은 거래소 잔고 기준으로 판단
 
     # 거래소 실제 잔고 확인
     if dry_run:

@@ -175,6 +175,22 @@ class LongStateManager:
         """전체 상태 조회 (디버그용)"""
         return self._state.copy()
 
+    def has_position(self, symbol: str) -> bool:
+        """
+        P1-528: 해당 심볼에 LONG 포지션 보유 여부
+
+        내부적으로 last_buy_ts가 존재하면 "LONG 보유 중"으로 간주.
+        실제 거래소 잔고는 check_position_sync에서 별도 확인.
+
+        Args:
+            symbol: 거래 심볼 (예: KRW-BTC)
+
+        Returns:
+            bool: LONG 포지션 기록 존재 여부
+        """
+        state = self.get_symbol_state(symbol)
+        return state.get("last_buy_ts") is not None
+
 
 # 싱글톤 인스턴스
 _long_state_manager: Optional[LongStateManager] = None
