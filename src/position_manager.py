@@ -26,6 +26,7 @@ class ExitReason(Enum):
     """청산 이유"""
     STOP_LOSS = "stop_loss"           # 기본 손절
     TRAILING_STOP = "trailing_stop"   # 추적 손절
+    TAKE_PROFIT = "take_profit"       # P1-535: LONG 익절
     AI_SIGNAL = "ai_signal"           # AI 매도 신호
     MANUAL = "manual"                 # 수동
 
@@ -39,12 +40,21 @@ class Position:
     entry_time: str             # 진입 시간
     highest_price: float        # 진입 후 최고가
     trailing_activated: bool    # 추적손절 활성화 여부
+    position_type: str = "SHORT"  # P1-535-R01: 포지션 타입 (LONG/SHORT)
+
+    @property
+    def is_long(self) -> bool:
+        """LONG 포지션 여부"""
+        return self.position_type == "LONG"
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict) -> "Position":
+        # P1-535-R01: position_type 없는 기존 데이터 호환
+        if "position_type" not in data:
+            data["position_type"] = "SHORT"
         return cls(**data)
 
 
@@ -103,8 +113,16 @@ class PositionManager:
         except Exception as e:
             print(f"[PositionManager] 포지션 저장 실패: {e}")
 
-    def open_position(self, symbol: str, entry_price: float, quantity: float):
-        """포지션 오픈"""
+    def open_position(self, symbol: str, entry_price: float, quantity: float, position_type: str = "SHORT"):
+        """
+        포지션 오픈
+
+        Args:
+            symbol: 심볼
+            entry_price: 진입가
+            quantity: 수량
+            position_type: 포지션 타입 ("LONG" 또는 "SHORT", 기본 "SHORT")
+        """
         self.positions[symbol] = Position(
             symbol=symbol,
             entry_price=entry_price,
@@ -112,9 +130,10 @@ class PositionManager:
             entry_time=datetime.now().isoformat(),
             highest_price=entry_price,
             trailing_activated=False,
+            position_type=position_type,
         )
         self._save_positions()
-        print(f"[PositionManager] 포지션 오픈: {symbol} @ {entry_price:,.0f}원")
+        print(f"[PositionManager] 포지션 오픈: {symbol} @ {entry_price:,.0f}원 ({position_type})")
 
     def close_position(self, symbol: str, reason: ExitReason = ExitReason.MANUAL):
         """포지션 종료"""

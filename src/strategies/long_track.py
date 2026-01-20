@@ -58,6 +58,9 @@ class LongTrackStrategy:
         self.rsi_threshold = self._parse_float(os.getenv("LONG_BUY_RSI_THRESHOLD", "35"), 35)
         self.cooldown_hours = self._parse_float(os.getenv("LONG_BUY_COOLDOWN_HOURS", "24"), 24)
 
+        # P1-535: 익절 설정
+        self.take_profit_rate = self._parse_float(os.getenv("LONG_TAKE_PROFIT_RATE", "0.20"), 0.20)
+
         # 포트폴리오 비율
         self.reserve_ratio = self._parse_float(os.getenv("RESERVE_RATIO", "0.30"), 0.30)
         self.short_ratio = self._parse_float(os.getenv("SHORT_TRACK_RATIO", "0.40"), 0.40)
@@ -318,19 +321,59 @@ class LongTrackStrategy:
         # 장기 트랙은 손절 없이 보유가 기본
         return False, 0, "손절 미구현 (P1-527)"
 
+    def check_take_profit(
+        self,
+        symbol: str,
+        entry_price: float,
+        current_price: float,
+        quantity: float,
+    ) -> Tuple[bool, float, str]:
+        """
+        P1-535: LONG 익절 판단
+
+        Args:
+            symbol: 심볼
+            entry_price: 평균 매수가
+            current_price: 현재가
+            quantity: 보유 수량
+
+        Returns:
+            tuple: (should_sell: bool, sell_quantity: float, reason: str)
+        """
+        if entry_price <= 0 or current_price <= 0:
+            return False, 0, "가격 정보 없음"
+
+        profit_pct = (current_price - entry_price) / entry_price
+        target_pct = self.take_profit_rate
+
+        if profit_pct >= target_pct:
+            return True, quantity, f"익절 목표 달성 (+{profit_pct*100:.1f}% >= +{target_pct*100:.0f}%)"
+
+        return False, 0, f"목표 미달 (+{profit_pct*100:.1f}% < +{target_pct*100:.0f}%)"
+
     def print_status(self, symbol: str, total_krw: float, long_exposure_krw: float = 0):
         """LONG 트랙 상태 출력"""
         budgets = self.calculate_budgets(total_krw)
         available = self.calculate_long_available(total_krw, long_exposure_krw)
+
+        # P1-534: 기본값 정의 (변경 여부 표시용)
+        DEFAULT_ORDER_KRW = 10000
+        DEFAULT_RSI_THRESHOLD = 35
+        DEFAULT_COOLDOWN_HOURS = 24
+        DEFAULT_TAKE_PROFIT_RATE = 0.20  # P1-535
+
+        def mark_if_changed(current, default):
+            return " ⚠️ (변경됨)" if current != default else ""
 
         print("\n" + "=" * 50)
         print("[LONG TRACK STATUS]")
         print("=" * 50)
         print(f"  enabled: {self.enabled}")
         print(f"  symbols: {self.symbols}")
-        print(f"  order_krw: {self.order_krw:,.0f}")
-        print(f"  rsi_threshold: {self.rsi_threshold}")
-        print(f"  cooldown_hours: {self.cooldown_hours}")
+        print(f"  order_krw: {self.order_krw:,.0f}{mark_if_changed(self.order_krw, DEFAULT_ORDER_KRW)}")
+        print(f"  rsi_threshold(1D): {self.rsi_threshold}{mark_if_changed(self.rsi_threshold, DEFAULT_RSI_THRESHOLD)}")
+        print(f"  cooldown_hours: {self.cooldown_hours}{mark_if_changed(self.cooldown_hours, DEFAULT_COOLDOWN_HOURS)}")
+        print(f"  take_profit_rate: {self.take_profit_rate*100:.0f}%{mark_if_changed(self.take_profit_rate, DEFAULT_TAKE_PROFIT_RATE)}")
         print()
         print(f"  총 자산: {total_krw:,.0f}")
         print(f"  RESERVE (30%): {budgets['reserve']:,.0f}")

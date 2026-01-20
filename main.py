@@ -688,6 +688,70 @@ def run_trading_cycle(
             # 상태 출력
             long_strategy.print_status(symbol, total_krw, long_exposure_krw)
 
+            # P1-535: LONG 익절 체크 (매수 판단 전에 실행)
+            # P1-535-R01: LONG 포지션에만 적용 (SHORT 포지션은 스킵)
+            pos = position_manager.get_position(symbol)
+            if pos and pos.is_long:
+                current_price = analyzer.get_current_price()
+
+                should_tp, tp_qty, tp_reason = long_strategy.check_take_profit(
+                    symbol=symbol,
+                    entry_price=pos.entry_price,
+                    current_price=current_price,
+                    quantity=pos.quantity,
+                )
+
+                if should_tp:
+                    print(f"\n[LONG][TP] TAKE PROFIT triggered ({tp_reason})")
+                    print(f"[LONG][TP] 전량 매도 실행...")
+
+                    result = trader.execute_sell(symbol, sell_all=True)
+
+                    if result.success:
+                        pnl = (result.price - pos.entry_price) * result.quantity
+                        pnl_pct = (result.price - pos.entry_price) / pos.entry_price * 100
+
+                        print(f"[LONG][TP] SELL completed: qty={result.quantity:.8f}, price={result.price:,.0f}")
+                        print(f"[LONG][TP] PnL: {pnl:+,.0f}원 ({pnl_pct:+.2f}%)")
+
+                        # PositionManager에서 포지션 제거
+                        position_manager.close_position(symbol, ExitReason.TAKE_PROFIT)
+
+                        # long_state 청산 기록
+                        long_strategy.state_manager.record_sell(
+                            symbol=symbol,
+                            price=result.price,
+                            reason=tp_reason,
+                            pnl=pnl,
+                            pnl_pct=pnl_pct,
+                        )
+
+                        # 로그 기록
+                        logger.log_trade_execution(
+                            "SELL", symbol, result.price, result.quantity, result.amount, True,
+                            f"[LONG][TP] {tp_reason}"
+                        )
+
+                        # 텔레그램 알림
+                        if notifier:
+                            notifier.send_trade_alert(
+                                action="SELL",
+                                symbol=symbol,
+                                price=result.price,
+                                quantity=result.quantity,
+                                amount=result.amount,
+                                reason=f"[LONG] 익절 청산",
+                                pnl=pnl,
+                                pnl_pct=pnl_pct,
+                            )
+
+                        # 익절 후 이번 사이클 종료
+                        print("\n[LONG][TP] 익절 완료 - 이번 사이클 종료")
+                        logger.log_cycle_end("LONG TAKE PROFIT 완료")
+                        return
+                    else:
+                        print(f"[LONG][TP][WARN] SELL failed: {result.message}, will retry next cycle")
+
             # LONG 평가
             long_decision = long_strategy.evaluate(
                 symbol=symbol,
@@ -732,6 +796,7 @@ def run_trading_cycle(
                             symbol=symbol,
                             entry_price=result.price,
                             quantity=result.quantity,
+                            position_type="LONG",  # P1-535-R01: LONG 타입 명시
                         )
                         print(f"[LONG][POS] registered: symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f}")
                     except Exception as e:

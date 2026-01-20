@@ -272,6 +272,26 @@ run_container_loop() {
   echo "       CODE_DIR=$CODE_DIR  -> /app (read-only mount)"
   echo "       (Make sure MAX_BUY_RATIO / MAX_BUY_KRW are set as intended in .env)"
 
+  # P1-534: LONG 설정 출력 및 위험값 경고
+  local long_cooldown long_rsi long_order
+  long_cooldown="$(grep -E '^[[:space:]]*LONG_BUY_COOLDOWN_HOURS=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | sed 's/#.*$//' | xargs || echo "24")"
+  long_rsi="$(grep -E '^[[:space:]]*LONG_BUY_RSI_THRESHOLD=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | sed 's/#.*$//' | xargs || echo "35")"
+  long_order="$(grep -E '^[[:space:]]*LONG_ORDER_KRW=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | sed 's/#.*$//' | xargs || echo "10000")"
+  long_cooldown="${long_cooldown:-24}"
+  long_rsi="${long_rsi:-35}"
+  long_order="${long_order:-10000}"
+
+  echo "[LONG] cooldown=${long_cooldown}h, rsi_threshold=${long_rsi}, order_krw=${long_order}"
+
+  # 위험값 경고 (cooldown < 6h)
+  if awk "BEGIN {exit !($long_cooldown < 6)}"; then
+    echo "⚠️  [WARN] LONG_BUY_COOLDOWN_HOURS=${long_cooldown} is too low! (기본=24h, 최소권장=6h)"
+  fi
+  # RSI 비정상값 경고 (>50 또는 <10)
+  if awk "BEGIN {exit !($long_rsi > 50 || $long_rsi < 10)}"; then
+    echo "⚠️  [WARN] LONG_BUY_RSI_THRESHOLD=${long_rsi} is unusual! (기본=35, 권장=25~40)"
+  fi
+
   # P1-532: 임시 env 파일 생성 (DRY_RUN 제거하여 중복 방지)
   local tmp_env="/tmp/coinet.env.$$"
   grep -v '^DRY_RUN=' "$ENV_FILE" > "$tmp_env" || true

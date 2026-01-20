@@ -151,6 +151,49 @@ class LongStateManager:
         state = self.get_symbol_state(symbol)
         return state.get("buy_count", 0)
 
+    def record_sell(
+        self,
+        symbol: str,
+        price: float,
+        reason: str,
+        pnl: float = None,
+        pnl_pct: float = None,
+    ):
+        """
+        P1-535: 매도(청산) 기록
+
+        Args:
+            symbol: 심볼
+            price: 매도 가격
+            reason: 매도 사유
+            pnl: 손익 금액 (KRW)
+            pnl_pct: 손익률
+        """
+        now = datetime.now()
+        current_state = self.get_symbol_state(symbol)
+
+        # 청산 기록 저장
+        self._state["symbols"][symbol] = {
+            "last_buy_ts": None,  # 초기화
+            "last_buy_price": None,
+            "last_buy_reason": None,
+            "last_buy_amount_krw": None,
+            "buy_count": 0,  # 리셋
+            # 청산 기록
+            "last_sell_ts": now.isoformat(),
+            "last_sell_price": price,
+            "last_sell_reason": reason,
+            "last_sell_pnl": pnl,
+            "last_sell_pnl_pct": pnl_pct,
+        }
+
+        self._save()
+        print(f"[LONG_STATE] 청산 기록: {symbol}")
+        print(f"  가격: {price:,.0f}")
+        print(f"  사유: {reason}")
+        if pnl is not None:
+            print(f"  손익: {pnl:+,.0f}원 ({pnl_pct:+.2f}%)")
+
     def get_last_buy_info(self, symbol: str) -> Optional[Dict[str, Any]]:
         """마지막 매수 정보 조회"""
         state = self.get_symbol_state(symbol)
