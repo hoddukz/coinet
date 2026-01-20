@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 import pyupbit
 
+from src.utils.sandbox import get_sandbox
+
 
 @dataclass
 class TradeResult:
@@ -159,6 +161,23 @@ class Trader:
         """
         timestamp = datetime.now()
 
+        # P1-536: 샌드박스 주문 차단
+        sandbox = get_sandbox()
+        if sandbox.should_block_order() and not self.dry_run:
+            print(f"[SANDBOX][BLOCK] BUY order blocked (LIVE + sandbox)")
+            return TradeResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=0,
+                quantity=0,
+                amount=amount,
+                fee=0,
+                message="[SANDBOX] 샌드박스 모드에서 실주문 차단됨",
+                timestamp=timestamp,
+                is_dry_run=False,
+            )
+
         # 최소 금액 체크
         if amount < self.min_buy_amount:
             return TradeResult(
@@ -302,6 +321,23 @@ class Trader:
             TradeResult: 거래 결과
         """
         timestamp = datetime.now()
+
+        # P1-536: 샌드박스 주문 차단
+        sandbox = get_sandbox()
+        if sandbox.should_block_order() and not self.dry_run:
+            print(f"[SANDBOX][BLOCK] SELL order blocked (LIVE + sandbox)")
+            return TradeResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=0,
+                quantity=0,
+                amount=0,
+                fee=0,
+                message="[SANDBOX] 샌드박스 모드에서 실주문 차단됨",
+                timestamp=timestamp,
+                is_dry_run=False,
+            )
 
         # 현재가 조회
         current_price = pyupbit.get_current_price(symbol)
@@ -468,6 +504,12 @@ class Trader:
 
     def get_position(self, symbol: str) -> float:
         """보유 수량 조회"""
+        # P1-536: 샌드박스 오버라이드
+        sandbox = get_sandbox()
+        override, qty = sandbox.get_position_override(symbol)
+        if override:
+            return qty
+
         currency = symbol.replace("KRW-", "")
 
         if self.dry_run:
@@ -486,6 +528,12 @@ class Trader:
 
     def get_holdings(self) -> Dict[str, float]:
         """전체 보유 현황 조회"""
+        # P1-536: 샌드박스 오버라이드
+        sandbox = get_sandbox()
+        if sandbox.enabled and sandbox.symbol and sandbox.qty > 0:
+            sandbox.log_once()
+            return {sandbox.symbol: sandbox.qty}
+
         if self.dry_run:
             return {}
 

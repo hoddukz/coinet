@@ -51,6 +51,7 @@ from src.error_reporter import save_error_report, install_excepthook, reset_cycl
 from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
 from src.strategies.long_track import get_long_strategy, LongAction  # P1-526
 from src.state.long_state import get_long_state_manager  # P1-528
+from src.utils.sandbox import get_sandbox  # P1-536
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -1359,6 +1360,13 @@ def main():
     print(f"\n[P1-527] 모드 확정: {'DRY RUN' if dry_run else 'LIVE'}")
     print(f"  args.live={args.live}, args.dry_run={args.dry_run}")
     print(f"  DRY_RUN env={os.getenv('DRY_RUN', '(not set)')}")
+
+    # P1-536: 샌드박스 상태 출력
+    sandbox = get_sandbox()
+    if sandbox.enabled:
+        print(f"\n[SANDBOX] ⚠️ BALANCE SANDBOX ENABLED")
+        print(f"  symbol={sandbox.symbol}, qty={sandbox.qty}, price={sandbox.price:,.0f}")
+        print(f"  실주문 차단됨 (테스트 모드)")
 
     # 텔레그램 알림 초기화
     notifier = TelegramNotifier()
