@@ -245,10 +245,17 @@ fix_logs_layout() {
 run_container_loop() {
   local mode="$1"   # dry or live
   local py_flag     # --dry-run or --live
+  local dry_run_val # P1-527: DRY_RUN 환경변수 값
 
   case "$mode" in
-    dry)  py_flag="--dry-run" ;;
-    live) py_flag="--live" ;;
+    dry)
+      py_flag="--dry-run"
+      dry_run_val="true"
+      ;;
+    live)
+      py_flag="--live"
+      dry_run_val="false"  # P1-527: live 모드는 반드시 DRY_RUN=false
+      ;;
     *) echo "[ERROR] invalid mode: $mode" >&2; exit 1 ;;
   esac
 
@@ -271,10 +278,12 @@ run_container_loop() {
   user_args="$(docker_user_args)"
 
   # shellcheck disable=SC2086
+  # P1-527: DRY_RUN을 -e로 명시적 주입 (.env 값 override)
   sudo docker run -d --name "$NAME" --restart unless-stopped \
     $user_args \
     --env-file "$ENV_FILE" \
     -e "INTERVAL_SEC=$INTERVAL_SEC" \
+    -e "DRY_RUN=$dry_run_val" \
     -v "$DATA_DIR":/app/data \
     -v "$LOGS_DIR":/app/logs \
     -v "$CODE_DIR":/app:ro \

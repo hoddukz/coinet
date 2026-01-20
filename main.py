@@ -1220,6 +1220,13 @@ def main():
         dry_run = False
         print("\n⚠️  경고: 실거래 모드로 실행됩니다!")
 
+        # P1-527: --live 플래그와 DRY_RUN 환경변수 정합성 체크
+        dry_run_env = os.getenv("DRY_RUN", "").strip().lower()
+        if dry_run_env in ("true", "1", "yes"):
+            print("⚠️  [P1-527] 경고: --live 플래그가 설정되었으나 DRY_RUN 환경변수가 true입니다.")
+            print("   → --live 플래그가 우선 적용되어 실거래로 동작합니다.")
+            print("   → 의도한 동작이 아니라면 run.sh live를 사용하세요.")
+
         # P1-501: LIVE_CONFIRM 환경변수로 비대화형 승인 지원
         live_confirm = os.getenv("LIVE_CONFIRM", "").strip().lower()
         if live_confirm in ("y", "yes", "true", "1"):
@@ -1242,6 +1249,11 @@ def main():
         # 환경변수에서 읽기 (기본: True)
         dry_run_env = os.getenv("DRY_RUN", "true").lower()
         dry_run = dry_run_env in ("true", "1", "yes")
+
+    # P1-527: 최종 모드 확정 로그
+    print(f"\n[P1-527] 모드 확정: {'DRY RUN' if dry_run else 'LIVE'}")
+    print(f"  args.live={args.live}, args.dry_run={args.dry_run}")
+    print(f"  DRY_RUN env={os.getenv('DRY_RUN', '(not set)')}")
 
     # 텔레그램 알림 초기화
     notifier = TelegramNotifier()
