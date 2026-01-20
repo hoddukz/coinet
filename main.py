@@ -326,19 +326,23 @@ def check_position_sync(
     dry_run: bool = False,
 ) -> tuple:
     """
-    포지션/잔고 정합성 검사 (P0-102, P1-528)
+    포지션/잔고 정합성 검사 (P0-102, P1-528-R01)
 
     매 사이클 시작 시 내부 포지션 기록과 거래소 실제 잔고를 비교하여
     불일치 발생 시 거래를 중지합니다.
 
-    내부 포지션 판단 기준 (P1-528-R01):
-        1) SHORT 포지션 존재 (PositionManager)
-        2) 또는 LONG 상태 존재 (long_state.last_buy_ts)
-        → 둘 중 하나라도 있으면 internal_position = True
+    내부 포지션 판단 기준:
+        - SHORT 포지션 존재 (PositionManager) → internal_position = True
+
+    LONG 상태 처리 (P1-528-R01):
+        - LONG 상태는 internal_position 승격에 사용하지 않음
+        - 오직 "미추적 포지션" 케이스에서만 SYNC ERROR 억제에 사용
+        - 즉, SHORT 없음 + 거래소 잔고 있음 + LONG 상태 있음 → SYNC OK
 
     SYNC ERROR 발생 조건:
-        - internal_position == False
-        - AND exchange_position == True
+        - internal_position == False (SHORT 없음)
+        - AND exchange_position == True (거래소 잔고 있음)
+        - AND LONG 상태도 없음
         → 이 경우에만 자동 매매 중지(HALT)
 
     Args:
@@ -364,15 +368,6 @@ def check_position_sync(
     if has_internal_position:
         pos = position_manager.get_position(symbol)
         internal_qty = pos.quantity if pos else 0.0
-
-    # P1-528: LONG 상태도 확인 (SHORT 포지션이 없을 때)
-    # - LONG 트랙은 장기 보유 전략이므로 별도 상태(long_state.json)로 관리
-    # - last_buy_ts가 존재하면 "내부 포지션 있음"으로 인정
-    # - 거래소 잔고가 있어도 SYNC ERROR 발생하지 않음
-    if not has_internal_position:
-        long_state_manager = get_long_state_manager()
-        if long_state_manager.has_position(symbol):
-            has_internal_position = True
 
     # 거래소 실제 잔고 확인
     if dry_run:
@@ -431,7 +426,12 @@ def check_position_sync(
         return False, reason
 
     # 케이스 2: 내부 포지션 없음 + 실제 잔고 있음 (미추적 포지션)
+    # P1-528-R01: LONG 상태가 있으면 "미추적 포지션" 억제 (SYNC OK)
     if not has_internal_position and has_exchange_position:
+        long_state_manager = get_long_state_manager()
+        if long_state_manager.has_position(symbol):
+            print(f"[SYNC OK] LONG 상태 존재 - 거래소 잔고 인정 ({symbol})")
+            return True, ""
         reason = (
             f"미추적 포지션 감지: 거래소에 {symbol} 잔고가 있으나 "
             f"내부 기록이 없습니다 (실제: {exchange_qty:.8f}, 가치: {exchange_value:,.0f}원)"
