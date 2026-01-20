@@ -272,16 +272,20 @@ run_container_loop() {
   echo "       CODE_DIR=$CODE_DIR  -> /app (read-only mount)"
   echo "       (Make sure MAX_BUY_RATIO / MAX_BUY_KRW are set as intended in .env)"
 
-  # --env-file로 대부분 주입하고, INTERVAL_SEC는 "딱 1번만" 명시적으로 -e로 오버라이드
-  # (중복 Env 방지 핵심)
+  # P1-532: 임시 env 파일 생성 (DRY_RUN 제거하여 중복 방지)
+  local tmp_env="/tmp/coinet.env.$$"
+  grep -v '^DRY_RUN=' "$ENV_FILE" > "$tmp_env" || true
+  echo "[INFO] Created temp env file: $tmp_env (DRY_RUN filtered)"
+
   local user_args
   user_args="$(docker_user_args)"
 
   # shellcheck disable=SC2086
-  # P1-527: DRY_RUN을 -e로 명시적 주입 (.env 값 override)
+  # P1-527: DRY_RUN을 -e로 단일 주입 (임시 env에서 제거됨)
+  # P1-532: --env-file은 DRY_RUN 필터링된 임시 파일 사용
   sudo docker run -d --name "$NAME" --restart unless-stopped \
     $user_args \
-    --env-file "$ENV_FILE" \
+    --env-file "$tmp_env" \
     -e "INTERVAL_SEC=$INTERVAL_SEC" \
     -e "DRY_RUN=$dry_run_val" \
     -v "$DATA_DIR":/app/data \
@@ -290,6 +294,10 @@ run_container_loop() {
     --network host \
     "$IMAGE" \
     bash -lc "while true; do python main.py ${py_flag} --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
+
+  # P1-532: 임시 env 파일 정리
+  rm -f "$tmp_env" 2>/dev/null || true
+  echo "[INFO] Cleaned up temp env file"
 
   echo "[INFO] ${mode^^} started: $NAME"
 }
