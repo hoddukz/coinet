@@ -326,10 +326,20 @@ def check_position_sync(
     dry_run: bool = False,
 ) -> tuple:
     """
-    포지션/잔고 정합성 검사 (P0-102)
+    포지션/잔고 정합성 검사 (P0-102, P1-528)
 
     매 사이클 시작 시 내부 포지션 기록과 거래소 실제 잔고를 비교하여
     불일치 발생 시 거래를 중지합니다.
+
+    내부 포지션 판단 기준 (P1-528-R01):
+        1) SHORT 포지션 존재 (PositionManager)
+        2) 또는 LONG 상태 존재 (long_state.last_buy_ts)
+        → 둘 중 하나라도 있으면 internal_position = True
+
+    SYNC ERROR 발생 조건:
+        - internal_position == False
+        - AND exchange_position == True
+        → 이 경우에만 자동 매매 중지(HALT)
 
     Args:
         symbol: 거래 심볼 (예: KRW-BTC)
@@ -356,12 +366,13 @@ def check_position_sync(
         internal_qty = pos.quantity if pos else 0.0
 
     # P1-528: LONG 상태도 확인 (SHORT 포지션이 없을 때)
+    # - LONG 트랙은 장기 보유 전략이므로 별도 상태(long_state.json)로 관리
+    # - last_buy_ts가 존재하면 "내부 포지션 있음"으로 인정
+    # - 거래소 잔고가 있어도 SYNC ERROR 발생하지 않음
     if not has_internal_position:
         long_state_manager = get_long_state_manager()
         if long_state_manager.has_position(symbol):
             has_internal_position = True
-            # LONG은 수량이 상태 파일에 없으므로 internal_qty는 0 유지
-            # 실제 수량은 거래소 잔고 기준으로 판단
 
     # 거래소 실제 잔고 확인
     if dry_run:
