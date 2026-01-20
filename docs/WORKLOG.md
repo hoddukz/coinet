@@ -17,12 +17,86 @@
 - [x] ~~NAS 컨테이너 재시작 후 P1-516 로그 구조 자동 복구 검증~~ → P1-518에서 확인 완료
 - [x] ~~NAS 컨테이너 재시작 후 P1-518 권한 자가치유 검증~~ → P1-518 완료
 
-### 후속 작업 후보 (미착수)
-- [ ] P1-5XX: Ollama Provider Skeleton (비활성 상태로 뼈대만)
-- [ ] P1-5XX: LLM 결과 정규화 레이어 (action enum 강제, confidence clamp)
-- [ ] P1-5XX: LLM 비교 로그 (Gemini vs Local, DRY RUN only)
-- [ ] 에러 리포트 텔레그램 즉시 전송 기능
+### 작업 방향성: LONG_TRACK MVP (3:4:3 완성)
+
+**현재 상태 진단:**
+- SHORT 트랙: 엔진 안정, BTC 단일 심볼만 운영 중 (1단계)
+- LONG 트랙: **미구현** (뼈대부터 필요)
+- 3:4:3 자금 배분: 설계에만 존재, 코드 없음
+
+**LONG_TRACK MVP 정의:**
+- 목표: 3:4:3 중 LONG 30%를 코드로 분리/운용 가능하게
+- 대상: KRW-BTC (단일 심볼로 시작, 이후 ETH 추가)
+- 철학: 단기 변동 무시, 저점 DCA
+- **배포 원칙**: 기본값 OFF → 실거래 영향 0, ON하면 바로 검증 가능
+
+**핵심 설계:**
+1. **자금 분리**: RESERVE 30% / SHORT 40% / LONG 30%
+2. **포지션 분리**: `track: "LONG"|"SHORT"` 필드로 동일 심볼도 별도 관리
+   - data/positions.json에 track 태깅
+   - 실제 Upbit 잔고는 하나, 봇 내부에서 "분리 회계"
+3. **매수 트리거 (규칙 기반, LLM 없음)**:
+   - RSI(1D) ≤ 35
+   - 심볼별 24h 쿨다운
+   - 고정 금액 DCA (LONG_ORDER_KRW)
+   - reserve 절대 침범 금지
+4. **익절/손절**: MVP에서 제외, **후속 단계**
+   - MVP는 매수 + 보유만
+   - long_track.py에 placeholder만 생성:
+     - `should_take_profit(...)` → pass
+     - `should_stop_loss(...)` → pass
+   - 후속에서 LONG_TP_PCT, LONG_SL_PCT 등으로 확장
+
+**구현 순서:**
+1. P1-522: allocator.py + exposure.py (자금/노출 계산 기반)
+2. P1-523: long_track.py + long_state.json (트리거 + 상태)
+3. P1-524: main.py 통합 + dry-run 테스트
+4. P1-525: LIVE 전환 + 모니터링
+
+**파일 구조:**
+```
+# 새로 만들 파일
+src/portfolio/allocator.py      # 3:4:3 자금 분리 (reserve/short/long 예산 계산)
+src/portfolio/exposure.py       # 트랙별 노출 계산 + 포지션 태깅
+src/strategies/long_track.py    # 매수 트리거 + 주문 실행 (익절은 placeholder)
+src/state/long_state.py         # 쿨다운/마지막 매수 시각 관리 모듈
+data/long_state.json            # 상태 저장 파일
+
+# 수정할 파일
+main.py                         # LONG 평가 로직 앞단에 삽입 (토글 OFF면 스킵)
+```
+
+**환경변수 추가 예정:**
+```bash
+RESERVE_RATIO=0.30
+SHORT_TRACK_RATIO=0.40
+LONG_TRACK_RATIO=0.30
+LONG_TRACK_ENABLED=false
+LONG_SYMBOLS=KRW-BTC
+LONG_ORDER_KRW=10000
+LONG_BUY_RSI_THRESHOLD=35
+LONG_BUY_COOLDOWN_HOURS=24
+```
+
+---
+
+### 후속 작업 후보 (우선순위 정렬)
+
+**[1순위] LONG_TRACK MVP**
+- [ ] P1-522: allocator.py + exposure.py
+- [ ] P1-523: long_track.py + long_state.json
+- [ ] P1-524: main.py 통합 + dry-run
+- [ ] P1-525: LIVE 전환
+
+**[2순위] SHORT 확장 (LONG 완료 후)**
+- [ ] SHORT 멀티 심볼 스캐너 (상위 20~30개)
+- [ ] universe.py (시총/거래량/추세 필터)
+
+**[3순위] 인프라/부가기능**
+- [ ] 에러 리포트 텔레그램 즉시 전송
 - [ ] 로그 로테이션/삭제 정책
+- [ ] P1-5XX: Ollama Provider Skeleton
+- [ ] P1-5XX: LLM 결과 정규화 레이어
 
 ### 기술 부채 / 확장 시 이관 필요 (Tech Debt)
 - **P1-515 쿨타임 상태 저장**: 현재 메모리 기반 (클래스 변수)
@@ -66,18 +140,45 @@
 - 보류 항목: 로컬 LLM 전환, LLM 장애 시 리포트 표현 개선
 
 ### 현재 진행 중 (Active)
-- **P1-520: 관측 자동화** - 4시간마다 스냅샷 자동 생성 중
+- **LONG_TRACK MVP 개발** - 작업명세서 대기 중
+  - 목표: 3:4:3 자금 배분 완성
+  - 다음 스텝: P1-522 작업명세서 수령 후 착수
+- **P1-520: 관측 자동화** - 백그라운드 동작 중
+  - 크론: 4시간마다 자동 스냅샷
   - 산출물: `logs/reports/YYYYMM/p1_519_snapshot_*.txt`
-  - 확인 포인트: TREND_DOWN 비율, BUY 발생 여부, 다른 사유 등장 시점
-  - 24~48시간 후 패턴 비교 예정
-- **옵션 1: 계측 강화 (P1-509/P1-510)** - 로그 축적 중
-  - 뉴스 차단 로그 축적
-  - 매수 차단 금액 / 빈도 / 신뢰도 기록
-  - 정책 변경 없이 관측 지속
+- **SHORT 트랙** - BTC 단일 심볼 운영 중 (안정)
+  - 상태: 정상 동작, 시장 하락추세로 HOLD 유지 중
 
 ---
 
 ## 날짜별 작업 내역
+
+### 2026-01-20
+
+#### 디렉토리 구조 정리
+- **문제**: `coinet/coinet/...` 중첩 구조로 인한 혼란
+- **해결**: coinet/ 내용을 루트로 이동, 중복 파일 삭제
+- **변경 내역**:
+  - 루트의 오래된 main.py, src/, tests/ 삭제
+  - coinet/ 내용 전체를 루트로 이동
+  - run.sh: CODE_DIR, 마운트 경로, python 명령 수정
+  - Dockerfile: CMD 경로 수정 (`python main.py`)
+- 커밋: 760affe
+- 상태: ✅ 완료
+
+#### LONG_TRACK MVP 설계 검토
+- 현재 상태 진단:
+  - SHORT: BTC 단일 심볼, 엔진 안정 (1단계)
+  - LONG: 미구현 (뼈대부터 필요)
+  - 3:4:3: 설계에만 존재
+- LONG_TRACK MVP 범위 확정:
+  - 자금 분리 (3:4:3)
+  - 포지션 분리 (`track` 필드, 분리 회계)
+  - 매수 트리거 (RSI ≤ 35, 규칙 기반)
+  - **익절/손절은 후속 단계** (MVP는 매수+보유만, placeholder 생성)
+  - 배포 원칙: 기본값 OFF → 실거래 영향 0
+- 구현 순서: P1-522 → P1-523 → P1-524 → P1-525
+- 상태: 설계 완료, 작업명세서 대기
 
 ### 2026-01-18
 
@@ -406,6 +507,7 @@ RESERVE = 30%      # 현금
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
+| 2026-01-20 | - | 디렉토리 구조 정리 (coinet/ 중첩 제거) | 760affe |
 | 2026-01-19 | P1-520-R01-04 | Last 24h 뉴스 차단 정확 계산 | 4d7a92c |
 | 2026-01-19 | P1-520-R01-03 | umask 022 권한 보장 | 9888433 |
 | 2026-01-18 | P1-520-R01-02 | 스냅샷 grep 버그 + chmod 644 수정 | 6c657ea |

@@ -49,6 +49,7 @@ from src.trading_stats import TradingStats
 from src.coin_scanner import CoinScanner
 from src.error_reporter import save_error_report, install_excepthook, reset_cycle_flag
 from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
+from src.strategies.long_track import get_long_strategy, LongAction  # P1-526
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -640,6 +641,110 @@ def run_trading_cycle(
     print()
 
     logger.log_balance(balance, holdings)
+
+    # ========================================
+    # P1-526: LONG 트랙 평가 (SHORT 전에 실행)
+    # ========================================
+    long_strategy = get_long_strategy()
+
+    if long_strategy.is_enabled():
+        print("\n" + "=" * 50)
+        print("[LONG TRACK] 평가 시작")
+        print("=" * 50)
+
+        try:
+            # 총 자산 계산 (원화 + 보유 코인 평가액)
+            holdings_value = 0
+            if holdings:
+                for sym, qty in holdings.items():
+                    sym_price = pyupbit.get_current_price(sym) or 0
+                    holdings_value += qty * sym_price
+            total_krw = balance + holdings_value
+
+            # LONG 노출 계산 (MVP: 심볼별 노출 계산은 단순화)
+            # TODO: 트랙별 포지션 태깅 후 정교화
+            long_exposure_krw = 0  # MVP: 별도 LONG 포지션 관리 전까지 0
+
+            # 상태 출력
+            long_strategy.print_status(symbol, total_krw, long_exposure_krw)
+
+            # LONG 평가
+            long_decision = long_strategy.evaluate(
+                symbol=symbol,
+                total_krw=total_krw,
+                long_exposure_krw=long_exposure_krw,
+                dry_run=dry_run,
+            )
+
+            print(f"\n[LONG] 판단: {long_decision.action.value}")
+            print(f"[LONG] 사유: {long_decision.reason}")
+
+            if long_decision.action == LongAction.BUY:
+                print(f"\n[LONG] 🟢 매수 트리거 충족!")
+                print(f"[LONG] RSI(1D): {long_decision.rsi_1d:.1f}")
+                print(f"[LONG] 주문 금액: {long_decision.amount_krw:,.0f}원")
+
+                # LONG 매수 실행
+                result = trader.execute_buy(symbol, long_decision.amount_krw)
+
+                if result.success:
+                    print(f"[LONG] ✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
+
+                    # 상태 기록
+                    long_strategy.record_buy(
+                        symbol=symbol,
+                        price=result.price,
+                        reason=long_decision.reason,
+                    )
+
+                    # 로그 기록
+                    logger.log_trade_execution(
+                        "BUY", symbol, result.price, result.quantity,
+                        long_decision.amount_krw, True,
+                        f"[LONG] {long_decision.reason}"
+                    )
+
+                    # 텔레그램 알림
+                    if notifier:
+                        notifier.send_trade_alert(
+                            action="BUY",
+                            symbol=symbol,
+                            price=result.price,
+                            quantity=result.quantity,
+                            amount=long_decision.amount_krw,
+                            reason=f"[LONG] {long_decision.reason}",
+                        )
+
+                    # LONG 매수 후 이번 사이클 종료 (SHORT 스킵)
+                    print("\n[LONG] ✅ LONG 매수 완료 - 이번 사이클 종료")
+                    logger.log_cycle_end("LONG BUY 완료")
+                    return
+                else:
+                    print(f"[LONG] ❌ 매수 실패: {result.message}")
+                    logger.log_trade_execution(
+                        "BUY", symbol, 0, 0, long_decision.amount_krw, False,
+                        f"[LONG] {result.message}"
+                    )
+
+            elif long_decision.action == LongAction.HOLD:
+                print(f"[LONG] ⏸️ HOLD - SHORT 로직으로 진행")
+
+            else:  # SKIP
+                print(f"[LONG] ⏭️ SKIP - SHORT 로직으로 진행")
+
+        except Exception as e:
+            print(f"[LONG] ❌ 평가 실패: {e}")
+            logger.log_error("LONG 트랙 평가", e)
+            # LONG 실패해도 SHORT는 계속 진행
+
+        print("=" * 50 + "\n")
+    else:
+        # LONG_TRACK_ENABLED=false
+        pass
+
+    # ========================================
+    # SHORT 트랙 (기존 로직)
+    # ========================================
 
     # 3. 시장 데이터 수집 및 분석
     print("📊 시장 데이터 분석 중...")
