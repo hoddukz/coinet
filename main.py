@@ -25,6 +25,7 @@ import sys
 import argparse
 import time
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 
@@ -40,12 +41,33 @@ from src.ai.base_provider import Action
 from src.market_analyzer import MarketAnalyzer
 from src.trader import Trader
 from src.database import Database
-from src.config import LIVE_TEST_PARAMS
+from src.config import LIVE_TEST_PARAMS, RISK_PARAMS
 from src.utils.telegram_bot import TelegramNotifier
 from src.utils.logger import get_logger
 from src.position_manager import PositionManager, ExitReason
 from src.trading_stats import TradingStats
 from src.coin_scanner import CoinScanner
+from src.error_reporter import save_error_report, install_excepthook, reset_cycle_flag
+from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
+
+# P1-507: 에러 리포트용 글로벌 컨텍스트
+_error_context = {
+    "mode": "UNKNOWN",
+    "symbol": "",
+    "name": os.getenv("NAME", "coinet"),
+    "balance": 0,
+    "holdings": {},
+    "current_price": 0,
+    "last_action": None,
+    "decision_context": {},
+    "budget_context": {},
+}
+
+
+def get_error_context():
+    """excepthook에서 사용할 컨텍스트 반환"""
+    return _error_context.copy()
+
 
 # P0-102: 정합성 검사 실패 시 거래 중지 상태
 _trading_halted = False
@@ -466,10 +488,18 @@ def run_trading_cycle(
     4. AI 분석 요청
     5. 매매 결정 실행
     """
+    global _error_context
+
+    # P1-507: 사이클 시작 - 에러 리포트 중복 방지 플래그 리셋
+    reset_cycle_flag()
 
     # 로거 초기화
     logger = get_logger()
     mode = "DRY RUN" if dry_run else "LIVE"
+
+    # P1-507: 에러 컨텍스트 업데이트
+    _error_context["mode"] = mode
+    _error_context["symbol"] = symbol
 
     # 포지션 매니저 초기화
     if position_manager is None:
@@ -542,6 +572,10 @@ def run_trading_cycle(
     balance = trader.get_balance()
     holdings = trader.get_holdings()
     position = trader.get_position(symbol)
+
+    # P1-507: 에러 컨텍스트 업데이트
+    _error_context["balance"] = balance
+    _error_context["holdings"] = holdings
 
     print(f"💰 보유 원화: {balance:,.0f}원")
     if position > 0:
@@ -622,6 +656,7 @@ def run_trading_cycle(
 
     # 지표 요약
     indicators = context.indicators
+    _error_context["current_price"] = context.current_price  # P1-507
     print(f"  현재가: {context.current_price:,.0f}원")
     print(f"  RSI: {indicators.get('RSI', 'N/A'):.1f}")
     print(f"  추세: {indicators.get('trend', 'N/A')}")
@@ -706,6 +741,45 @@ def run_trading_cycle(
         # 뉴스 필터로 차단된 경우
         if news_blocked:
             print("⏸️ 뉴스 필터에 의해 매수 차단됨")
+
+            # P1-509: 뉴스 차단 이벤트 계측
+            try:
+                # effective_buy_krw 계산 (차단되지 않았다면 주문했을 금액)
+                blocked_amount = decision.amount if decision.amount else balance * 0.5
+                if LIVE_TEST_PARAMS.get('enabled', False):
+                    max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.2)
+                    max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', 50000)
+                    blocked_amount = min(blocked_amount, balance * max_buy_ratio, max_buy_krw)
+                min_order_krw = LIVE_TEST_PARAMS.get('min_order_krw', 5000) if LIVE_TEST_PARAMS.get('enabled', False) else 10000
+
+                # MA alignment 계산
+                ma5 = indicators.get('MA5')
+                ma20 = indicators.get('MA20')
+                ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+
+                # 뉴스 카운트
+                news_count_total = len(news_result.news_items) if news_result.news_items else 0
+                # news_result.reason에서 악재 건수 추출 (예: "악재 뉴스 2건 감지")
+                neg_match = re.search(r'(\d+)건', news_result.reason)
+                news_count_negative = int(neg_match.group(1)) if neg_match else news_count_total
+
+                # 추적기에 기록
+                tracker = get_news_block_tracker()
+                tracker.record_block(
+                    symbol=symbol,
+                    effective_buy_krw=blocked_amount,
+                    min_order_krw=min_order_krw,
+                    news_count_total=news_count_total,
+                    news_count_negative=news_count_negative,
+                    decision_confidence=decision.confidence if decision.confidence else 0,
+                    trend=indicators.get('trend', 'N/A'),
+                    rsi=indicators.get('RSI', 0),
+                    ma_alignment=ma_alignment,
+                    block_reason=news_result.reason,
+                )
+            except Exception as e:
+                print(f"[P1-509] 뉴스 차단 계측 실패 (무시): {e}")
+
             if notifier:
                 notifier.send_message(
                     f"📰 <b>뉴스 필터 발동</b>\n\n"
@@ -721,6 +795,30 @@ def run_trading_cycle(
             # P1-514: 정책 차단은 ERROR가 아닌 INFO로 기록
             logger.log_policy_block("EntryGuard", guard_reason, f"candle_key={candle_key}")
             return
+
+        # P1-503: DecisionContext 로그 (BUY 진입 직전)
+        ma5 = indicators.get('MA5')
+        ma20 = indicators.get('MA20')
+        ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        # P1-507: 에러 컨텍스트 업데이트
+        _error_context["decision_context"] = {
+            "mode": "DRY" if dry_run else "LIVE",
+            "trend": indicators.get('trend', 'N/A'),
+            "ma_alignment": ma_alignment,
+            "rsi": indicators.get('RSI', 0),
+            "news_block": news_blocked,
+            "entry_guard": "ALLOW",
+        }
+        _error_context["last_action"] = "BUY"
+        print("\n" + "=" * 50)
+        print("[DecisionContext]")
+        print(f"  mode={'DRY' if dry_run else 'LIVE'}")
+        print(f"  trend={indicators.get('trend', 'N/A')}")
+        print(f"  ma_alignment={ma_alignment}")
+        print(f"  rsi={indicators.get('RSI', 0):.1f}")
+        print(f"  news_block={news_blocked}")
+        print(f"  entry_guard=ALLOW")
+        print("=" * 50)
 
         # 매수 금액 결정 (P1-107: 소액 테스트 상한 적용)
         amount = decision.amount
@@ -748,9 +846,41 @@ def run_trading_cycle(
                 return
         else:
             # 기존 로직: 최소 금액 체크
+            max_buy_ratio = 0.5  # 기본값
+            max_buy_krw = balance  # 제한 없음
             if amount < 10000:
                 print(f"⏸️ 매수 금액 부족: {amount:,.0f}원 < 10,000원")
                 return
+
+        # P1-503: BudgetContext 로그
+        effective_limit = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
+        # P1-507: 에러 컨텍스트 업데이트
+        _error_context["budget_context"] = {
+            "total_krw": balance,
+            "max_buy_ratio": max_buy_ratio,
+            "max_buy_krw": max_buy_krw,
+            "effective_buy_krw": amount,
+            "limit_applied": effective_limit,
+        }
+        print("\n[BudgetContext]")
+        print(f"  total_krw={balance:,.0f}")
+        print(f"  max_buy_ratio={max_buy_ratio}")
+        print(f"  max_buy_krw={max_buy_krw:,.0f}")
+        print(f"  effective_buy_krw={amount:,.0f}")
+        print(f"  limit_applied={effective_limit}")
+
+        # P1-503: BUY_PREVIEW 로그
+        current_price = context.current_price
+        expected_qty = amount / current_price if current_price > 0 else 0
+        stop_loss_pct = RISK_PARAMS.get('stop_loss_pct', 0.02)
+        take_profit_pct = RISK_PARAMS.get('take_profit_pct', 0.05)
+        print("\n[BUY_PREVIEW]")
+        print(f"  price={current_price:,.0f}")
+        print(f"  qty={expected_qty:.8f}")
+        print(f"  krw={amount:,.0f}")
+        print(f"  stop_loss=-{stop_loss_pct*100:.0f}%")
+        print(f"  take_profit=+{take_profit_pct*100:.0f}%")
+        print()
 
         print(f"🟢 매수 실행: {amount:,.0f}원")
         result = trader.execute_buy(symbol, amount)
@@ -834,6 +964,70 @@ def run_trading_cycle(
                 notifier.send_error_alert(result.message, "매도 실패")
 
     else:  # HOLD
+        # P1-503: DecisionContext 로그 (HOLD)
+        ma5 = indicators.get('MA5')
+        ma20 = indicators.get('MA20')
+        ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        # P1-507: 에러 컨텍스트 업데이트
+        _error_context["decision_context"] = {
+            "mode": "DRY" if dry_run else "LIVE",
+            "trend": indicators.get('trend', 'N/A'),
+            "ma_alignment": ma_alignment,
+            "rsi": indicators.get('RSI', 0),
+            "ai_action": "HOLD",
+        }
+        _error_context["last_action"] = "HOLD"
+        print("\n" + "=" * 50)
+        print("[DecisionContext]")
+        print(f"  mode={'DRY' if dry_run else 'LIVE'}")
+        print(f"  trend={indicators.get('trend', 'N/A')}")
+        print(f"  ma_alignment={ma_alignment}")
+        print(f"  rsi={indicators.get('RSI', 0):.1f}")
+        print(f"  ai_action=HOLD")
+        print("=" * 50)
+
+        # P1-503/P1-504: BudgetContext 로그 (참고용)
+        max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.5) if LIVE_TEST_PARAMS.get('enabled', False) else 0.5
+        max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', balance) if LIVE_TEST_PARAMS.get('enabled', False) else balance
+        min_order = LIVE_TEST_PARAMS.get('min_order_krw', 5000) if LIVE_TEST_PARAMS.get('enabled', False) else 10000
+        effective_buy = min(balance * max_buy_ratio, max_buy_krw)
+        limit_applied = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
+        can_buy = effective_buy >= min_order
+
+        print("\n[BudgetContext]")
+        print(f"  total_krw={balance:,.0f}")
+        print(f"  max_buy_ratio={max_buy_ratio}")
+        print(f"  max_buy_krw={max_buy_krw:,.0f}")
+        print(f"  effective_buy_krw={effective_buy:,.0f}")
+        print(f"  min_order_krw={min_order:,.0f}")
+        print(f"  limit_applied={limit_applied}")
+        print(f"  can_buy={can_buy}")
+
+        # P1-503/P1-504: HOLD_SUMMARY 로그
+        hold_reasons = []
+        trend = indicators.get('trend', 'N/A')
+        if trend == 'DOWNTREND':
+            hold_reasons.append("TREND_DOWN")
+        if ma_alignment == 'BEARISH':
+            hold_reasons.append("MA_BEARISH")
+        rsi_val = indicators.get('RSI', 50)
+        if rsi_val > 70:
+            hold_reasons.append("RSI_OVERBOUGHT")
+        elif rsi_val < 30:
+            hold_reasons.append("RSI_OVERSOLD")
+        if ai_failed:
+            hold_reasons.append("AI_FALLBACK")
+        # P1-504: 예산 부족 사유 추가
+        if not can_buy:
+            hold_reasons.append(f"INSUFFICIENT_KRW(<{min_order})")
+        if not hold_reasons:
+            hold_reasons.append("AI_DECISION")
+
+        print("\n[HOLD_SUMMARY]")
+        print(f"  reason={' + '.join(hold_reasons)}")
+        print(f"  confidence={decision.confidence:.0%}")
+        print()
+
         print("⏸️ 관망 (HOLD) - 거래 없음")
 
     logger.log_cycle_end()
@@ -845,6 +1039,9 @@ def run_trading_cycle(
 
 def main():
     """메인 함수"""
+    # P1-507: uncaught exception 자동 저장용 excepthook 설치
+    install_excepthook(context_provider=get_error_context)
+
     # 환경변수 로드
     load_dotenv()
 
@@ -917,11 +1114,23 @@ def main():
     if args.live:
         dry_run = False
         print("\n⚠️  경고: 실거래 모드로 실행됩니다!")
-        print("⚠️  실제 돈이 거래됩니다. 계속하시겠습니까? (y/N)")
-        confirm = input().strip().lower()
-        if confirm != 'y':
-            print("취소됨.")
-            return
+
+        # P1-501: LIVE_CONFIRM 환경변수로 비대화형 승인 지원
+        live_confirm = os.getenv("LIVE_CONFIRM", "").strip().lower()
+        if live_confirm in ("y", "yes", "true", "1"):
+            print("✅ LIVE_CONFIRM 환경변수로 실거래 확인 자동 승인")
+        else:
+            print("⚠️  실제 돈이 거래됩니다. 계속하시겠습니까? (y/N)")
+            try:
+                confirm = input().strip().lower()
+                if confirm != 'y':
+                    print("취소됨.")
+                    return
+            except EOFError:
+                print("\n❌ 무인 환경에서는 LIVE_CONFIRM 환경변수가 필요합니다.")
+                print("   .env 파일에 LIVE_CONFIRM=yes 를 추가하거나")
+                print("   docker run -e LIVE_CONFIRM=yes 옵션을 사용하세요.")
+                return
     elif args.dry_run:
         dry_run = True
     else:
@@ -1085,6 +1294,9 @@ def main():
                 break
             except Exception as e:
                 print(f"\n❌ 오류 발생: {e}")
+                # P1-507: 에러 리포트 저장
+                import sys
+                save_error_report(type(e), e, sys.exc_info()[2], context=get_error_context())
                 notifier.send_error_alert(str(e), "메인 루프")
                 print(f"⏰ {args.interval}분 후 재시도...")
                 time.sleep(args.interval * 60)

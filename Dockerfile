@@ -20,4 +20,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # 6. 무한 실행 루프 (실전/장기 테스트용)
-CMD ["bash", "-lc", "while true; do python coinet/main.py --symbol KRW-BTC; sleep ${INTERVAL_SEC}; done"]
+CMD ["bash", "-lc", "while true; do python main.py --symbol KRW-BTC; sleep ${INTERVAL_SEC}; done"]

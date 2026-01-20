@@ -17,7 +17,7 @@ PROJECT_DIR="/volume2/data1/my_project/coinet"
 ENV_FILE="${PROJECT_DIR}/.env"
 DATA_DIR="${PROJECT_DIR}/data"
 LOGS_DIR="${PROJECT_DIR}/logs"
-CODE_DIR="${PROJECT_DIR}/coinet"   # ✅ 추가: 호스트 코드 디렉토리(coinet/main.py가 있는 경로)
+CODE_DIR="${PROJECT_DIR}"   # 코드 디렉토리 (main.py 위치)
 IMAGE="coinet:latest"
 NAME="${NAME:-coinet}"
 
@@ -49,14 +49,11 @@ require_env_file() {
   fi
 }
 
-# ✅ 추가: 컨테이너에서 실행할 코드(호스트)를 읽을 수 있는지 사전 점검
-# - 현재 장애는 /app/coinet/main.py 가 root:root 0700 이라 non-root 실행 시 Permission denied 발생
-# - 해결책: 호스트 ${CODE_DIR}를 /app/coinet 로 read-only 마운트하여 권한을 호스트 기준으로 통제
-# - 단, 호스트 파일도 0700이면 동일 문제 발생 가능 → 여기서 즉시 감지하고 안내 후 종료
+# 컨테이너에서 실행할 코드(호스트)를 읽을 수 있는지 사전 점검
 require_code_readable() {
   if [[ ! -d "$CODE_DIR" ]]; then
     echo "[ERROR] CODE_DIR not found: $CODE_DIR" >&2
-    echo "        Expected: ${PROJECT_DIR}/coinet (contains main.py)" >&2
+    echo "        Expected: ${PROJECT_DIR} (contains main.py)" >&2
     exit 1
   fi
 
@@ -265,7 +262,7 @@ run_container_loop() {
 
   echo "[INFO] Starting ${mode^^} container..."
   echo "       NAME=$NAME  SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"
-  echo "       CODE_DIR=$CODE_DIR  -> /app/coinet (read-only mount)"
+  echo "       CODE_DIR=$CODE_DIR  -> /app (read-only mount)"
   echo "       (Make sure MAX_BUY_RATIO / MAX_BUY_KRW are set as intended in .env)"
 
   # --env-file로 대부분 주입하고, INTERVAL_SEC는 "딱 1번만" 명시적으로 -e로 오버라이드
@@ -280,10 +277,10 @@ run_container_loop() {
     -e "INTERVAL_SEC=$INTERVAL_SEC" \
     -v "$DATA_DIR":/app/data \
     -v "$LOGS_DIR":/app/logs \
-    -v "$CODE_DIR":/app/coinet:ro \
+    -v "$CODE_DIR":/app:ro \
     --network host \
     "$IMAGE" \
-    bash -lc "while true; do python coinet/main.py ${py_flag} --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
+    bash -lc "while true; do python main.py ${py_flag} --symbol '$SYMBOL'; sleep \${INTERVAL_SEC}; done"
 
   echo "[INFO] ${mode^^} started: $NAME"
 }

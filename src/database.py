@@ -128,10 +128,16 @@ class Database:
             query += ' AND timestamp <= ?'
             params.append(end_date)
 
-        query += ' ORDER BY timestamp ASC'
-
+        # P1-512: limit 사용 시 최신 N개 데이터를 시간순으로 반환
+        # 기존 버그: ORDER BY ASC + LIMIT → 가장 오래된 데이터 반환
+        # 수정: 서브쿼리로 최신 N개 선택 후 시간순 정렬
         if limit:
-            query += f' LIMIT {limit}'
+            query = f'''
+                SELECT * FROM ({query} ORDER BY timestamp DESC LIMIT {limit})
+                ORDER BY timestamp ASC
+            '''
+        else:
+            query += ' ORDER BY timestamp ASC'
 
         df = pd.read_sql_query(query, self.conn, params=params)
 
