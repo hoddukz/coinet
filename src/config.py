@@ -1,6 +1,8 @@
 # Tag: config
 # Path: /Users/hodduk/Documents/git/coinet/src/config.py
 
+import os
+
 """
 Coinet 트레이딩 설정
 - 2024년 백테스트 결과 기반 최적화된 설정
@@ -188,6 +190,59 @@ def print_config(total_balance=500000):
     print(f"  ETH: {BACKTEST_RESULTS['eth']['return']:+.2f}% (승률 {BACKTEST_RESULTS['eth']['win_rate']}%)")
 
     print("=" * 60)
+
+
+# ============================================================
+# P1-538: 최소주문금액 환경변수 파서
+# ============================================================
+_MIN_ORDER_DEFAULT = 5000  # 업비트 최소주문금액
+
+# 경고 중복 방지용 플래그
+_min_order_warned = {'buy': False, 'sell': False}
+
+
+def get_min_buy_order_krw() -> int:
+    """
+    MIN_BUY_ORDER_KRW 환경변수 파싱 (기본값 5000)
+    - 비정상 값(<=0, 파싱 실패) 시 기본값 폴백 + WARN 1회
+    """
+    global _min_order_warned
+    raw = os.getenv("MIN_BUY_ORDER_KRW", str(_MIN_ORDER_DEFAULT))
+    try:
+        value = int(raw)
+        if value <= 0:
+            if not _min_order_warned['buy']:
+                print(f"[WARN] MIN_BUY_ORDER_KRW 값 비정상 ({value}) → {_MIN_ORDER_DEFAULT} 사용")
+                _min_order_warned['buy'] = True
+            return _MIN_ORDER_DEFAULT
+        return value
+    except ValueError:
+        if not _min_order_warned['buy']:
+            print(f"[WARN] MIN_BUY_ORDER_KRW 파싱 실패 ('{raw}') → {_MIN_ORDER_DEFAULT} 사용")
+            _min_order_warned['buy'] = True
+        return _MIN_ORDER_DEFAULT
+
+
+def get_min_sell_order_krw() -> int:
+    """
+    MIN_SELL_ORDER_KRW 환경변수 파싱 (기본값 5000)
+    - 비정상 값(<=0, 파싱 실패) 시 기본값 폴백 + WARN 1회
+    """
+    global _min_order_warned
+    raw = os.getenv("MIN_SELL_ORDER_KRW", str(_MIN_ORDER_DEFAULT))
+    try:
+        value = int(raw)
+        if value <= 0:
+            if not _min_order_warned['sell']:
+                print(f"[WARN] MIN_SELL_ORDER_KRW 값 비정상 ({value}) → {_MIN_ORDER_DEFAULT} 사용")
+                _min_order_warned['sell'] = True
+            return _MIN_ORDER_DEFAULT
+        return value
+    except ValueError:
+        if not _min_order_warned['sell']:
+            print(f"[WARN] MIN_SELL_ORDER_KRW 파싱 실패 ('{raw}') → {_MIN_ORDER_DEFAULT} 사용")
+            _min_order_warned['sell'] = True
+        return _MIN_ORDER_DEFAULT
 
 
 if __name__ == '__main__':

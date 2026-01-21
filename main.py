@@ -41,7 +41,7 @@ from src.ai.base_provider import Action
 from src.market_analyzer import MarketAnalyzer
 from src.trader import Trader
 from src.database import Database
-from src.config import LIVE_TEST_PARAMS, RISK_PARAMS
+from src.config import LIVE_TEST_PARAMS, RISK_PARAMS, get_min_buy_order_krw
 from src.utils.telegram_bot import TelegramNotifier
 from src.utils.logger import get_logger
 from src.position_manager import PositionManager, ExitReason
@@ -888,7 +888,7 @@ def run_trading_cycle(
     try:
         decision: TradingDecision = ai.analyze(context)
         # P0-106: 응답 스키마 검증 (confidence/amount 클램프)
-        decision = validate_decision(decision, balance=balance)
+        decision = validate_decision(decision, balance=balance, min_order_amount=get_min_buy_order_krw())
     except Exception as e:
         # P0-106: AI 실패 시 HOLD로 폴백 (return 금지)
         error_type = type(e).__name__
@@ -961,7 +961,7 @@ def run_trading_cycle(
                     max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.2)
                     max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', 50000)
                     blocked_amount = min(blocked_amount, balance * max_buy_ratio, max_buy_krw)
-                min_order_krw = LIVE_TEST_PARAMS.get('min_order_krw', 5000) if LIVE_TEST_PARAMS.get('enabled', False) else 10000
+                min_order_krw = get_min_buy_order_krw()
 
                 # MA alignment 계산
                 ma5 = indicators.get('MA5')
@@ -1041,7 +1041,7 @@ def run_trading_cycle(
         if LIVE_TEST_PARAMS.get('enabled', False):
             max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.2)
             max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', 50000)
-            min_order = LIVE_TEST_PARAMS.get('min_order_krw', 5000)
+            min_order = get_min_buy_order_krw()
 
             # 가용 잔고의 20%와 절대 상한 중 작은 값 적용
             max_buy_by_ratio = balance * max_buy_ratio
@@ -1059,8 +1059,9 @@ def run_trading_cycle(
             # 기존 로직: 최소 금액 체크
             max_buy_ratio = 0.5  # 기본값
             max_buy_krw = balance  # 제한 없음
-            if amount < 10000:
-                print(f"⏸️ 매수 금액 부족: {amount:,.0f}원 < 10,000원")
+            min_order = get_min_buy_order_krw()
+            if amount < min_order:
+                print(f"⏸️ 매수 금액 부족: {amount:,.0f}원 < {min_order:,.0f}원")
                 return
 
         # P1-503: BudgetContext 로그
@@ -1200,7 +1201,7 @@ def run_trading_cycle(
         # P1-503/P1-504: BudgetContext 로그 (참고용)
         max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.5) if LIVE_TEST_PARAMS.get('enabled', False) else 0.5
         max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', balance) if LIVE_TEST_PARAMS.get('enabled', False) else balance
-        min_order = LIVE_TEST_PARAMS.get('min_order_krw', 5000) if LIVE_TEST_PARAMS.get('enabled', False) else 10000
+        min_order = get_min_buy_order_krw()
         effective_buy = min(balance * max_buy_ratio, max_buy_krw)
         limit_applied = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
         can_buy = effective_buy >= min_order

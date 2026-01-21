@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import pyupbit
 
 from src.utils.sandbox import get_sandbox
+from src.config import get_min_buy_order_krw, get_min_sell_order_krw
 
 
 @dataclass
@@ -74,9 +75,9 @@ class Trader:
         # 거래 기록
         self.trade_history = []
 
-        # 설정
-        self.min_buy_amount = 10000  # 최소 매수 금액
-        self.min_sell_amount = 5000  # 최소 매도 금액
+        # 설정 (P1-538: 환경변수에서 로드)
+        self.min_buy_amount = get_min_buy_order_krw()
+        self.min_sell_amount = get_min_sell_order_krw()
         self.fee_rate = 0.0005  # 수수료 0.05%
 
         # 체결 조회 설정

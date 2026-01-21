@@ -17,7 +17,7 @@ try:
 except ImportError:
     pyupbit = None
 
-from config import PORTFOLIO_ALLOCATION, SHORT_TRACK_SYMBOLS
+from config import PORTFOLIO_ALLOCATION, SHORT_TRACK_SYMBOLS, get_min_buy_order_krw
 
 
 @dataclass
@@ -164,8 +164,9 @@ class BudgetManager:
         if amount > available:
             return False, f"예산 초과: 요청 {amount:,.0f}원 > 가용 {available:,.0f}원"
 
-        if amount < 5000:
-            return False, f"최소 주문 금액 미달: {amount:,.0f}원 < 5,000원"
+        min_order = get_min_buy_order_krw()
+        if amount < min_order:
+            return False, f"최소 주문 금액 미달: {amount:,.0f}원 < {min_order:,.0f}원"
 
         return True, "매수 가능"
 
