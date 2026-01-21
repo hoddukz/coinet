@@ -81,6 +81,12 @@ class ShortSymbolScanner:
         # P1-541-R01: verbose 조건 (LOG_TOPK > 0이면 verbose=True)
         self.log_topk = self._parse_int("SHORT_SCAN_LOG_TOPK", 5)
 
+        # P1-544: 안전 필터 환경변수
+        self.max_volatility_pct = self._parse_float("SHORT_SCAN_MAX_VOLATILITY_PCT", 0)  # 0 = 비활성
+        self.min_volume_krw = self._parse_float("SHORT_SCAN_MIN_VOLUME_KRW", 0)  # 0 = 비활성
+        self.exclude_stables = self._parse_bool("SHORT_SCAN_EXCLUDE_STABLES", True)
+        self.allowlist = self._parse_list("SHORT_SCAN_ALLOWLIST", [])  # 빈 리스트 = 비활성
+
         # 스캔 결과 캐시
         self.scan_results: List[SymbolScore] = []
         self.last_scan_time: Optional[datetime] = None
@@ -91,6 +97,13 @@ class ShortSymbolScanner:
             print(f"  top_n={self.top_n}, lookback={self.lookback_hours}h")
             print(f"  priority={self.priority_symbols}")
             print(f"  exclude={self.exclude_symbols}")
+            # P1-544: 안전 필터 로그
+            if self.max_volatility_pct > 0:
+                print(f"  max_volatility={self.max_volatility_pct}%")
+            if self.min_volume_krw > 0:
+                print(f"  min_volume={self.min_volume_krw/1e9:.1f}B KRW")
+            if self.allowlist:
+                print(f"  allowlist={self.allowlist}")
 
     def _parse_bool(self, key: str, default: bool) -> bool:
         """환경변수를 bool로 파싱"""
@@ -106,6 +119,14 @@ class ShortSymbolScanner:
         val = os.getenv(key, "").strip()
         try:
             return int(val) if val else default
+        except ValueError:
+            return default
+
+    def _parse_float(self, key: str, default: float) -> float:
+        """환경변수를 float로 파싱"""
+        val = os.getenv(key, "").strip()
+        try:
+            return float(val) if val else default
         except ValueError:
             return default
 
@@ -262,14 +283,55 @@ class ShortSymbolScanner:
         # 5. 점수순 정렬 (우선 심볼은 최상위)
         scored.sort(key=lambda x: (not x.is_priority, -x.total_score))
 
-        # 6. 우선 심볼 강제 포함
+        # P1-544: 안전 필터 적용
+        filtered_by_volatility = 0
+        filtered_by_volume = 0
+        filtered_by_allowlist = 0
+        safe_scored = []
+
+        for s in scored:
+            # 변동성 상한 필터
+            if self.max_volatility_pct > 0 and s.volatility_24h > self.max_volatility_pct:
+                filtered_by_volatility += 1
+                continue
+            # 거래대금 하한 필터
+            if self.min_volume_krw > 0 and s.volume_krw_24h < self.min_volume_krw:
+                filtered_by_volume += 1
+                continue
+            # allowlist 필터 (비어있으면 통과)
+            if self.allowlist and s.symbol not in self.allowlist:
+                filtered_by_allowlist += 1
+                continue
+            safe_scored.append(s)
+
+        # 안전 필터 로그
+        if verbose and (filtered_by_volatility > 0 or filtered_by_volume > 0 or filtered_by_allowlist > 0):
+            print(f"[SHORT_SCAN] filtered_by_volatility={filtered_by_volatility}")
+            print(f"[SHORT_SCAN] filtered_by_volume={filtered_by_volume}")
+            print(f"[SHORT_SCAN] filtered_by_allowlist={filtered_by_allowlist}")
+
+        # 후보 0개 시 fallback
+        if not safe_scored:
+            if verbose:
+                print(f"[SHORT_SCAN][WARN] no candidates after safety filter → fallback")
+            return ScanResult(
+                symbols=["KRW-BTC"],
+                scores=scored,
+                total_tickers=total_tickers,
+                excluded_count=excluded_count,
+                selected_symbol="KRW-BTC",
+                source="fallback",
+            )
+
+        # 6. 우선 심볼 강제 포함 (안전 필터 통과한 것만)
         final_symbols = []
+        safe_symbols = [s.symbol for s in safe_scored]
         for s in self.priority_symbols:
-            if s not in self.exclude_symbols:
+            if s not in self.exclude_symbols and s in safe_symbols:
                 final_symbols.append(s)
 
         # 7. 나머지 상위 N개 추가 (중복 제외)
-        for score in scored:
+        for score in safe_scored:
             if score.symbol not in final_symbols:
                 final_symbols.append(score.symbol)
             if len(final_symbols) >= self.top_n:
