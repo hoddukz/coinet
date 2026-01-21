@@ -12,7 +12,7 @@
 
 ### 확인 필요
 - [ ] 뉴스 차단 원장 개수 vs daily_report 24h 집계 비교
-- [ ] NAS .env에 MIN_BUY_ORDER_KRW=5000, MIN_SELL_ORDER_KRW=5000 추가 (P1-538)
+- [x] ~~NAS .env에 MIN_BUY_ORDER_KRW=5000, MIN_SELL_ORDER_KRW=5000 추가 (P1-538)~~ → 검증 완료
 - [x] ~~NAS 컨테이너 재시작 후 P1-514 로그 품질 검증~~ → P1-518에서 확인 완료
 - [x] ~~NAS 컨테이너 재시작 후 P1-515/P1-517 쿨타임 동작 검증~~ → P1-518에서 확인 완료
 - [x] ~~NAS 컨테이너 재시작 후 P1-516 로그 구조 자동 복구 검증~~ → P1-518에서 확인 완료
@@ -284,6 +284,23 @@ LONG_BUY_COOLDOWN_HOURS=24
 - `.env.example`: `MIN_BUY_ORDER_KRW`, `MIN_SELL_ORDER_KRW` 추가
 - 비정상 값(<=0, 파싱 실패) → 기본값 5000 폴백 + WARN 1회
 - 커밋: d030c8e
+- 상태: ✅ 완료
+
+#### P1-539: LIVE_TEST_PARAMS deprecated + MIN_ORDER 로그
+- `src/config.py`: LIVE_TEST_PARAMS에 deprecated 주석 추가, min_order_krw 필드 제거
+- `main.py`: `[MIN_ORDER] buy=X sell=Y` 시작 로그 추가
+- 커밋: (P1-540과 동일)
+- 상태: ✅ 완료
+
+#### P1-540: SHORT 멀티심볼 스캐너
+- `src/short_symbol_scanner.py` 신규 생성
+  - 거래대금(70%) + 변동성(30%) 기준 점수화
+  - 환경변수: SHORT_SCAN_ENABLED, SHORT_SCAN_TOP_N, SHORT_PRIORITY_SYMBOLS, SHORT_EXCLUDE_SYMBOLS
+  - 기본값 OFF → 기존 KRW-BTC 단일 동작
+- `main.py`: 스캐너 초기화 + 심볼 설정 로직 추가
+- `.env.example`: SHORT 스캐너 환경변수 섹션 추가
+- NAS LIVE 검증 완료: `[MIN_ORDER] buy=5,000 sell=5,000` 정상 출력
+- 커밋: 추후 기록
 - 상태: ✅ 완료
 
 ### 2026-01-18

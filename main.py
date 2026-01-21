@@ -52,7 +52,7 @@ from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
 from src.strategies.long_track import get_long_strategy, LongAction  # P1-526
 from src.state.long_state import get_long_state_manager  # P1-528
 from src.utils.sandbox import get_sandbox  # P1-536
-from src.short_symbol_scanner import get_short_symbol_scanner  # P1-540
+from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanner  # P1-540
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -480,6 +480,43 @@ def check_position_sync(
         print(f"[SYNC OK] {symbol} 포지션 없음 확인")
 
     return True, ""
+
+
+def select_trading_symbol(
+    scanner: ShortSymbolScanner,
+    fallback_symbol: str = "KRW-BTC",
+) -> Tuple[str, str, int]:
+    """
+    P1-540-R01: SHORT 스캐너 결과에서 트레이딩 심볼 선택
+
+    Args:
+        scanner: ShortSymbolScanner 인스턴스
+        fallback_symbol: 스캐너 비활성화 또는 결과 없을 때 사용할 기본 심볼
+
+    Returns:
+        tuple: (selected_symbol, source, candidates_count)
+        - selected_symbol: 선택된 심볼
+        - source: "scanner" 또는 "fallback"
+        - candidates_count: 후보 심볼 수
+    """
+    # 스캐너 비활성화 시 fallback
+    if not scanner.enabled:
+        return fallback_symbol, "fallback", 0
+
+    # 스캔 실행
+    candidates = scanner.scan(verbose=True)
+
+    if not candidates:
+        print(f"[SHORT_SCAN] selected={fallback_symbol} source=fallback reason=no_candidates")
+        return fallback_symbol, "fallback", 0
+
+    # 우선순위 심볼 중 첫 번째 선택 (이미 스캐너에서 정렬됨)
+    # 스캐너가 priority를 맨 앞에 정렬하므로 첫 번째가 최적
+    selected = candidates[0]
+
+    print(f"[SHORT_SCAN] selected={selected} source=scanner candidates={len(candidates)}")
+
+    return selected, "scanner", len(candidates)
 
 
 def print_header(symbol: str, dry_run: bool, ai_provider: str):
@@ -1373,15 +1410,11 @@ def main():
     # P1-539: 최소주문금액 설정 출력
     print(f"\n[MIN_ORDER] buy={get_min_buy_order_krw():,} sell={get_min_sell_order_krw():,}")
 
-    # P1-540: SHORT 멀티심볼 스캐너 초기화
+    # P1-540-R01: SHORT 멀티심볼 스캐너 심볼 선택
     short_scanner = get_short_symbol_scanner()
-    short_scan_symbols = None
-    if short_scanner.enabled:
-        short_scan_symbols = short_scanner.scan(verbose=True)
-        if short_scan_symbols:
-            # 스캔 결과 중 첫 번째를 기본 심볼로 사용
-            print(f"\n[SHORT_SCAN] 기본 심볼 설정: {short_scan_symbols[0]}")
-            args.symbol = short_scan_symbols[0]
+    default_symbol = os.getenv("TRADING_SYMBOL", "KRW-BTC")
+    selected_symbol, source, candidates = select_trading_symbol(short_scanner, default_symbol)
+    args.symbol = selected_symbol
 
     # 텔레그램 알림 초기화
     notifier = TelegramNotifier()
