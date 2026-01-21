@@ -78,6 +78,8 @@ class ShortSymbolScanner:
         self.lookback_hours = self._parse_int("SHORT_SCAN_LOOKBACK_HOURS", 24)
         self.priority_symbols = self._parse_list("SHORT_PRIORITY_SYMBOLS", [])
         self.exclude_symbols = self._parse_list("SHORT_EXCLUDE_SYMBOLS", []) + self.DEFAULT_EXCLUDE
+        # P1-541-R01: verbose 조건 (LOG_TOPK > 0이면 verbose=True)
+        self.log_topk = self._parse_int("SHORT_SCAN_LOG_TOPK", 5)
 
         # 스캔 결과 캐시
         self.scan_results: List[SymbolScore] = []
@@ -193,15 +195,27 @@ class ShortSymbolScanner:
 
         return results
 
-    def scan(self, verbose: bool = True) -> List[str]:
+    def _scan_core(self, *, verbose: bool) -> ScanResult:
         """
-        스캔 실행 및 최종 심볼 리스트 반환
+        P1-541-R01: 공용 스캔 코어 함수
+        scan()과 scan_with_meta() 모두 이 함수를 호출하여 로그/로직 통일
+
+        Args:
+            verbose: True면 스캔 시작/최종 심볼 로그 출력
 
         Returns:
-            SHORT 트랙 대상 심볼 리스트
+            ScanResult: 심볼 리스트 + 메타정보
         """
+        # 스캐너 비활성화 시 fallback
         if not self.enabled:
-            return ["KRW-BTC"]  # 기본값
+            return ScanResult(
+                symbols=["KRW-BTC"],
+                scores=[],
+                total_tickers=0,
+                excluded_count=0,
+                selected_symbol="KRW-BTC",
+                source="fallback",
+            )
 
         if verbose:
             print(f"\n[SHORT_SCANNER] 스캔 시작")
@@ -209,13 +223,24 @@ class ShortSymbolScanner:
         # 1. 전체 KRW 티커 조회
         all_tickers = self.get_all_krw_tickers()
         if not all_tickers:
-            print(f"[SHORT_SCANNER] 티커 조회 실패, 기본값 사용")
-            return ["KRW-BTC"]
+            if verbose:
+                print(f"[SHORT_SCANNER] 티커 조회 실패, 기본값 사용")
+            return ScanResult(
+                symbols=["KRW-BTC"],
+                scores=[],
+                total_tickers=0,
+                excluded_count=0,
+                selected_symbol="KRW-BTC",
+                source="fallback",
+            )
+
+        total_tickers = len(all_tickers)
 
         # 2. 제외 심볼 필터링
         filtered_tickers = [t for t in all_tickers if t not in self.exclude_symbols]
+        excluded_count = total_tickers - len(filtered_tickers)
         if verbose:
-            print(f"  전체: {len(all_tickers)}개, 필터 후: {len(filtered_tickers)}개")
+            print(f"  전체: {total_tickers}개, 필터 후: {len(filtered_tickers)}개")
 
         # 3. 각 심볼의 지표 계산
         metrics_list = []
@@ -269,80 +294,6 @@ class ShortSymbolScanner:
             if len(final_symbols) > 10:
                 print(f"  ... 외 {len(final_symbols) - 10}개")
 
-        return final_symbols
-
-    def get_default_symbol(self) -> str:
-        """스캐너 비활성화 시 기본 심볼"""
-        return "KRW-BTC"
-
-    def scan_with_meta(self) -> ScanResult:
-        """
-        P1-541: 스캔 실행 및 메타정보 포함 결과 반환
-
-        Returns:
-            ScanResult: 심볼 리스트 + 메타정보
-        """
-        # 스캐너 비활성화 시 fallback
-        if not self.enabled:
-            return ScanResult(
-                symbols=["KRW-BTC"],
-                scores=[],
-                total_tickers=0,
-                excluded_count=0,
-                selected_symbol="KRW-BTC",
-                source="fallback",
-            )
-
-        # 1. 전체 KRW 티커 조회
-        all_tickers = self.get_all_krw_tickers()
-        if not all_tickers:
-            return ScanResult(
-                symbols=["KRW-BTC"],
-                scores=[],
-                total_tickers=0,
-                excluded_count=0,
-                selected_symbol="KRW-BTC",
-                source="fallback",
-            )
-
-        total_tickers = len(all_tickers)
-
-        # 2. 제외 심볼 필터링
-        filtered_tickers = [t for t in all_tickers if t not in self.exclude_symbols]
-        excluded_count = total_tickers - len(filtered_tickers)
-
-        # 3. 각 심볼의 지표 계산
-        metrics_list = []
-        for i, symbol in enumerate(filtered_tickers):
-            if i > 0 and i % 10 == 0:
-                time.sleep(0.5)
-            metrics = self.calculate_metrics(symbol)
-            if metrics:
-                metrics_list.append((symbol, metrics))
-
-        # 4. 점수 계산
-        scored = self.calculate_scores(metrics_list)
-
-        # 5. 점수순 정렬 (우선 심볼은 최상위)
-        scored.sort(key=lambda x: (not x.is_priority, -x.total_score))
-
-        # 6. 우선 심볼 강제 포함
-        final_symbols = []
-        for s in self.priority_symbols:
-            if s not in self.exclude_symbols:
-                final_symbols.append(s)
-
-        # 7. 나머지 상위 N개 추가 (중복 제외)
-        for score in scored:
-            if score.symbol not in final_symbols:
-                final_symbols.append(score.symbol)
-            if len(final_symbols) >= self.top_n:
-                break
-
-        # 캐시 저장
-        self.scan_results = scored
-        self.last_scan_time = datetime.now()
-
         # 8. 최종 선택 심볼 결정 + source 판단
         if not final_symbols:
             return ScanResult(
@@ -373,6 +324,36 @@ class ShortSymbolScanner:
             source=source,
             priority_rank=priority_rank,
         )
+
+    def scan(self, verbose: bool = True) -> List[str]:
+        """
+        스캔 실행 및 최종 심볼 리스트 반환
+
+        P1-541-R01: _scan_core() 래핑, 심볼 리스트만 반환
+
+        Returns:
+            SHORT 트랙 대상 심볼 리스트
+        """
+        # B안: SHORT_SCAN_LOG_TOPK > 0이면 verbose=True
+        effective_verbose = verbose and (self.log_topk > 0)
+        result = self._scan_core(verbose=effective_verbose)
+        return result.symbols
+
+    def get_default_symbol(self) -> str:
+        """스캐너 비활성화 시 기본 심볼"""
+        return "KRW-BTC"
+
+    def scan_with_meta(self) -> ScanResult:
+        """
+        P1-541: 스캔 실행 및 메타정보 포함 결과 반환
+        P1-541-R01: _scan_core() 래핑
+
+        Returns:
+            ScanResult: 심볼 리스트 + 메타정보
+        """
+        # B안: SHORT_SCAN_LOG_TOPK > 0이면 verbose=True
+        effective_verbose = self.log_topk > 0
+        return self._scan_core(verbose=effective_verbose)
 
 
 # 싱글톤 인스턴스
