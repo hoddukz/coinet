@@ -12,6 +12,7 @@
 
 ### 확인 필요
 - [ ] 뉴스 차단 원장 개수 vs daily_report 24h 집계 비교
+- [ ] NAS .env에 MIN_BUY_ORDER_KRW=5000, MIN_SELL_ORDER_KRW=5000 추가 (P1-538)
 - [x] ~~NAS 컨테이너 재시작 후 P1-514 로그 품질 검증~~ → P1-518에서 확인 완료
 - [x] ~~NAS 컨테이너 재시작 후 P1-515/P1-517 쿨타임 동작 검증~~ → P1-518에서 확인 완료
 - [x] ~~NAS 컨테이너 재시작 후 P1-516 로그 구조 자동 복구 검증~~ → P1-518에서 확인 완료
@@ -82,13 +83,20 @@ LONG_BUY_COOLDOWN_HOURS=24
 
 ### 후속 작업 후보 (우선순위 정렬)
 
-**[1순위] LONG_TRACK MVP**
-- [ ] P1-522: allocator.py + exposure.py
-- [ ] P1-523: long_track.py + long_state.json
-- [ ] P1-524: main.py 통합 + dry-run
-- [ ] P1-525: LIVE 전환
+**[1순위] LONG_TRACK MVP** - ✅ 완료
+- [x] P1-522: allocator.py + exposure.py
+- [x] P1-523: long_track.py + long_state.json
+- [x] P1-524: main.py 통합 + dry-run
+- [x] P1-525: LIVE 전환
+- [x] P1-535-R01: 익절 + 스코프 잠금
+- [x] P1-536/537: 테스트 인프라
 
-**[2순위] SHORT 확장 (LONG 완료 후)**
+**[1순위 신규] LONG_TRACK 안정화**
+- [ ] NAS LIVE 통합 테스트 (샌드박스 러너 활용)
+- [ ] LONG 손절 로직 (후속 단계)
+- [ ] 멀티 심볼 확장 (ETH 추가)
+
+**[2순위] SHORT 확장 (LONG 안정화 후)**
 - [ ] SHORT 멀티 심볼 스캐너 (상위 20~30개)
 - [ ] universe.py (시총/거래량/추세 필터)
 
@@ -140,9 +148,14 @@ LONG_BUY_COOLDOWN_HOURS=24
 - 보류 항목: 로컬 LLM 전환, LLM 장애 시 리포트 표현 개선
 
 ### 현재 진행 중 (Active)
-- **LONG_TRACK MVP 개발** - 작업명세서 대기 중
-  - 목표: 3:4:3 자금 배분 완성
-  - 다음 스텝: P1-522 작업명세서 수령 후 착수
+- **LONG_TRACK MVP** - ✅ 코어 구현 완료
+  - P1-522~525: allocator, exposure, long_track, long_state 구현
+  - P1-535-R01: 익절 로직 + 스코프 잠금
+  - 상태: 기본값 OFF, LONG_TRACK_ENABLED=true로 활성화 가능
+  - 다음 스텝: NAS LIVE 환경에서 통합 테스트
+- **P1-536/537: 테스트 인프라** - ✅ 구축 완료
+  - Balance Sandbox + Test Runner
+  - 회귀 테스트 1커맨드 실행 가능
 - **P1-520: 관측 자동화** - 백그라운드 동작 중
   - 크론: 4시간마다 자동 스냅샷
   - 산출물: `logs/reports/YYYYMM/p1_519_snapshot_*.txt`
@@ -155,30 +168,123 @@ LONG_BUY_COOLDOWN_HOURS=24
 
 ### 2026-01-20
 
-#### 디렉토리 구조 정리
+#### 세션 1: LONG_TRACK MVP 구현 착수
+
+**디렉토리 구조 정리**
 - **문제**: `coinet/coinet/...` 중첩 구조로 인한 혼란
 - **해결**: coinet/ 내용을 루트로 이동, 중복 파일 삭제
-- **변경 내역**:
-  - 루트의 오래된 main.py, src/, tests/ 삭제
-  - coinet/ 내용 전체를 루트로 이동
-  - run.sh: CODE_DIR, 마운트 경로, python 명령 수정
-  - Dockerfile: CMD 경로 수정 (`python main.py`)
 - 커밋: 760affe
 - 상태: ✅ 완료
 
-#### LONG_TRACK MVP 설계 검토
-- 현재 상태 진단:
-  - SHORT: BTC 단일 심볼, 엔진 안정 (1단계)
-  - LONG: 미구현 (뼈대부터 필요)
-  - 3:4:3: 설계에만 존재
-- LONG_TRACK MVP 범위 확정:
-  - 자금 분리 (3:4:3)
-  - 포지션 분리 (`track` 필드, 분리 회계)
-  - 매수 트리거 (RSI ≤ 35, 규칙 기반)
-  - **익절/손절은 후속 단계** (MVP는 매수+보유만, placeholder 생성)
-  - 배포 원칙: 기본값 OFF → 실거래 영향 0
-- 구현 순서: P1-522 → P1-523 → P1-524 → P1-525
-- 상태: 설계 완료, 작업명세서 대기
+**LONG_TRACK MVP 설계 검토**
+- SHORT: BTC 단일 심볼, 엔진 안정
+- LONG: 미구현 → MVP 구현 착수
+- 배포 원칙: 기본값 OFF → 실거래 영향 0
+- 상태: 설계 완료
+
+**P1-522~P1-525: LONG_TRACK MVP 구현**
+- P1-522: allocator.py + exposure.py (자금/노출 계산)
+- P1-523: long_track.py + long_state.json (트리거 + 상태)
+- P1-524: main.py 통합 + dry-run 테스트
+- P1-525: LIVE 전환
+- 상태: MVP 코어 완료, 후속 작업 진행
+
+**예산 산출 조사**
+- 3:4:3 자금 배분 공식 확정
+- LONG 트랙 예산: `total_krw × 0.30 - long_exposure`
+- 최소 주문금액 방어 로직 추가
+
+#### 세션 2: SYNC 안정화 + LONG 익절 + 샌드박스
+
+**P1-527/P1-532: DRY_RUN 모드 일관성**
+- 문제: LIVE 컨테이너에서 DRY_RUN=true가 중복 주입
+- 해결: temp env 파일에서 DRY_RUN 라인 필터링
+- 커밋: 7e82926
+- 상태: ✅ 완료
+
+**P1-528: SYNC 안정성 강화**
+- 미추적 포지션 감지 시 LONG 상태 확인 로직 추가
+- long_state.json에 해당 심볼 기록이 있으면 SYNC OK 처리
+- "LONG 상태 존재 - 거래소 잔고 인정" 로그 출력
+- 커밋: d0877f4 (R01)
+- 상태: ✅ 완료
+
+**P1-529: LONG 실매수 체결 시 PositionManager 등록**
+- LONG 매수 체결 시 포지션 자동 등록
+- position_type="LONG" 필드 추가
+- 커밋: e86f3f6
+- 상태: ✅ 완료
+
+**P1-531: Telegram HTML 파싱 오류 제거**
+- 특수문자(<, >, &)로 인한 HTML 파싱 에러 해결
+- parse_mode를 HTML에서 plain text로 전환
+- 커밋: 7e82926
+- 상태: ✅ 완료
+
+**P1-533/R01: LIVE exec 단발 실행 시 LONG 주문 금지**
+- ALLOW_LONG_LIVE_EXEC 환경변수 가드 추가
+- R00: 초기 설계 (컨테이너 레벨 ENV → 설계 결함)
+- R01: 명령 레벨로 수정 (`ALLOW_LONG_LIVE_EXEC=yes python main.py`)
+- 커밋: 669af84
+- 상태: ✅ 완료
+
+**P1-534: LONG 전략 설정 요약 출력**
+- run.sh 시작 시 LONG 설정값 표시
+- 위험 설정 경고 (쿨다운 < 6시간)
+- 커밋: (P1-533과 동일 커밋)
+- 상태: ✅ 완료
+
+**P1-535/R01: LONG 익절(Take Profit) MVP**
+- LONG_TAKE_PROFIT_RATE 환경변수 추가 (기본값 0.20 = 20%)
+- check_take_profit() 메서드 구현
+- ExitReason.TAKE_PROFIT enum 추가
+- R01: 스코프 잠금 - LONG 포지션에만 익절 적용
+  - Position 데이터클래스에 position_type 필드 추가
+  - is_long 프로퍼티 추가
+- 커밋: 19d4570
+- 상태: ✅ 완료
+
+**P1-536: Balance Sandbox Hook**
+- 실거래 없이 포지션/잔고 케이스 재현용 샌드박스
+- src/utils/sandbox.py 신규 생성
+- 환경변수: BALANCE_SANDBOX, SANDBOX_SYMBOL, SANDBOX_QTY, SANDBOX_PRICE
+- trader.py에 샌드박스 오버라이드 + 주문 차단 로직 추가
+- 커밋: 7b95dfd
+- 상태: ✅ 완료
+
+**P1-537: 샌드박스 테스트 러너**
+- scripts/run_sandbox_tests.sh 신규 생성
+- 표준 TC 5개 1커맨드 실행 + 결과 요약 출력
+  - TC-1: SANDBOX ON 표시
+  - TC-2: SYNC 미추적 포지션 → HALT
+  - TC-3: SYNC long_state 존재 → OK
+  - TC-4: SYNC 유령 포지션 → HALT
+  - TC-5: TAKE_PROFIT 스코프 잠금 (SHORT 미발동)
+- 데이터 백업/복원 메커니즘 포함
+- 커밋: 7b95dfd
+- 상태: ✅ 완료 (Docker exec 수정은 후속)
+
+#### 오늘 작업 성격 요약
+- ✅ LONG_TRACK MVP 코어 구현 완료
+- ✅ SYNC 안정성 강화 (LONG 상태 인식)
+- ✅ LONG 익절 로직 추가 (스코프 잠금)
+- ✅ 테스트 인프라 구축 (Balance Sandbox + Test Runner)
+- ❌ 전략/정책 변경: LONG 트랙 활성화 (LONG_TRACK_ENABLED=true 시)
+
+> LONG_TRACK MVP가 코드로 완성되었다. 기본값 OFF 상태로 배포되어 기존 SHORT 운영에 영향 없음.
+> 샌드박스와 테스트 러너로 회귀 테스트 인프라 구축 완료.
+
+### 2026-01-21
+
+#### P1-538: 최소주문금액 환경변수화 (BUY/SELL 분리)
+- `src/config.py`: `get_min_buy_order_krw()`, `get_min_sell_order_krw()` 함수 추가
+- `main.py`: 5곳 하드코딩 → 함수 호출로 교체
+- `src/budget_manager.py`: 1곳 하드코딩 → 함수 호출로 교체
+- `src/trader.py`: 2곳 하드코딩 → 함수 호출로 교체
+- `.env.example`: `MIN_BUY_ORDER_KRW`, `MIN_SELL_ORDER_KRW` 추가
+- 비정상 값(<=0, 파싱 실패) → 기본값 5000 폴백 + WARN 1회
+- 커밋: d030c8e
+- 상태: ✅ 완료
 
 ### 2026-01-18
 
@@ -507,6 +613,17 @@ RESERVE = 30%      # 현금
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
+| 2026-01-20 | P1-537 | 샌드박스 테스트 러너 | 7b95dfd |
+| 2026-01-20 | P1-536 | Balance Sandbox Hook | 7b95dfd |
+| 2026-01-20 | P1-535-R01 | LONG 익절 스코프 잠금 | 19d4570 |
+| 2026-01-20 | P1-535 | LONG Take Profit MVP | 19d4570 |
+| 2026-01-20 | P1-534 | LONG 전략 설정 요약 출력 | 669af84 |
+| 2026-01-20 | P1-533-R01 | LONG LIVE guard (명령 레벨) | 669af84 |
+| 2026-01-20 | P1-532 | DRY_RUN 중복 제거 | 7e82926 |
+| 2026-01-20 | P1-531 | Telegram HTML 파싱 오류 제거 | 7e82926 |
+| 2026-01-20 | P1-529 | LONG 실매수 체결 시 포지션 등록 | e86f3f6 |
+| 2026-01-20 | P1-528-R01 | SYNC 안정성 강화 (LONG 상태 인식) | d0877f4 |
+| 2026-01-20 | P1-522~525 | LONG_TRACK MVP 코어 | - |
 | 2026-01-20 | - | 디렉토리 구조 정리 (coinet/ 중첩 제거) | 760affe |
 | 2026-01-19 | P1-520-R01-04 | Last 24h 뉴스 차단 정확 계산 | 4d7a92c |
 | 2026-01-19 | P1-520-R01-03 | umask 022 권한 보장 | 9888433 |
