@@ -52,7 +52,7 @@ from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
 from src.strategies.long_track import get_long_strategy, LongAction  # P1-526
 from src.state.long_state import get_long_state_manager  # P1-528
 from src.utils.sandbox import get_sandbox  # P1-536
-from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanner  # P1-540
+from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanner, ScanResult  # P1-540
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -487,7 +487,7 @@ def select_trading_symbol(
     fallback_symbol: str = "KRW-BTC",
 ) -> Tuple[str, str, int]:
     """
-    P1-540-R01: SHORT 스캐너 결과에서 트레이딩 심볼 선택
+    P1-540-R01 + P1-541: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + 상세 로그
 
     Args:
         scanner: ShortSymbolScanner 인스턴스
@@ -496,27 +496,51 @@ def select_trading_symbol(
     Returns:
         tuple: (selected_symbol, source, candidates_count)
         - selected_symbol: 선택된 심볼
-        - source: "scanner" 또는 "fallback"
+        - source: "scanner" | "priority" | "fallback"
         - candidates_count: 후보 심볼 수
     """
-    # 스캐너 비활성화 시 fallback
+    # 스캐너 비활성화 시 fallback (로그 없음)
     if not scanner.enabled:
         return fallback_symbol, "fallback", 0
 
-    # 스캔 실행
-    candidates = scanner.scan(verbose=True)
+    # P1-541: 설정 로그 출력
+    print(f"[SHORT_SCAN] enabled=true top_n={scanner.top_n} lookback_h={scanner.lookback_hours}")
 
-    if not candidates:
-        print(f"[SHORT_SCAN] selected={fallback_symbol} source=fallback reason=no_candidates")
-        return fallback_symbol, "fallback", 0
+    # priority/exclude 로그 (길이 제한)
+    priority_str = ",".join(scanner.priority_symbols) if scanner.priority_symbols else "(none)"
+    exclude_str = ",".join(scanner.exclude_symbols[:5])
+    if len(scanner.exclude_symbols) > 5:
+        exclude_str += f"...(+{len(scanner.exclude_symbols)-5})"
+    print(f"[SHORT_SCAN] priority={priority_str} exclude={exclude_str}")
 
-    # 우선순위 심볼 중 첫 번째 선택 (이미 스캐너에서 정렬됨)
-    # 스캐너가 priority를 맨 앞에 정렬하므로 첫 번째가 최적
-    selected = candidates[0]
+    # 스캔 실행 (메타정보 포함)
+    result: ScanResult = scanner.scan_with_meta()
 
-    print(f"[SHORT_SCAN] selected={selected} source=scanner candidates={len(candidates)}")
+    # 제외 건수 로그
+    if result.excluded_count > 0:
+        print(f"[SHORT_SCAN] excluded_count={result.excluded_count}")
 
-    return selected, "scanner", len(candidates)
+    # fallback 케이스
+    if result.source == "fallback":
+        print(f"[SHORT_SCAN] selected={result.selected_symbol} source=fallback reason=no_candidates")
+        return result.selected_symbol, "fallback", 0
+
+    # P1-541: Top K 로그 (환경변수로 조절, 기본 5)
+    log_topk = int(os.getenv("SHORT_SCAN_LOG_TOPK", "5"))
+    if result.scores and log_topk > 0:
+        print(f"[SHORT_SCAN] top{log_topk}:")
+        for i, score in enumerate(result.scores[:log_topk]):
+            prefix = "*" if score.is_priority else " "
+            vol_b = score.volume_krw_24h / 1e9  # 거래대금 십억 단위
+            print(f"  {prefix}{i+1}) {score.symbol} score={score.total_score:.1f} vol={vol_b:.1f}B chg={score.volatility_24h:.2f}%")
+
+    # P1-541: 최종 선택 로그
+    if result.source == "priority":
+        print(f"[SHORT_SCAN] selected={result.selected_symbol} source=priority priority_rank={result.priority_rank} candidates={len(result.symbols)}")
+    else:
+        print(f"[SHORT_SCAN] selected={result.selected_symbol} source=scanner candidates={len(result.symbols)}")
+
+    return result.selected_symbol, result.source, len(result.symbols)
 
 
 def print_header(symbol: str, dry_run: bool, ai_provider: str):

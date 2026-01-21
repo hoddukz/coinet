@@ -42,6 +42,18 @@ class SymbolScore:
     analyzed_at: datetime = field(default_factory=datetime.now)
 
 
+@dataclass
+class ScanResult:
+    """P1-541: 스캔 결과 + 메타정보"""
+    symbols: List[str]  # 최종 심볼 리스트
+    scores: List[SymbolScore]  # 점수 상세
+    total_tickers: int  # 전체 티커 수
+    excluded_count: int  # 제외된 심볼 수
+    selected_symbol: str  # 최종 선택된 심볼
+    source: str  # "priority" | "scanner" | "fallback"
+    priority_rank: Optional[int] = None  # priority로 선택된 경우 랭킹
+
+
 class ShortSymbolScanner:
     """
     SHORT 트랙 멀티심볼 스캐너
@@ -262,6 +274,105 @@ class ShortSymbolScanner:
     def get_default_symbol(self) -> str:
         """스캐너 비활성화 시 기본 심볼"""
         return "KRW-BTC"
+
+    def scan_with_meta(self) -> ScanResult:
+        """
+        P1-541: 스캔 실행 및 메타정보 포함 결과 반환
+
+        Returns:
+            ScanResult: 심볼 리스트 + 메타정보
+        """
+        # 스캐너 비활성화 시 fallback
+        if not self.enabled:
+            return ScanResult(
+                symbols=["KRW-BTC"],
+                scores=[],
+                total_tickers=0,
+                excluded_count=0,
+                selected_symbol="KRW-BTC",
+                source="fallback",
+            )
+
+        # 1. 전체 KRW 티커 조회
+        all_tickers = self.get_all_krw_tickers()
+        if not all_tickers:
+            return ScanResult(
+                symbols=["KRW-BTC"],
+                scores=[],
+                total_tickers=0,
+                excluded_count=0,
+                selected_symbol="KRW-BTC",
+                source="fallback",
+            )
+
+        total_tickers = len(all_tickers)
+
+        # 2. 제외 심볼 필터링
+        filtered_tickers = [t for t in all_tickers if t not in self.exclude_symbols]
+        excluded_count = total_tickers - len(filtered_tickers)
+
+        # 3. 각 심볼의 지표 계산
+        metrics_list = []
+        for i, symbol in enumerate(filtered_tickers):
+            if i > 0 and i % 10 == 0:
+                time.sleep(0.5)
+            metrics = self.calculate_metrics(symbol)
+            if metrics:
+                metrics_list.append((symbol, metrics))
+
+        # 4. 점수 계산
+        scored = self.calculate_scores(metrics_list)
+
+        # 5. 점수순 정렬 (우선 심볼은 최상위)
+        scored.sort(key=lambda x: (not x.is_priority, -x.total_score))
+
+        # 6. 우선 심볼 강제 포함
+        final_symbols = []
+        for s in self.priority_symbols:
+            if s not in self.exclude_symbols:
+                final_symbols.append(s)
+
+        # 7. 나머지 상위 N개 추가 (중복 제외)
+        for score in scored:
+            if score.symbol not in final_symbols:
+                final_symbols.append(score.symbol)
+            if len(final_symbols) >= self.top_n:
+                break
+
+        # 캐시 저장
+        self.scan_results = scored
+        self.last_scan_time = datetime.now()
+
+        # 8. 최종 선택 심볼 결정 + source 판단
+        if not final_symbols:
+            return ScanResult(
+                symbols=["KRW-BTC"],
+                scores=scored,
+                total_tickers=total_tickers,
+                excluded_count=excluded_count,
+                selected_symbol="KRW-BTC",
+                source="fallback",
+            )
+
+        selected = final_symbols[0]
+
+        # source 판단: priority인지 scanner(점수 1위)인지
+        if selected in self.priority_symbols:
+            source = "priority"
+            priority_rank = self.priority_symbols.index(selected) + 1
+        else:
+            source = "scanner"
+            priority_rank = None
+
+        return ScanResult(
+            symbols=final_symbols,
+            scores=scored,
+            total_tickers=total_tickers,
+            excluded_count=excluded_count,
+            selected_symbol=selected,
+            source=source,
+            priority_rank=priority_rank,
+        )
 
 
 # 싱글톤 인스턴스
