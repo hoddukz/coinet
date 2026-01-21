@@ -1434,11 +1434,9 @@ def main():
     # P1-539: 최소주문금액 설정 출력
     print(f"\n[MIN_ORDER] buy={get_min_buy_order_krw():,} sell={get_min_sell_order_krw():,}")
 
-    # P1-540-R01: SHORT 멀티심볼 스캐너 심볼 선택
+    # P1-540-R01 + P1-542: SHORT 멀티심볼 스캐너 초기화
     short_scanner = get_short_symbol_scanner()
     default_symbol = os.getenv("TRADING_SYMBOL", "KRW-BTC")
-    selected_symbol, source, candidates = select_trading_symbol(short_scanner, default_symbol)
-    args.symbol = selected_symbol
 
     # 텔레그램 알림 초기화
     notifier = TelegramNotifier()
@@ -1567,7 +1565,7 @@ def main():
 
         # 시작 알림
         mode = "DRY RUN" if dry_run else "실거래"
-        symbol_info = f"{args.symbol} (멀티 코인 모드)" if args.multi else args.symbol
+        symbol_info = f"{default_symbol} (멀티 코인 모드)" if args.multi else f"{default_symbol} (SHORT 스캐너: {'ON' if short_scanner.enabled else 'OFF'})"
         notifier.send_startup_message(mode, symbol_info)
 
         while True:
@@ -1575,11 +1573,19 @@ def main():
                 # 데일리 리포트 자동 발송 체크
                 send_daily_report_if_needed()
 
-                # 멀티 코인 모드: 스캔 후 최적 코인 선택
+                # P1-542: 사이클 시작 시 심볼 결정 (1회)
                 if args.multi and coin_scanner:
+                    # 기존 멀티 코인 모드 (CoinScanner)
                     trading_symbol = scan_and_select_coin()
+                    cycle_source = "multi"
+                    cycle_candidates = 0
                 else:
-                    trading_symbol = args.symbol
+                    # P1-540/542: SHORT 스캐너 심볼 선택
+                    trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol)
+
+                # P1-542: [CYCLE] 로그 출력
+                print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
+                print(f"[CYCLE] pinned_symbol={trading_symbol} (cycle-fixed)")
 
                 run_trading_cycle(
                     symbol=trading_symbol,
@@ -1605,11 +1611,19 @@ def main():
                 time.sleep(args.interval * 60)
     else:
         # 1회 실행
-        # 멀티 코인 모드: 스캔 후 최적 코인 선택
+        # P1-542: 사이클 시작 시 심볼 결정 (1회)
         if args.multi and coin_scanner:
+            # 기존 멀티 코인 모드 (CoinScanner)
             trading_symbol = scan_and_select_coin()
+            cycle_source = "multi"
+            cycle_candidates = 0
         else:
-            trading_symbol = args.symbol
+            # P1-540/542: SHORT 스캐너 심볼 선택
+            trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol)
+
+        # P1-542: [CYCLE] 로그 출력
+        print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
+        print(f"[CYCLE] pinned_symbol={trading_symbol} (cycle-fixed)")
 
         run_trading_cycle(
             symbol=trading_symbol,
