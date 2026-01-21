@@ -96,9 +96,11 @@ LONG_BUY_COOLDOWN_HOURS=24
 - [ ] LONG 손절 로직 (후속 단계)
 - [ ] 멀티 심볼 확장 (ETH 추가)
 
-**[2순위] SHORT 확장 (LONG 안정화 후)**
-- [ ] SHORT 멀티 심볼 스캐너 (상위 20~30개)
-- [ ] universe.py (시총/거래량/추세 필터)
+**[2순위] SHORT 확장** - ✅ 기본 구현 완료
+- [x] SHORT 멀티 심볼 스캐너 (P1-540 ~ P1-544)
+- [x] 안전 필터 (변동성/거래대금/allowlist)
+- [ ] SHORT 심볼 변경 안정화 (Stickiness) - **다음 우선**
+- [ ] universe.py (시총/거래량/추세 필터) - 보류
 
 **[3순위] 인프라/부가기능**
 - [ ] 에러 리포트 텔레그램 즉시 전송
@@ -148,11 +150,16 @@ LONG_BUY_COOLDOWN_HOURS=24
 - 보류 항목: 로컬 LLM 전환, LLM 장애 시 리포트 표현 개선
 
 ### 현재 진행 중 (Active)
+- **SHORT 멀티심볼 스캐너** - ✅ 구현 완료 (P1-540 ~ P1-544)
+  - 거래대금/변동성 기반 점수화
+  - 안전 필터 (변동성 상한, 거래대금 하한, allowlist)
+  - 상태: 기본값 OFF, SHORT_SCAN_ENABLED=true로 활성화 가능
+  - 다음 스텝: 심볼 변경 안정화 (Stickiness)
 - **LONG_TRACK MVP** - ✅ 코어 구현 완료
   - P1-522~525: allocator, exposure, long_track, long_state 구현
   - P1-535-R01: 익절 로직 + 스코프 잠금
   - 상태: 기본값 OFF, LONG_TRACK_ENABLED=true로 활성화 가능
-  - 다음 스텝: NAS LIVE 환경에서 통합 테스트
+  - 다음 스텝: LONG 손절 로직 구현
 - **P1-536/537: 테스트 인프라** - ✅ 구축 완료
   - Balance Sandbox + Test Runner
   - 회귀 테스트 1커맨드 실행 가능
@@ -289,7 +296,6 @@ LONG_BUY_COOLDOWN_HOURS=24
 #### P1-539: LIVE_TEST_PARAMS deprecated + MIN_ORDER 로그
 - `src/config.py`: LIVE_TEST_PARAMS에 deprecated 주석 추가, min_order_krw 필드 제거
 - `main.py`: `[MIN_ORDER] buy=X sell=Y` 시작 로그 추가
-- 커밋: (P1-540과 동일)
 - 상태: ✅ 완료
 
 #### P1-540: SHORT 멀티심볼 스캐너
@@ -299,9 +305,61 @@ LONG_BUY_COOLDOWN_HOURS=24
   - 기본값 OFF → 기존 KRW-BTC 단일 동작
 - `main.py`: 스캐너 초기화 + 심볼 설정 로직 추가
 - `.env.example`: SHORT 스캐너 환경변수 섹션 추가
-- NAS LIVE 검증 완료: `[MIN_ORDER] buy=5,000 sell=5,000` 정상 출력
-- 커밋: 추후 기록
 - 상태: ✅ 완료
+
+#### P1-540-R01: 스캐너 결과 실 적용
+- `main.py`: `select_trading_symbol()` 함수 추가
+- 스캐너 결과를 실제 트레이딩 사이클에 적용
+- `[SHORT_SCAN] selected=... source=scanner candidates=N` 로그
+- 상태: ✅ 완료
+
+#### P1-541: SHORT 스캐너 로그 표준화
+- `ScanResult` 데이터클래스 추가 (메타정보 포함)
+- `scan_with_meta()` 메서드 추가
+- 상세 로그: enabled, priority, exclude, topK 랭킹, selected
+- 상태: ✅ 완료
+
+#### P1-541-R01: scan_with_meta() 로그 누락 회귀 수정
+- **문제**: `scan_with_meta()`가 `scan()`의 로그를 출력하지 않음
+- **해결**: `_scan_core(verbose)` 공용 코어 함수 추가
+- `scan()`, `scan_with_meta()` 모두 `_scan_core()` 래핑
+- verbose 조건: `SHORT_SCAN_LOG_TOPK > 0`
+- 커밋: 8f21bff
+- 상태: ✅ 완료
+
+#### P1-542: SHORT 멀티심볼 사이클 단위 운영
+- 시작 시 심볼 고정 제거 → 매 사이클마다 `select_trading_symbol()` 호출
+- 사이클 내에서는 `pinned_symbol` 유지
+- 로그: `[CYCLE] symbol=... source=...`, `[CYCLE] pinned_symbol=... (cycle-fixed)`
+- 상태: ✅ 완료
+
+#### P1-543: SHORT 스캐너 topK 로그 안정화
+- 후보 부족 시 사유 출력: `(no candidates after filter)`, `(only N candidates)`
+- selected가 topK에 없을 때 WARN 출력
+- 상태: ✅ 완료
+
+#### P1-544: SHORT 스캐너 안전 필터
+- **신규 환경변수**:
+  - `SHORT_SCAN_MAX_VOLATILITY_PCT`: 변동성 상한 (%, 0=비활성)
+  - `SHORT_SCAN_MIN_VOLUME_KRW`: 거래대금 하한 (KRW, 0=비활성)
+  - `SHORT_SCAN_EXCLUDE_STABLES`: 스테이블코인 자동 제외
+  - `SHORT_SCAN_ALLOWLIST`: 허용 심볼 목록 (빈값=비활성)
+- **필터 로직**: `_scan_core()` 내 안전 필터 단계 추가
+- **필터 로그**: `filtered_by_volatility=N`, `filtered_by_volume=N`, `filtered_by_allowlist=N`
+- **fallback**: 후보 0개 시 `[SHORT_SCAN][WARN] no candidates after safety filter → fallback`
+- 커밋: 56018de
+- 상태: ✅ 완료
+
+#### 오늘 작업 성격 요약
+- ✅ SHORT 멀티심볼 스캐너 정식 도입 (P1-540 ~ P1-544)
+- ✅ 스캐너 로그/가시성 강화 (P1-541, P1-541-R01, P1-543)
+- ✅ 안전 필터 도입 (변동성/거래대금/allowlist)
+- ✅ 사이클 단위 심볼 선택 로직 (P1-542)
+- ❌ 전략/정책 변경: 스캐너 기본값 OFF 유지
+
+> SHORT 멀티심볼 스캐너 + 안전 필터 + 로그 가시성까지 완성.
+> 기본값 OFF 상태로 배포되어 기존 KRW-BTC 운영에 영향 없음.
+> LIVE에서 ON 시 즉시 멀티심볼 스캔 동작.
 
 ### 2026-01-18
 
@@ -630,6 +688,15 @@ RESERVE = 30%      # 현금
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
+| 2026-01-21 | P1-544 | SHORT 스캐너 안전 필터 | 56018de |
+| 2026-01-21 | P1-543 | SHORT 스캐너 topK 로그 안정화 | bc2b8fa |
+| 2026-01-21 | P1-542 | SHORT 멀티심볼 사이클 단위 운영 | bc2b8fa |
+| 2026-01-21 | P1-541-R01 | scan_with_meta() 로그 누락 회귀 수정 | 8f21bff |
+| 2026-01-21 | P1-541 | SHORT 스캐너 로그 표준화 | - |
+| 2026-01-21 | P1-540-R01 | 스캐너 결과 실 적용 | - |
+| 2026-01-21 | P1-540 | SHORT 멀티심볼 스캐너 | - |
+| 2026-01-21 | P1-539 | LIVE_TEST_PARAMS deprecated | - |
+| 2026-01-21 | P1-538 | 최소주문금액 환경변수화 | d030c8e |
 | 2026-01-20 | P1-537 | 샌드박스 테스트 러너 | 7b95dfd |
 | 2026-01-20 | P1-536 | Balance Sandbox Hook | 7b95dfd |
 | 2026-01-20 | P1-535-R01 | LONG 익절 스코프 잠금 | 19d4570 |
