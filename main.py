@@ -525,14 +525,29 @@ def select_trading_symbol(
         print(f"[SHORT_SCAN] selected={result.selected_symbol} source=fallback reason=no_candidates")
         return result.selected_symbol, "fallback", 0
 
-    # P1-541: Top K 로그 (환경변수로 조절, 기본 5)
+    # P1-541 + P1-543: Top K 로그 (환경변수로 조절, 기본 5)
     log_topk = int(os.getenv("SHORT_SCAN_LOG_TOPK", "5"))
-    if result.scores and log_topk > 0:
-        print(f"[SHORT_SCAN] top{log_topk}:")
-        for i, score in enumerate(result.scores[:log_topk]):
-            prefix = "*" if score.is_priority else " "
-            vol_b = score.volume_krw_24h / 1e9  # 거래대금 십억 단위
-            print(f"  {prefix}{i+1}) {score.symbol} score={score.total_score:.1f} vol={vol_b:.1f}B chg={score.volatility_24h:.2f}%")
+    if log_topk > 0:
+        scores_count = len(result.scores) if result.scores else 0
+        if scores_count == 0:
+            print(f"[SHORT_SCAN] top{log_topk}: (no candidates after filter)")
+        elif scores_count < log_topk:
+            print(f"[SHORT_SCAN] top{log_topk}: (only {scores_count} candidates)")
+            for i, score in enumerate(result.scores):
+                prefix = "*" if score.is_priority else " "
+                vol_b = score.volume_krw_24h / 1e9
+                print(f"  {prefix}{i+1}) {score.symbol} score={score.total_score:.1f} vol={vol_b:.1f}B chg={score.volatility_24h:.2f}%")
+        else:
+            print(f"[SHORT_SCAN] top{log_topk}:")
+            for i, score in enumerate(result.scores[:log_topk]):
+                prefix = "*" if score.is_priority else " "
+                vol_b = score.volume_krw_24h / 1e9
+                print(f"  {prefix}{i+1}) {score.symbol} score={score.total_score:.1f} vol={vol_b:.1f}B chg={score.volatility_24h:.2f}%")
+
+        # P1-543: selected가 topK에 없으면 WARN
+        topk_symbols = [s.symbol for s in (result.scores[:log_topk] if result.scores else [])]
+        if result.selected_symbol and result.selected_symbol not in topk_symbols:
+            print(f"[SHORT_SCAN][WARN] selected not in top{log_topk} list: selected={result.selected_symbol}")
 
     # P1-541: 최종 선택 로그
     if result.source == "priority":
