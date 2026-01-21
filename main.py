@@ -41,7 +41,7 @@ from src.ai.base_provider import Action
 from src.market_analyzer import MarketAnalyzer
 from src.trader import Trader
 from src.database import Database
-from src.config import LIVE_TEST_PARAMS, RISK_PARAMS, get_min_buy_order_krw
+from src.config import LIVE_TEST_PARAMS, RISK_PARAMS, get_min_buy_order_krw, get_min_sell_order_krw
 from src.utils.telegram_bot import TelegramNotifier
 from src.utils.logger import get_logger
 from src.position_manager import PositionManager, ExitReason
@@ -52,6 +52,7 @@ from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
 from src.strategies.long_track import get_long_strategy, LongAction  # P1-526
 from src.state.long_state import get_long_state_manager  # P1-528
 from src.utils.sandbox import get_sandbox  # P1-536
+from src.short_symbol_scanner import get_short_symbol_scanner  # P1-540
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -1368,6 +1369,19 @@ def main():
         print(f"\n[SANDBOX] ⚠️ BALANCE SANDBOX ENABLED")
         print(f"  symbol={sandbox.symbol}, qty={sandbox.qty}, price={sandbox.price:,.0f}")
         print(f"  실주문 차단됨 (테스트 모드)")
+
+    # P1-539: 최소주문금액 설정 출력
+    print(f"\n[MIN_ORDER] buy={get_min_buy_order_krw():,} sell={get_min_sell_order_krw():,}")
+
+    # P1-540: SHORT 멀티심볼 스캐너 초기화
+    short_scanner = get_short_symbol_scanner()
+    short_scan_symbols = None
+    if short_scanner.enabled:
+        short_scan_symbols = short_scanner.scan(verbose=True)
+        if short_scan_symbols:
+            # 스캔 결과 중 첫 번째를 기본 심볼로 사용
+            print(f"\n[SHORT_SCAN] 기본 심볼 설정: {short_scan_symbols[0]}")
+            args.symbol = short_scan_symbols[0]
 
     # 텔레그램 알림 초기화
     notifier = TelegramNotifier()
