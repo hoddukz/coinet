@@ -489,7 +489,7 @@ def select_trading_symbol(
     position_manager: PositionManager = None,
 ) -> Tuple[str, str, int]:
     """
-    P1-540-R01 + P1-541 + P1-545: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + Stickiness
+    P1-540-R01 + P1-541 + P1-545 + P1-546: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + Stickiness
 
     Args:
         scanner: ShortSymbolScanner 인스턴스
@@ -499,7 +499,7 @@ def select_trading_symbol(
     Returns:
         tuple: (selected_symbol, source, candidates_count)
         - selected_symbol: 선택된 심볼
-        - source: "scanner" | "priority" | "fallback"
+        - source: "scanner" | "priority" | "fallback" | "sticky_hold"
         - candidates_count: 후보 심볼 수
     """
     # 스캐너 비활성화 시 fallback (로그 없음)
@@ -570,7 +570,7 @@ def select_trading_symbol(
         if current_state and current_state.symbol:
             print(f"[SHORT_SCAN] sticky_hold symbol={current_state.symbol} reason=no_candidates (scanner fallback)")
             print(f"[SHORT_SCAN] selected={current_state.symbol} source=sticky_hold candidates=0")
-            return current_state.symbol, "fallback", 0
+            return current_state.symbol, "sticky_hold", 0  # P1-546: source 정합성
         else:
             print(f"[SHORT_SCAN] selected={result.selected_symbol} source=fallback reason=no_candidates")
             # 첫 선택 시 state 저장
@@ -605,8 +605,8 @@ def select_trading_symbol(
     if block_switch_when_position and position_manager:
         if position_manager.has_position(current_symbol):
             print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=position_open")
-            _print_final_selection_hold(current_symbol, current_state.source, len(valid_symbols))
-            return current_symbol, current_state.source, len(valid_symbols)
+            _print_final_selection_hold(current_symbol, "sticky_hold", len(valid_symbols))
+            return current_symbol, "sticky_hold", len(valid_symbols)  # P1-546: source 정합성
 
     # 조건 2: 기존 심볼이 유효성 상실 (후보 탈락)
     if current_symbol not in valid_symbols:
@@ -624,8 +624,8 @@ def select_trading_symbol(
     ttl_remaining = short_scan_state.get_ttl_remaining_minutes(sticky_minutes)
     if ttl_remaining is not None and ttl_remaining > 0:
         print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} ttl_left_min={ttl_remaining:.0f} reason=within_ttl")
-        _print_final_selection_hold(current_symbol, current_state.source, len(valid_symbols))
-        return current_symbol, current_state.source, len(valid_symbols)
+        _print_final_selection_hold(current_symbol, "sticky_hold", len(valid_symbols))
+        return current_symbol, "sticky_hold", len(valid_symbols)  # P1-546: source 정합성
 
     # 조건 4: TTL 만료 후 - 새 심볼이 충분히 우수한지 확인
     # 동일 심볼이면 TTL 갱신
@@ -655,8 +655,8 @@ def select_trading_symbol(
     else:
         # 개선폭 부족 - 기존 유지 (TTL 갱신하지 않음)
         print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=improvement_insufficient old={current_score:.1f} new={scanner_score:.1f} threshold={threshold:.1f}")
-        _print_final_selection_hold(current_symbol, current_state.source, len(valid_symbols))
-        return current_symbol, current_state.source, len(valid_symbols)
+        _print_final_selection_hold(current_symbol, "sticky_hold", len(valid_symbols))
+        return current_symbol, "sticky_hold", len(valid_symbols)  # P1-546: source 정합성
 
 
 def _print_final_selection(result: ScanResult, symbol: str):
