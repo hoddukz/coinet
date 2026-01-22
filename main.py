@@ -53,6 +53,7 @@ from src.strategies.long_track import get_long_strategy, LongAction  # P1-526
 from src.state.long_state import get_long_state_manager  # P1-528
 from src.utils.sandbox import get_sandbox  # P1-536
 from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanner, ScanResult  # P1-540
+from src.state import short_scan_state  # P1-545
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -485,13 +486,15 @@ def check_position_sync(
 def select_trading_symbol(
     scanner: ShortSymbolScanner,
     fallback_symbol: str = "KRW-BTC",
+    position_manager: PositionManager = None,
 ) -> Tuple[str, str, int]:
     """
-    P1-540-R01 + P1-541: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + 상세 로그
+    P1-540-R01 + P1-541 + P1-545: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + Stickiness
 
     Args:
         scanner: ShortSymbolScanner 인스턴스
         fallback_symbol: 스캐너 비활성화 또는 결과 없을 때 사용할 기본 심볼
+        position_manager: 포지션 매니저 (포지션 보유 시 심볼 교체 차단용)
 
     Returns:
         tuple: (selected_symbol, source, candidates_count)
@@ -502,6 +505,11 @@ def select_trading_symbol(
     # 스캐너 비활성화 시 fallback (로그 없음)
     if not scanner.enabled:
         return fallback_symbol, "fallback", 0
+
+    # P1-545: Stickiness 환경변수 파싱
+    sticky_minutes = short_scan_state.parse_sticky_minutes()
+    switch_min_improvement = short_scan_state.parse_switch_min_improvement_pct()
+    block_switch_when_position = short_scan_state.parse_block_switch_when_position()
 
     # P1-541: 설정 로그 출력
     print(f"[SHORT_SCAN] enabled=true top_n={scanner.top_n} lookback_h={scanner.lookback_hours}")
@@ -519,11 +527,6 @@ def select_trading_symbol(
     # 제외 건수 로그
     if result.excluded_count > 0:
         print(f"[SHORT_SCAN] excluded_count={result.excluded_count}")
-
-    # fallback 케이스
-    if result.source == "fallback":
-        print(f"[SHORT_SCAN] selected={result.selected_symbol} source=fallback reason=no_candidates")
-        return result.selected_symbol, "fallback", 0
 
     # P1-541 + P1-543: Top K 로그 (환경변수로 조절, 기본 5)
     log_topk = int(os.getenv("SHORT_SCAN_LOG_TOPK", "5"))
@@ -549,13 +552,124 @@ def select_trading_symbol(
         if result.selected_symbol and result.selected_symbol not in topk_symbols:
             print(f"[SHORT_SCAN][WARN] selected not in top{log_topk} list: selected={result.selected_symbol}")
 
-    # P1-541: 최종 선택 로그
-    if result.source == "priority":
-        print(f"[SHORT_SCAN] selected={result.selected_symbol} source=priority priority_rank={result.priority_rank} candidates={len(result.symbols)}")
-    else:
-        print(f"[SHORT_SCAN] selected={result.selected_symbol} source=scanner candidates={len(result.symbols)}")
+    # ========================================
+    # P1-545: Stickiness 로직
+    # ========================================
+    current_state = short_scan_state.get_selected_info()
+    scanner_symbol = result.selected_symbol  # 스캐너가 새로 선택한 심볼
+    scanner_score = 0.0
 
-    return result.selected_symbol, result.source, len(result.symbols)
+    # 스캐너 선택 심볼의 점수 찾기
+    for s in result.scores:
+        if s.symbol == scanner_symbol:
+            scanner_score = s.total_score
+            break
+
+    # fallback 케이스 - state가 있으면 기존 유지
+    if result.source == "fallback":
+        if current_state and current_state.symbol:
+            print(f"[SHORT_SCAN] sticky_hold symbol={current_state.symbol} reason=no_candidates (scanner fallback)")
+            print(f"[SHORT_SCAN] selected={current_state.symbol} source=sticky_hold candidates=0")
+            return current_state.symbol, "fallback", 0
+        else:
+            print(f"[SHORT_SCAN] selected={result.selected_symbol} source=fallback reason=no_candidates")
+            # 첫 선택 시 state 저장
+            short_scan_state.set_selected_symbol(
+                symbol=result.selected_symbol,
+                source="fallback",
+                score=0.0,
+                candidates=0,
+            )
+            return result.selected_symbol, "fallback", 0
+
+    # 유효한 심볼 목록
+    valid_symbols = result.symbols if result.symbols else []
+
+    # state가 없으면 첫 선택 (무조건 스캐너 결과 사용)
+    if not current_state or not current_state.symbol:
+        short_scan_state.set_selected_symbol(
+            symbol=scanner_symbol,
+            source=result.source,
+            score=scanner_score,
+            candidates=len(valid_symbols),
+        )
+        print(f"[SHORT_SCAN] sticky_switch from=(none) to={scanner_symbol} reason=first_selection")
+        _print_final_selection(result, scanner_symbol)
+        return scanner_symbol, result.source, len(valid_symbols)
+
+    # 기존 선택 심볼
+    current_symbol = current_state.symbol
+    current_score = current_state.score
+
+    # 조건 1: 포지션 보유 시 교체 차단
+    if block_switch_when_position and position_manager:
+        if position_manager.has_position(current_symbol):
+            print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=position_open")
+            _print_final_selection_hold(current_symbol, current_state.source, len(valid_symbols))
+            return current_symbol, current_state.source, len(valid_symbols)
+
+    # 조건 2: 기존 심볼이 유효성 상실 (후보 탈락)
+    if current_symbol not in valid_symbols:
+        short_scan_state.set_selected_symbol(
+            symbol=scanner_symbol,
+            source=result.source,
+            score=scanner_score,
+            candidates=len(valid_symbols),
+        )
+        print(f"[SHORT_SCAN] sticky_switch from={current_symbol} to={scanner_symbol} reason=invalid_candidate")
+        _print_final_selection(result, scanner_symbol)
+        return scanner_symbol, result.source, len(valid_symbols)
+
+    # 조건 3: TTL 내인지 확인
+    ttl_remaining = short_scan_state.get_ttl_remaining_minutes(sticky_minutes)
+    if ttl_remaining is not None and ttl_remaining > 0:
+        print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} ttl_left_min={ttl_remaining:.0f} reason=within_ttl")
+        _print_final_selection_hold(current_symbol, current_state.source, len(valid_symbols))
+        return current_symbol, current_state.source, len(valid_symbols)
+
+    # 조건 4: TTL 만료 후 - 새 심볼이 충분히 우수한지 확인
+    # 동일 심볼이면 TTL 갱신
+    if scanner_symbol == current_symbol:
+        short_scan_state.set_selected_symbol(
+            symbol=scanner_symbol,
+            source=result.source,
+            score=scanner_score,
+            candidates=len(valid_symbols),
+        )
+        print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=same_symbol (ttl_renewed)")
+        _print_final_selection(result, scanner_symbol)
+        return scanner_symbol, result.source, len(valid_symbols)
+
+    # 새 심볼 점수 개선폭 확인
+    threshold = current_score * (1 + switch_min_improvement)
+    if scanner_score >= threshold:
+        short_scan_state.set_selected_symbol(
+            symbol=scanner_symbol,
+            source=result.source,
+            score=scanner_score,
+            candidates=len(valid_symbols),
+        )
+        print(f"[SHORT_SCAN] sticky_switch from={current_symbol} to={scanner_symbol} reason=score_improved old={current_score:.1f} new={scanner_score:.1f}")
+        _print_final_selection(result, scanner_symbol)
+        return scanner_symbol, result.source, len(valid_symbols)
+    else:
+        # 개선폭 부족 - 기존 유지 (TTL 갱신하지 않음)
+        print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=improvement_insufficient old={current_score:.1f} new={scanner_score:.1f} threshold={threshold:.1f}")
+        _print_final_selection_hold(current_symbol, current_state.source, len(valid_symbols))
+        return current_symbol, current_state.source, len(valid_symbols)
+
+
+def _print_final_selection(result: ScanResult, symbol: str):
+    """P1-541: 최종 선택 로그 출력 (스캐너 결과 기반)"""
+    if result.source == "priority":
+        print(f"[SHORT_SCAN] selected={symbol} source=priority priority_rank={result.priority_rank} candidates={len(result.symbols)}")
+    else:
+        print(f"[SHORT_SCAN] selected={symbol} source=scanner candidates={len(result.symbols)}")
+
+
+def _print_final_selection_hold(symbol: str, source: str, candidates: int):
+    """P1-545: 최종 선택 로그 출력 (sticky_hold 케이스)"""
+    print(f"[SHORT_SCAN] selected={symbol} source={source} candidates={candidates}")
 
 
 def print_header(symbol: str, dry_run: bool, ai_provider: str):
@@ -1595,8 +1709,8 @@ def main():
                     cycle_source = "multi"
                     cycle_candidates = 0
                 else:
-                    # P1-540/542: SHORT 스캐너 심볼 선택
-                    trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol)
+                    # P1-540/542/545: SHORT 스캐너 심볼 선택 (Stickiness 적용)
+                    trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager)
 
                 # P1-542: [CYCLE] 로그 출력
                 print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
@@ -1633,8 +1747,8 @@ def main():
             cycle_source = "multi"
             cycle_candidates = 0
         else:
-            # P1-540/542: SHORT 스캐너 심볼 선택
-            trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol)
+            # P1-540/542/545: SHORT 스캐너 심볼 선택 (Stickiness 적용)
+            trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager)
 
         # P1-542: [CYCLE] 로그 출력
         print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
