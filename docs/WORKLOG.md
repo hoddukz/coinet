@@ -96,10 +96,10 @@ LONG_BUY_COOLDOWN_HOURS=24
 - [ ] LONG 손절 로직 (후속 단계)
 - [ ] 멀티 심볼 확장 (ETH 추가)
 
-**[2순위] SHORT 확장** - ✅ 기본 구현 완료
+**[2순위] SHORT 확장** - ✅ 완료
 - [x] SHORT 멀티 심볼 스캐너 (P1-540 ~ P1-544)
 - [x] 안전 필터 (변동성/거래대금/allowlist)
-- [ ] SHORT 심볼 변경 안정화 (Stickiness) - **다음 우선**
+- [x] SHORT 심볼 변경 안정화 (Stickiness) - P1-545, P1-546 완료
 - [ ] universe.py (시총/거래량/추세 필터) - 보류
 
 **[3순위] 인프라/부가기능**
@@ -150,11 +150,11 @@ LONG_BUY_COOLDOWN_HOURS=24
 - 보류 항목: 로컬 LLM 전환, LLM 장애 시 리포트 표현 개선
 
 ### 현재 진행 중 (Active)
-- **SHORT 멀티심볼 스캐너** - ✅ 구현 완료 (P1-540 ~ P1-544)
+- **SHORT 멀티심볼 스캐너** - ✅ 구현 완료 (P1-540 ~ P1-546)
   - 거래대금/변동성 기반 점수화
   - 안전 필터 (변동성 상한, 거래대금 하한, allowlist)
+  - Stickiness (심볼 회전 억제) + 로그 정합성
   - 상태: 기본값 OFF, SHORT_SCAN_ENABLED=true로 활성화 가능
-  - 다음 스텝: 심볼 변경 안정화 (Stickiness)
 - **LONG_TRACK MVP** - ✅ 코어 구현 완료
   - P1-522~525: allocator, exposure, long_track, long_state 구현
   - P1-535-R01: 익절 로직 + 스코프 잠금
@@ -350,14 +350,49 @@ LONG_BUY_COOLDOWN_HOURS=24
 - 커밋: 56018de
 - 상태: ✅ 완료
 
+#### P1-545: SHORT 심볼 Stickiness (회전 억제)
+- **목적**: 매 사이클마다 심볼 플립 방지 → 포지션/주문 안정성 유지
+- **신규 모듈**: `src/state/short_scan_state.py`
+  - `load_state()`, `save_state()`: 상태 파일 관리
+  - `get_selected_info()`, `set_selected_symbol()`: 선택 심볼 저장/조회
+  - `is_within_ttl()`: TTL 기반 유지 판단
+  - 환경변수 파서: `parse_sticky_minutes()`, `parse_switch_min_improvement_pct()`, `parse_block_switch_when_position()`
+- **상태 파일**: `data/short_scan_state.json`
+- **신규 환경변수**:
+  - `SHORT_SCAN_STICKY_MINUTES=60`: 고정 유지 기간 (분)
+  - `SHORT_SCAN_SWITCH_MIN_IMPROVEMENT_PCT=0.20`: 교체 최소 개선폭
+  - `SHORT_SCAN_BLOCK_SWITCH_WHEN_POSITION=true`: 포지션 보유 시 교체 차단
+- **main.py 수정**:
+  - `select_trading_symbol()` 내 stickiness 로직 추가
+  - TTL 내 유지, 점수 개선 판단, 포지션 보유 판단
+- **로그**:
+  - `[SHORT_SCAN] sticky_hold symbol=... reason=within_ttl|position_open|no_candidates`
+  - `[SHORT_SCAN] sticky_switch from=... to=... reason=score_improved`
+- 커밋: ec81dda
+- 상태: ✅ 완료
+
+#### P1-546: SHORT_SCAN/CYCLE source 라벨 정합성
+- **문제**: no-candidates + sticky_hold 상황에서
+  - selected 라인: `source=sticky_hold`
+  - cycle 라인: `source=fallback` (불일치)
+- **해결**: sticky_hold 케이스에서 반환값 source를 `"sticky_hold"`로 통일
+- **변경 위치**: `main.py` `select_trading_symbol()` 내 3곳
+  - position_open 케이스: `return current_state.symbol, "sticky_hold", 0`
+  - within_ttl 케이스: `return current_state.symbol, "sticky_hold", 0`
+  - no_improvement 케이스: `return current_state.symbol, "sticky_hold", len(scan_result.top_symbols)`
+- 커밋: 8dd35f8
+- 상태: ✅ 완료
+
 #### 오늘 작업 성격 요약
 - ✅ SHORT 멀티심볼 스캐너 정식 도입 (P1-540 ~ P1-544)
 - ✅ 스캐너 로그/가시성 강화 (P1-541, P1-541-R01, P1-543)
 - ✅ 안전 필터 도입 (변동성/거래대금/allowlist)
 - ✅ 사이클 단위 심볼 선택 로직 (P1-542)
+- ✅ 심볼 Stickiness 도입 (P1-545)
+- ✅ 로그 source 정합성 수정 (P1-546)
 - ❌ 전략/정책 변경: 스캐너 기본값 OFF 유지
 
-> SHORT 멀티심볼 스캐너 + 안전 필터 + 로그 가시성까지 완성.
+> SHORT 멀티심볼 스캐너 + 안전 필터 + Stickiness + 로그 정합성까지 완성.
 > 기본값 OFF 상태로 배포되어 기존 KRW-BTC 운영에 영향 없음.
 > LIVE에서 ON 시 즉시 멀티심볼 스캔 동작.
 
@@ -688,6 +723,8 @@ RESERVE = 30%      # 현금
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
+| 2026-01-21 | P1-546 | SHORT_SCAN/CYCLE source 라벨 정합성 | 8dd35f8 |
+| 2026-01-21 | P1-545 | SHORT 심볼 Stickiness (회전 억제) | ec81dda |
 | 2026-01-21 | P1-544 | SHORT 스캐너 안전 필터 | 56018de |
 | 2026-01-21 | P1-543 | SHORT 스캐너 topK 로그 안정화 | bc2b8fa |
 | 2026-01-21 | P1-542 | SHORT 멀티심볼 사이클 단위 운영 | bc2b8fa |

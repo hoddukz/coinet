@@ -568,11 +568,14 @@ def select_trading_symbol(
     # fallback 케이스 - state가 있으면 기존 유지
     if result.source == "fallback":
         if current_state and current_state.symbol:
-            print(f"[SHORT_SCAN] sticky_hold symbol={current_state.symbol} reason=no_candidates (scanner fallback)")
+            # P1-547: decision 로그
+            print(f"[SHORT_SCAN] decision=HOLD symbol={current_state.symbol} reason=no_candidates fallback")
             print(f"[SHORT_SCAN] selected={current_state.symbol} source=sticky_hold candidates=0")
             return current_state.symbol, "sticky_hold", 0  # P1-546: source 정합성
         else:
-            print(f"[SHORT_SCAN] selected={result.selected_symbol} source=fallback reason=no_candidates")
+            # P1-547: decision 로그
+            print(f"[SHORT_SCAN] decision=HOLD symbol={result.selected_symbol} reason=no_candidates fallback (first)")
+            print(f"[SHORT_SCAN] selected={result.selected_symbol} source=fallback candidates=0")
             # 첫 선택 시 state 저장
             short_scan_state.set_selected_symbol(
                 symbol=result.selected_symbol,
@@ -593,7 +596,8 @@ def select_trading_symbol(
             score=scanner_score,
             candidates=len(valid_symbols),
         )
-        print(f"[SHORT_SCAN] sticky_switch from=(none) to={scanner_symbol} reason=first_selection")
+        # P1-547: decision 로그
+        print(f"[SHORT_SCAN] decision=SWITCH from=(none) to={scanner_symbol} reason=first_selection")
         _print_final_selection(result, scanner_symbol)
         return scanner_symbol, result.source, len(valid_symbols)
 
@@ -604,7 +608,8 @@ def select_trading_symbol(
     # 조건 1: 포지션 보유 시 교체 차단
     if block_switch_when_position and position_manager:
         if position_manager.has_position(current_symbol):
-            print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=position_open")
+            # P1-547: decision 로그
+            print(f"[SHORT_SCAN] decision=HOLD symbol={current_symbol} reason=position_open block_switch_when_position=true")
             _print_final_selection_hold(current_symbol, "sticky_hold", len(valid_symbols))
             return current_symbol, "sticky_hold", len(valid_symbols)  # P1-546: source 정합성
 
@@ -616,14 +621,16 @@ def select_trading_symbol(
             score=scanner_score,
             candidates=len(valid_symbols),
         )
-        print(f"[SHORT_SCAN] sticky_switch from={current_symbol} to={scanner_symbol} reason=invalid_candidate")
+        # P1-547: decision 로그
+        print(f"[SHORT_SCAN] decision=SWITCH from={current_symbol} to={scanner_symbol} reason=invalid_candidate")
         _print_final_selection(result, scanner_symbol)
         return scanner_symbol, result.source, len(valid_symbols)
 
     # 조건 3: TTL 내인지 확인
     ttl_remaining = short_scan_state.get_ttl_remaining_minutes(sticky_minutes)
     if ttl_remaining is not None and ttl_remaining > 0:
-        print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} ttl_left_min={ttl_remaining:.0f} reason=within_ttl")
+        # P1-547: decision 로그
+        print(f"[SHORT_SCAN] decision=HOLD symbol={current_symbol} reason=sticky_active ttl={ttl_remaining:.0f}m")
         _print_final_selection_hold(current_symbol, "sticky_hold", len(valid_symbols))
         return current_symbol, "sticky_hold", len(valid_symbols)  # P1-546: source 정합성
 
@@ -636,12 +643,17 @@ def select_trading_symbol(
             score=scanner_score,
             candidates=len(valid_symbols),
         )
-        print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=same_symbol (ttl_renewed)")
+        # P1-547: decision 로그
+        print(f"[SHORT_SCAN] decision=HOLD symbol={current_symbol} reason=same_symbol ttl_renewed")
         _print_final_selection(result, scanner_symbol)
         return scanner_symbol, result.source, len(valid_symbols)
 
     # 새 심볼 점수 개선폭 확인
     threshold = current_score * (1 + switch_min_improvement)
+    # P1-547: improvement_pct 계산
+    improvement_pct = ((scanner_score - current_score) / current_score * 100) if current_score > 0 else 0
+    improvement_pct_str = f"+{improvement_pct:.2f}" if improvement_pct >= 0 else f"{improvement_pct:.2f}"
+
     if scanner_score >= threshold:
         short_scan_state.set_selected_symbol(
             symbol=scanner_symbol,
@@ -649,12 +661,14 @@ def select_trading_symbol(
             score=scanner_score,
             candidates=len(valid_symbols),
         )
-        print(f"[SHORT_SCAN] sticky_switch from={current_symbol} to={scanner_symbol} reason=score_improved old={current_score:.1f} new={scanner_score:.1f}")
+        # P1-547: decision 로그
+        print(f"[SHORT_SCAN] decision=SWITCH from={current_symbol} to={scanner_symbol} reason=improved score {improvement_pct_str}% (>{switch_min_improvement*100:.0f}%) sticky_expired")
         _print_final_selection(result, scanner_symbol)
         return scanner_symbol, result.source, len(valid_symbols)
     else:
         # 개선폭 부족 - 기존 유지 (TTL 갱신하지 않음)
-        print(f"[SHORT_SCAN] sticky_hold symbol={current_symbol} reason=improvement_insufficient old={current_score:.1f} new={scanner_score:.1f} threshold={threshold:.1f}")
+        # P1-547: decision 로그
+        print(f"[SHORT_SCAN] decision=HOLD symbol={current_symbol} reason=no_improvement score {improvement_pct_str}% (<{switch_min_improvement*100:.0f}%)")
         _print_final_selection_hold(current_symbol, "sticky_hold", len(valid_symbols))
         return current_symbol, "sticky_hold", len(valid_symbols)  # P1-546: source 정합성
 
