@@ -19,7 +19,7 @@ SHORT 스캐너가 선택한 심볼을 기준으로 자동 매수/보유/청산�
 
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional, Tuple
 from enum import Enum
 
@@ -27,14 +27,39 @@ from src.state import short_position_state
 
 
 class ExitReason(Enum):
-    """청산 사유"""
+    """
+    P1-564: 청산 사유 (우선순위 순서 - 숫자가 낮을수록 우선)
+
+    청산 판단 우선순위:
+        0. TEST_FORCE_EXIT - 테스트 훅 (최우선)
+        1. STOP_LOSS - 손절 (리스크 관리 최우선)
+        2. TIMEOUT - 타임아웃 (시간 기반 강제 청산)
+        3. TRAILING_STOP - 트레일링 스탑 (이익 보호)
+        4. TAKE_PROFIT - 익절 (목표 수익 달성)
+        5. SIGNAL - AI 신호 (재량적 판단)
+        6. SYMBOL_SWITCH - 심볼 전환 (스캐너 주도)
+    """
     NONE = "none"
-    STOP_LOSS = "stop_loss"
-    TAKE_PROFIT = "take_profit"
-    TRAILING_STOP = "trailing_stop"
-    TIMEOUT = "timeout"
-    SIGNAL = "signal"  # AI 판단에 의한 청산
-    SYMBOL_SWITCH = "symbol_switch"  # 심볼 전환으로 인한 청산
+    TEST_FORCE_EXIT = "test_force_exit"  # P1-564: Priority 0
+    STOP_LOSS = "stop_loss"              # P1-564: Priority 1
+    TIMEOUT = "timeout"                  # P1-564: Priority 2
+    TRAILING_STOP = "trailing_stop"      # P1-564: Priority 3
+    TAKE_PROFIT = "take_profit"          # P1-564: Priority 4
+    SIGNAL = "signal"                    # P1-564: Priority 5 - AI 판단
+    SYMBOL_SWITCH = "symbol_switch"      # P1-564: Priority 6 - 심볼 전환
+
+
+# P1-564: 청산 우선순위 맵 (낮을수록 우선)
+EXIT_PRIORITY = {
+    ExitReason.TEST_FORCE_EXIT: 0,
+    ExitReason.STOP_LOSS: 1,
+    ExitReason.TIMEOUT: 2,
+    ExitReason.TRAILING_STOP: 3,
+    ExitReason.TAKE_PROFIT: 4,
+    ExitReason.SIGNAL: 5,
+    ExitReason.SYMBOL_SWITCH: 6,
+    ExitReason.NONE: 99,
+}
 
 
 @dataclass
@@ -67,10 +92,20 @@ class ShortEngine:
         self.max_hold_minutes = self._parse_int("SHORT_MAX_HOLD_MINUTES", 240)
         self.switch_policy = os.getenv("SHORT_SWITCH_POLICY", "block_when_position").lower()
 
-        # P1-553-R01: 진입 조건 파라미터
-        self.entry_min_rsi = self._parse_float("SHORT_ENTRY_MIN_RSI", 40)
+        # P1-553-R01 / P1-562: 진입 조건 파라미터
+        # P1-562: RSI 조건 반전 - 과매도 구간(rsi <= max)에서만 진입
+        self.entry_max_rsi = self._parse_float("SHORT_ENTRY_MAX_RSI", 30)
         self.entry_max_vol_pct = self._parse_float("SHORT_ENTRY_MAX_VOL_PCT", 6)
         self.entry_min_ai_conf = self._parse_float("SHORT_ENTRY_MIN_AI_CONF", 65)
+
+        # P1-565: 진입 가드 파라미터
+        # 급락 쿨다운: 24h 변동률 X% 이하면 cooldown 시간 대기
+        self.entry_panic_drop_pct = self._parse_float("SHORT_ENTRY_PANIC_DROP_PCT", -10)  # -10% 이하
+        self.entry_panic_cooldown_min = self._parse_int("SHORT_ENTRY_PANIC_COOLDOWN_MIN", 60)  # 60분 대기
+        # 유동성 체크: 24h 거래대금 최소값
+        self.entry_min_volume_krw = self._parse_float("SHORT_ENTRY_MIN_VOLUME_KRW", 1_000_000_000)  # 10억원
+        # 급락 쿨다운 상태 (메모리)
+        self._panic_cooldown_until: Optional[datetime] = None
 
         # P1-557: 테스트 훅
         self.test_force_open = os.getenv("SHORT_TEST_FORCE_OPEN", "").lower() in ("1", "true")
@@ -172,9 +207,11 @@ class ShortEngine:
         ma_alignment: str = "NEUTRAL",
         rsi: float = 50,
         volatility_pct: float = 0,
+        change_24h_pct: float = 0,
+        volume_24h_krw: float = 0,
     ) -> Tuple[bool, float, str]:
         """
-        진입 판단 (P1-553-R01)
+        진입 판단 (P1-553-R01 + P1-565)
 
         Args:
             symbol: 심볼
@@ -187,6 +224,8 @@ class ShortEngine:
             ma_alignment: MA 정렬 (BULLISH/BEARISH/NEUTRAL)
             rsi: RSI 값
             volatility_pct: 변동성 (%)
+            change_24h_pct: 24시간 변동률 (%) - P1-565
+            volume_24h_krw: 24시간 거래대금 (원) - P1-565
 
         Returns:
             tuple: (should_buy, buy_amount_krw, reason)
@@ -198,6 +237,36 @@ class ShortEngine:
         # 이미 포지션 보유 시 진입 불가
         if self.has_position():
             return False, 0, "position_exists"
+
+        # ========================================
+        # P1-565: 진입 가드 체크
+        # ========================================
+        print(f"[SHORT_ENTRY][GUARD] checking entry guards...")
+
+        # (1) 급락 쿨다운 체크
+        if self._panic_cooldown_until and datetime.now() < self._panic_cooldown_until:
+            remaining = (self._panic_cooldown_until - datetime.now()).total_seconds() / 60
+            print(f"[SHORT_ENTRY][GUARD] panic_cooldown active, remaining={remaining:.0f}m")
+            print(f"[SHORT_ENTRY] decision=SKIP reason=panic_cooldown_active")
+            return False, 0, f"guard_reject: panic_cooldown remaining={remaining:.0f}m"
+
+        # (2) 급락 감지 → 쿨다운 설정
+        if self.entry_panic_drop_pct < 0 and change_24h_pct <= self.entry_panic_drop_pct:
+            self._panic_cooldown_until = datetime.now() + timedelta(minutes=self.entry_panic_cooldown_min)
+            print(f"[SHORT_ENTRY][GUARD] panic_drop detected: change_24h={change_24h_pct:.2f}% <= {self.entry_panic_drop_pct}%")
+            print(f"[SHORT_ENTRY][GUARD] cooldown set for {self.entry_panic_cooldown_min}m")
+            print(f"[SHORT_ENTRY] decision=SKIP reason=panic_drop_detected")
+            return False, 0, f"guard_reject: panic_drop change_24h={change_24h_pct:.2f}% cooldown={self.entry_panic_cooldown_min}m"
+
+        # (3) 유동성 체크
+        if self.entry_min_volume_krw > 0 and volume_24h_krw < self.entry_min_volume_krw:
+            vol_b = volume_24h_krw / 1e9
+            min_b = self.entry_min_volume_krw / 1e9
+            print(f"[SHORT_ENTRY][GUARD] low_liquidity: vol_24h={vol_b:.2f}B < min={min_b:.2f}B")
+            print(f"[SHORT_ENTRY] decision=SKIP reason=low_liquidity")
+            return False, 0, f"guard_reject: volume={vol_b:.2f}B < min={min_b:.2f}B"
+
+        print(f"[SHORT_ENTRY][GUARD] all guards passed")
 
         # 진입 모드별 판단
         should_buy = False
@@ -221,12 +290,12 @@ class ShortEngine:
                 print(f"[SHORT_ENTRY] decision=SKIP reason=ma_not_bearish")
                 return False, 0, f"rule_reject: ma_alignment={ma_alignment} (require BEARISH)"
 
-            # (3) RSI >= 최소값
-            rsi_pass = (rsi >= self.entry_min_rsi)
-            print(f"[SHORT_ENTRY][RULE] rsi={rsi:.1f} min={self.entry_min_rsi} pass={1 if rsi_pass else 0}")
+            # (3) P1-562: RSI <= 최대값 (과매도 구간에서만 진입)
+            rsi_pass = (rsi <= self.entry_max_rsi)
+            print(f"[SHORT_ENTRY][RULE] rsi={rsi:.1f} max={self.entry_max_rsi} pass={1 if rsi_pass else 0}")
             if not rsi_pass:
-                print(f"[SHORT_ENTRY] decision=SKIP reason=rsi_below_min")
-                return False, 0, f"rule_reject: rsi={rsi:.1f} < {self.entry_min_rsi}"
+                print(f"[SHORT_ENTRY] decision=SKIP reason=rsi_above_max")
+                return False, 0, f"rule_reject: rsi={rsi:.1f} > {self.entry_max_rsi} (require oversold)"
 
             # (4) 변동성 <= 최대값
             vol_pass = (self.entry_max_vol_pct <= 0 or volatility_pct <= self.entry_max_vol_pct)
@@ -306,29 +375,29 @@ class ShortEngine:
 
         print(f"[SHORT_EXIT] symbol={pos.symbol} entry={entry_price:,.0f} current={current_price:,.0f} pnl={pnl_pct*100:.2f}%")
 
-        # P1-557: 테스트 훅 - 강제 EXIT
+        # P1-557 + P1-564: 테스트 훅 - 강제 EXIT (Priority 0)
         if self.test_force_exit:
             print("[SHORT_TEST] force_exit triggered")
-            print(f"[SHORT_EXIT] decision=EXIT reason=test_force_exit")
-            return True, ExitReason.SIGNAL, "test_force_exit"
+            print(f"[SHORT_EXIT] decision=EXIT reason=test_force_exit priority=0")
+            return True, ExitReason.TEST_FORCE_EXIT, "test_force_exit"
 
-        # 1. 손절 체크 (최우선)
+        # P1-564: 1. 손절 체크 (Priority 1 - 최우선)
         if self.sl_pct > 0 and pnl_pct <= -self.sl_pct:
             msg = f"stop_loss triggered pnl={pnl_pct*100:.2f}% <= -{self.sl_pct*100:.1f}%"
             print(f"[SHORT_ENGINE] {msg}")
-            print(f"[SHORT_EXIT] decision=EXIT reason=stop_loss")
+            print(f"[SHORT_EXIT] decision=EXIT reason=stop_loss priority=1")
             return True, ExitReason.STOP_LOSS, msg
 
-        # 2. 타임아웃 체크
+        # P1-564: 2. 타임아웃 체크 (Priority 2)
         if self.max_hold_minutes > 0:
             hold_minutes = (datetime.now() - pos.entry_time).total_seconds() / 60
             if hold_minutes >= self.max_hold_minutes:
                 msg = f"timeout triggered hold={hold_minutes:.0f}m >= max={self.max_hold_minutes}m"
                 print(f"[SHORT_ENGINE] {msg}")
-                print(f"[SHORT_EXIT] decision=EXIT reason=timeout")
+                print(f"[SHORT_EXIT] decision=EXIT reason=timeout priority=2")
                 return True, ExitReason.TIMEOUT, msg
 
-        # 3. 트레일링 스탑 체크
+        # P1-564: 3. 트레일링 스탑 체크 (Priority 3)
         if self.trail_on_pct > 0 and self.trail_off_pct > 0:
             # 트레일링 활성화 조건
             if not pos.trailing_active and pnl_pct >= self.trail_on_pct:
@@ -347,21 +416,21 @@ class ShortEngine:
                 if drop_from_high >= self.trail_off_pct:
                     msg = f"trailing_stop triggered drop={drop_from_high*100:.2f}% >= {self.trail_off_pct*100:.1f}% from high={pos.highest_price:,.0f}"
                     print(f"[SHORT_ENGINE] {msg}")
-                    print(f"[SHORT_EXIT] decision=EXIT reason=trailing_stop")
+                    print(f"[SHORT_EXIT] decision=EXIT reason=trailing_stop priority=3")
                     return True, ExitReason.TRAILING_STOP, msg
 
-        # 4. 익절 체크
+        # P1-564: 4. 익절 체크 (Priority 4)
         if self.tp_pct > 0 and pnl_pct >= self.tp_pct:
             msg = f"take_profit triggered pnl={pnl_pct*100:.2f}% >= +{self.tp_pct*100:.1f}%"
             print(f"[SHORT_ENGINE] {msg}")
-            print(f"[SHORT_EXIT] decision=EXIT reason=take_profit")
+            print(f"[SHORT_EXIT] decision=EXIT reason=take_profit priority=4")
             return True, ExitReason.TAKE_PROFIT, msg
 
-        # 5. AI 신호 체크 (entry_mode=ai일 때만)
+        # P1-564: 5. AI 신호 체크 (Priority 5 - entry_mode=ai일 때만)
         if self.entry_mode == "ai" and ai_decision.upper() == "SELL":
             msg = f"ai_signal_sell pnl={pnl_pct*100:.2f}%"
             print(f"[SHORT_ENGINE] {msg}")
-            print(f"[SHORT_EXIT] decision=EXIT reason=ai_signal_sell")
+            print(f"[SHORT_EXIT] decision=EXIT reason=ai_signal priority=5")
             return True, ExitReason.SIGNAL, msg
 
         print(f"[SHORT_EXIT] decision=HOLD reason=no_exit_condition pnl={pnl_pct*100:.2f}%")

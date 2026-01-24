@@ -500,21 +500,31 @@ def select_trading_symbol(
     scanner: ShortSymbolScanner,
     fallback_symbol: str = "KRW-BTC",
     position_manager: PositionManager = None,
+    short_engine: ShortEngine = None,
 ) -> Tuple[str, str, int]:
     """
-    P1-540-R01 + P1-541 + P1-545 + P1-546: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + Stickiness
+    P1-540-R01 + P1-541 + P1-545 + P1-546 + P1-563: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + Stickiness
 
     Args:
         scanner: ShortSymbolScanner 인스턴스
         fallback_symbol: 스캐너 비활성화 또는 결과 없을 때 사용할 기본 심볼
         position_manager: 포지션 매니저 (포지션 보유 시 심볼 교체 차단용)
+        short_engine: SHORT 엔진 (P1-563: 포지션 보유 시 심볼 락)
 
     Returns:
         tuple: (selected_symbol, source, candidates_count)
         - selected_symbol: 선택된 심볼
-        - source: "scanner" | "priority" | "fallback" | "sticky_hold"
+        - source: "scanner" | "priority" | "fallback" | "sticky_hold" | "position_lock"
         - candidates_count: 후보 심볼 수
     """
+    # P1-563: SHORT 엔진 포지션 락 (최우선)
+    if short_engine and short_engine.enabled and short_engine.has_position():
+        pos = short_engine.get_position()
+        if pos and pos.symbol:
+            print(f"[SHORT_SCAN] decision=LOCK symbol={pos.symbol} reason=short_engine_position_open")
+            print(f"[SHORT_SCAN] selected={pos.symbol} source=position_lock candidates=0")
+            _print_scan_summary(pos.symbol, "position_lock", "short_engine_position", True, 0)
+            return pos.symbol, "position_lock", 0
     # 스캐너 비활성화 시 fallback (로그 없음)
     if not scanner.enabled:
         return fallback_symbol, "fallback", 0
@@ -1249,6 +1259,8 @@ def run_trading_cycle(
             ma_alignment=ma_alignment,
             rsi=indicators.get('RSI', 50),
             volatility_pct=volatility_pct,
+            change_24h_pct=indicators.get('price_change_24h', 0) * 100,  # P1-565
+            volume_24h_krw=indicators.get('volume_24h_krw', 0),  # P1-565
         )
 
         if should_enter:
@@ -1380,6 +1392,8 @@ def run_trading_cycle(
                 ma_alignment=ma_alignment,
                 rsi=indicators.get('RSI', 50),
                 volatility_pct=volatility_pct,
+                change_24h_pct=indicators.get('price_change_24h', 0) * 100,  # P1-565
+                volume_24h_krw=indicators.get('volume_24h_krw', 0),  # P1-565
             )
             if not should_buy:
                 print(f"⏸️ SHORT 엔진에 의해 매수 차단됨: {entry_reason}")
@@ -1915,8 +1929,8 @@ def main():
                     cycle_source = "multi"
                     cycle_candidates = 0
                 else:
-                    # P1-540/542/545: SHORT 스캐너 심볼 선택 (Stickiness 적용)
-                    trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager)
+                    # P1-540/542/545/563: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락)
+                    trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine())
 
                 # P1-542: [CYCLE] 로그 출력
                 print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
@@ -1953,8 +1967,8 @@ def main():
             cycle_source = "multi"
             cycle_candidates = 0
         else:
-            # P1-540/542/545: SHORT 스캐너 심볼 선택 (Stickiness 적용)
-            trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager)
+            # P1-540/542/545/563: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락)
+            trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine())
 
         # P1-542: [CYCLE] 로그 출력
         print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
