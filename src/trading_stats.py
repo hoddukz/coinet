@@ -6,6 +6,7 @@
 - 일일 손실 한도
 - 승률/손익비 추적
 - 성과 기록
+- P1-575: SHORT 운영 지표 추적
 """
 
 import os
@@ -13,6 +14,20 @@ import json
 from datetime import datetime, date, timedelta
 from dataclasses import dataclass, asdict, field
 from typing import List, Optional
+
+
+@dataclass
+class ShortStats:
+    """P1-575: SHORT 엔진 일일 통계"""
+    date: str = ""
+    entry_count: int = 0
+    exit_count: int = 0
+    wins: int = 0
+    losses: int = 0
+    total_pnl: float = 0
+    total_holding_minutes: float = 0  # 평균 홀딩 시간 계산용
+    reconcile_clear_count: int = 0  # 정합성 clear 횟수
+    sell_retry_count: int = 0  # SELL 재시도 횟수
 
 
 @dataclass
@@ -66,6 +81,8 @@ class TradingStats:
         # 데이터 로드
         self.daily_stats: dict = {}  # date_str -> DailyStats
         self.all_trades: List[TradeRecord] = []
+        # P1-575: SHORT 일일 통계
+        self.short_daily_stats: dict = {}  # date_str -> ShortStats
         self._load_data()
 
     def _load_data(self):
@@ -201,6 +218,74 @@ class TradingStats:
         print(f"[TradingStats] 거래 기록: {symbol} {pnl:+,.0f}원 ({pnl_pct*100:+.2f}%)")
         print(f"[TradingStats] 오늘 누적: {stats['total_pnl']:+,.0f}원 ({stats['total_pnl_pct']*100:+.2f}%)")
 
+    # ========================================
+    # P1-575: SHORT 운영 지표 기록
+    # ========================================
+    def _get_short_today_stats(self) -> dict:
+        """오늘의 SHORT 통계 가져오기 (없으면 생성)"""
+        today = self._get_today()
+        if today not in self.short_daily_stats:
+            self.short_daily_stats[today] = {
+                "date": today,
+                "entry_count": 0,
+                "exit_count": 0,
+                "wins": 0,
+                "losses": 0,
+                "total_pnl": 0,
+                "total_holding_minutes": 0,
+                "reconcile_clear_count": 0,
+                "sell_retry_count": 0,
+            }
+        return self.short_daily_stats[today]
+
+    def record_short_entry(self):
+        """SHORT 진입 기록"""
+        stats = self._get_short_today_stats()
+        stats["entry_count"] += 1
+        self._save_data()
+
+    def record_short_exit(self, pnl: float, holding_minutes: float):
+        """SHORT 청산 기록"""
+        stats = self._get_short_today_stats()
+        stats["exit_count"] += 1
+        stats["total_pnl"] += pnl
+        stats["total_holding_minutes"] += holding_minutes
+        if pnl >= 0:
+            stats["wins"] += 1
+        else:
+            stats["losses"] += 1
+        self._save_data()
+
+    def record_short_reconcile_clear(self):
+        """SHORT 정합성 clear 기록"""
+        stats = self._get_short_today_stats()
+        stats["reconcile_clear_count"] += 1
+        self._save_data()
+
+    def record_short_sell_retry(self):
+        """SHORT SELL 재시도 기록"""
+        stats = self._get_short_today_stats()
+        stats["sell_retry_count"] += 1
+        self._save_data()
+
+    def get_short_daily_summary(self) -> dict:
+        """SHORT 일일 요약"""
+        stats = self._get_short_today_stats()
+        avg_holding = 0
+        if stats["exit_count"] > 0:
+            avg_holding = stats["total_holding_minutes"] / stats["exit_count"]
+        return {
+            "date": stats["date"],
+            "entry_count": stats["entry_count"],
+            "exit_count": stats["exit_count"],
+            "wins": stats["wins"],
+            "losses": stats["losses"],
+            "total_pnl": stats["total_pnl"],
+            "avg_holding_minutes": avg_holding,
+            "reconcile_clear_count": stats["reconcile_clear_count"],
+            "sell_retry_count": stats["sell_retry_count"],
+        }
+
     def get_daily_summary(self) -> dict:
         """오늘 요약"""
         stats = self._get_today_stats()
@@ -258,8 +343,9 @@ class TradingStats:
         }
 
     def print_daily_summary(self):
-        """오늘 요약 출력"""
+        """오늘 요약 출력 (P1-575: SHORT 섹션 포함)"""
         summary = self.get_daily_summary()
+        short_summary = self.get_short_daily_summary()
 
         print(f"\n{'='*50}")
         print(f"📊 오늘의 거래 요약 ({summary['date']})")
@@ -271,6 +357,17 @@ class TradingStats:
 
         if summary['trading_halted']:
             print(f"  ⚠️ 거래 중단됨 (일일 손실 한도 초과)")
+
+        # P1-575: SHORT 섹션
+        print(f"\n[SHORT 엔진]")
+        print(f"  진입/청산: {short_summary['entry_count']}/{short_summary['exit_count']}")
+        print(f"  승/패: {short_summary['wins']}/{short_summary['losses']}")
+        print(f"  누적 PnL: {short_summary['total_pnl']:+,.0f}원")
+        if short_summary['exit_count'] > 0:
+            print(f"  평균 홀딩: {short_summary['avg_holding_minutes']:.0f}분")
+        # 운영 지표
+        if short_summary['reconcile_clear_count'] > 0 or short_summary['sell_retry_count'] > 0:
+            print(f"  [운영] 정합성clear={short_summary['reconcile_clear_count']} 재시도={short_summary['sell_retry_count']}")
 
         # 손실 한도까지 남은 금액
         remaining = (self.daily_loss_limit + summary['total_pnl_pct']) * 100

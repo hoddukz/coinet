@@ -517,14 +517,16 @@ def select_trading_symbol(
         - source: "scanner" | "priority" | "fallback" | "sticky_hold" | "position_lock"
         - candidates_count: 후보 심볼 수
     """
-    # P1-563: SHORT 엔진 포지션 락 (최우선)
-    if short_engine and short_engine.enabled and short_engine.has_position():
-        pos = short_engine.get_position()
-        if pos and pos.symbol:
-            print(f"[SHORT_SCAN] decision=LOCK symbol={pos.symbol} reason=short_engine_position_open")
-            print(f"[SHORT_SCAN] selected={pos.symbol} source=position_lock candidates=0")
-            _print_scan_summary(pos.symbol, "position_lock", "short_engine_position", True, 0)
-            return pos.symbol, "position_lock", 0
+    # P1-563 + P1-573: SHORT 엔진 스위치 차단 (최우선)
+    if short_engine and short_engine.enabled:
+        should_block, block_reason = short_engine.should_block_switch()
+        if should_block:
+            pos = short_engine.get_position()
+            locked_symbol = pos.symbol if pos else fallback_symbol
+            print(f"[SHORT_SCAN] decision=LOCK symbol={locked_symbol} reason={block_reason}")
+            print(f"[SHORT_SCAN] selected={locked_symbol} source=position_lock candidates=0")
+            _print_scan_summary(locked_symbol, "position_lock", block_reason, True, 0)
+            return locked_symbol, "position_lock", 0
     # 스캐너 비활성화 시 fallback (로그 없음)
     if not scanner.enabled:
         return fallback_symbol, "fallback", 0
@@ -1148,7 +1150,10 @@ def run_trading_cycle(
     # P1-566: 포지션 정합성 체크
     if short_engine.enabled:
         holdings = trader.get_holdings()
-        short_engine.reconcile_position(holdings, dry_run=dry_run, notifier=notifier)
+        reconcile_result = short_engine.reconcile_position(holdings, dry_run=dry_run, notifier=notifier)
+        # P1-575: 정합성 clear 기록
+        if reconcile_result == "CLEARED":
+            trading_stats.record_short_reconcile_clear()
 
     # P1-568: 포지션 상태 업데이트
     if short_engine.has_position():
@@ -1200,6 +1205,10 @@ def run_trading_cycle(
                             exit_reason=exit_reason.value,
                         )
 
+                        # P1-575: SHORT 청산 기록
+                        holding_minutes = (datetime.now() - pos.entry_time).total_seconds() / 60
+                        trading_stats.record_short_exit(pnl, holding_minutes)
+
                         logger.log_trade_execution("SELL", symbol, result.price, result.quantity, result.amount, True)
 
                         if notifier:
@@ -1213,6 +1222,8 @@ def run_trading_cycle(
                                 pnl=pnl,
                                 pnl_pct=pnl_pct,
                             )
+                        # P1-572: SELL 성공 시 재시도 상태 초기화
+                        short_engine.mark_sell_success()
                         # P1-568: 사이클 요약
                         _cycle_summary["exit"] = "EXIT"
                         _cycle_summary["reason"] = exit_reason.value
@@ -1222,8 +1233,29 @@ def run_trading_cycle(
                     else:
                         # P1-567: 실패 로그
                         print(f"[SHORT_TRADE][ERR] side=SELL code=FAIL msg={result.message}")
-                        if notifier:
-                            notifier.send_error_alert(result.message, "SHORT 엔진 청산 실패")
+                        # P1-572: SELL 재시도 정책
+                        retry_status = short_engine.mark_sell_failed()
+                        retry_info = short_engine.get_sell_retry_info()
+                        # P1-575: SELL 재시도 기록
+                        trading_stats.record_short_sell_retry()
+                        if retry_status == "SAFE_HOLD":
+                            print(f"[SHORT_SELL_RETRY] SAFE_HOLD activated - manual intervention required")
+                            _cycle_summary["exit"] = "SAFE_HOLD"
+                            _cycle_summary["reason"] = "sell_retry_exhausted"
+                            if notifier:
+                                notifier.send_error_alert(
+                                    f"SHORT SELL 재시도 초과\n"
+                                    f"symbol={symbol}\n"
+                                    f"retry={retry_info['retry_count']}/{retry_info['max_retries']}\n"
+                                    f"수동 확인 필요",
+                                    context="SHORT_SELL_SAFE_HOLD"
+                                )
+                        else:
+                            print(f"[SHORT_SELL_RETRY] will retry next cycle (backoff={retry_info['backoff_sec']}s)")
+                            _cycle_summary["exit"] = "RETRY_PENDING"
+                            _cycle_summary["reason"] = f"sell_fail_retry_{retry_info['retry_count']}"
+                            if notifier:
+                                notifier.send_error_alert(result.message, "SHORT 엔진 청산 실패 (재시도 예정)")
 
     # 4. AI 분석 요청 (P0-106: 실패 시 HOLD 폴백)
     print(f"🧠 {ai.name} 분석 요청 중...")
@@ -1309,6 +1341,9 @@ def run_trading_cycle(
                 # 포지션 기록
                 position_manager.open_position(symbol, result.price, result.quantity)
                 short_engine.open_position(symbol, result.price, result.quantity)
+
+                # P1-575: SHORT 진입 기록
+                trading_stats.record_short_entry()
 
                 logger.log_trade_execution("BUY", symbol, result.price, result.quantity, engine_amount, True)
 

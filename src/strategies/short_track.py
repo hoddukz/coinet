@@ -111,6 +111,12 @@ class ShortEngine:
         self.entry_cooldown_min = self._parse_int("SHORT_ENTRY_COOLDOWN_MIN", 60)  # 60분
         self._last_entry_time: Optional[datetime] = None
 
+        # P1-572: SELL 재시도 정책
+        self.sell_retry_max = self._parse_int("SHORT_SELL_RETRY_MAX", 3)
+        self.sell_retry_backoff_sec = self._parse_int("SHORT_SELL_RETRY_BACKOFF_SEC", 10)
+        self._sell_retry_count: int = 0
+        self._sell_retry_pending: bool = False  # 재시도 대기 상태 (스위치/진입 차단)
+
         # P1-557: 테스트 훅
         self.test_force_open = os.getenv("SHORT_TEST_FORCE_OPEN", "").lower() in ("1", "true")
         self.test_force_exit = os.getenv("SHORT_TEST_FORCE_EXIT", "").lower() in ("1", "true")
@@ -236,6 +242,55 @@ class ShortEngine:
             print(f"[SHORT_STATE] reconcile=OK state=NONE actual=(no relevant holdings)")
         return "OK"
 
+    # ========================================
+    # P1-572: SELL 재시도 정책
+    # ========================================
+    def mark_sell_failed(self):
+        """SELL 실패 시 재시도 카운트 증가"""
+        self._sell_retry_count += 1
+        self._sell_retry_pending = True
+        print(f"[SHORT_SELL_RETRY] count={self._sell_retry_count}/{self.sell_retry_max}")
+        if self._sell_retry_count >= self.sell_retry_max:
+            print(f"[SHORT_SELL_RETRY] max_reached -> SAFE_HOLD mode")
+            return "SAFE_HOLD"
+        return "RETRY"
+
+    def mark_sell_success(self):
+        """SELL 성공 시 재시도 상태 초기화"""
+        self._sell_retry_count = 0
+        self._sell_retry_pending = False
+
+    def is_sell_retry_pending(self) -> bool:
+        """재시도 대기 상태 여부 (스위치/진입 차단용)"""
+        return self._sell_retry_pending
+
+    def get_sell_retry_info(self) -> dict:
+        """재시도 상태 정보"""
+        return {
+            "retry_count": self._sell_retry_count,
+            "max_retries": self.sell_retry_max,
+            "pending": self._sell_retry_pending,
+            "backoff_sec": self.sell_retry_backoff_sec,
+        }
+
+    # ========================================
+    # P1-573: 스위치 차단 상태 확인
+    # ========================================
+    def should_block_switch(self) -> tuple:
+        """
+        심볼 스위치 차단 여부 확인
+
+        Returns:
+            tuple: (should_block: bool, reason: str)
+        """
+        # 포지션 보유 시 차단
+        if self._position:
+            return True, "position_open"
+        # SELL 재시도 대기 중 차단
+        if self._sell_retry_pending:
+            return True, "sell_retry_pending"
+        return False, ""
+
     def print_status_oneline(self):
         """P1-559: 사이클 시작 시 1줄 상태 출력"""
         print(f"[SHORT_ENGINE] enabled={self.enabled} entry_mode={self.entry_mode}")
@@ -305,6 +360,11 @@ class ShortEngine:
         # 이미 포지션 보유 시 진입 불가
         if self.has_position():
             return False, 0, "position_exists"
+
+        # P1-572: SELL 재시도 대기 중 진입 불가
+        if self._sell_retry_pending:
+            print(f"[SHORT_ENTRY] decision=SKIP reason=sell_retry_pending")
+            return False, 0, "sell_retry_pending"
 
         # ========================================
         # P1-565: 진입 가드 체크
