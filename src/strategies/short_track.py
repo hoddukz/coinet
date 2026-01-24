@@ -61,6 +61,40 @@ EXIT_PRIORITY = {
     ExitReason.NONE: 99,
 }
 
+# P1-578: 프로파일 기본값
+PROFILE_DEFAULTS = {
+    "conservative": {
+        "sl_pct": 0.015,
+        "tp_pct": 0.030,
+        "trail_on_pct": 0.015,
+        "trail_off_pct": 0.008,
+        "max_hold_minutes": 120,
+        "entry_max_rsi": 30,
+        "entry_max_vol_pct": 4,
+        "entry_min_ai_conf": 75,
+    },
+    "standard": {
+        "sl_pct": 0.020,
+        "tp_pct": 0.050,
+        "trail_on_pct": 0.020,
+        "trail_off_pct": 0.010,
+        "max_hold_minutes": 240,
+        "entry_max_rsi": 35,
+        "entry_max_vol_pct": 6,
+        "entry_min_ai_conf": 65,
+    },
+    "aggressive": {
+        "sl_pct": 0.025,
+        "tp_pct": 0.070,
+        "trail_on_pct": 0.025,
+        "trail_off_pct": 0.012,
+        "max_hold_minutes": 360,
+        "entry_max_rsi": 40,
+        "entry_max_vol_pct": 8,
+        "entry_min_ai_conf": 55,
+    },
+}
+
 
 @dataclass
 class ShortPosition:
@@ -81,22 +115,30 @@ class ShortEngine:
     """SHORT 자동매매 엔진"""
 
     def __init__(self):
-        # 환경변수 파싱
+        # P1-578: 프로파일 결정
+        self._profile, self._profile_defaults = self._resolve_profile()
+
+        # 환경변수 파싱 (프로파일 기본값 적용)
         self.enabled = os.getenv("SHORT_ENGINE_ENABLED", "false").lower() == "true"
         self.entry_mode = os.getenv("SHORT_ENTRY_MODE", "rule").lower()
         self.order_krw = self._parse_float("SHORT_ORDER_KRW", 10000)
-        self.sl_pct = self._parse_float("SHORT_SL_PCT", 0.02)
-        self.tp_pct = self._parse_float("SHORT_TP_PCT", 0.05)
-        self.trail_on_pct = self._parse_float("SHORT_TRAIL_ON_PCT", 0.02)
-        self.trail_off_pct = self._parse_float("SHORT_TRAIL_OFF_PCT", 0.01)
-        self.max_hold_minutes = self._parse_int("SHORT_MAX_HOLD_MINUTES", 240)
         self.switch_policy = os.getenv("SHORT_SWITCH_POLICY", "block_when_position").lower()
 
-        # P1-553-R01 / P1-562: 진입 조건 파라미터
-        # P1-562: RSI 조건 반전 - 과매도 구간(rsi <= max)에서만 진입
-        self.entry_max_rsi = self._parse_float("SHORT_ENTRY_MAX_RSI", 30)
-        self.entry_max_vol_pct = self._parse_float("SHORT_ENTRY_MAX_VOL_PCT", 6)
-        self.entry_min_ai_conf = self._parse_float("SHORT_ENTRY_MIN_AI_CONF", 65)
+        # P1-578: 프로파일 적용 파라미터 (env override 지원)
+        self._env_overrides = 0
+        self.sl_pct = self._parse_with_profile("SHORT_SL_PCT", "sl_pct")
+        self.tp_pct = self._parse_with_profile("SHORT_TP_PCT", "tp_pct")
+        self.trail_on_pct = self._parse_with_profile("SHORT_TRAIL_ON_PCT", "trail_on_pct")
+        self.trail_off_pct = self._parse_with_profile("SHORT_TRAIL_OFF_PCT", "trail_off_pct")
+        self.max_hold_minutes = self._parse_with_profile("SHORT_MAX_HOLD_MINUTES", "max_hold_minutes", is_int=True)
+
+        # P1-553-R01 / P1-562: 진입 조건 파라미터 (프로파일 적용)
+        self.entry_max_rsi = self._parse_with_profile("SHORT_ENTRY_MAX_RSI", "entry_max_rsi")
+        self.entry_max_vol_pct = self._parse_with_profile("SHORT_ENTRY_MAX_VOL_PCT", "entry_max_vol_pct")
+        self.entry_min_ai_conf = self._parse_with_profile("SHORT_ENTRY_MIN_AI_CONF", "entry_min_ai_conf")
+
+        # P1-578: 프로파일 적용 로그
+        self._log_profile_applied()
 
         # P1-565: 진입 가드 파라미터
         # 급락 쿨다운: 24h 변동률 X% 이하면 cooldown 시간 대기
@@ -151,6 +193,39 @@ class ShortEngine:
         except ValueError:
             print(f"[SHORT_ENGINE][WARN] {key} 파싱 실패, 기본값 {default} 사용")
             return default
+
+    def _resolve_profile(self) -> tuple:
+        """P1-578: 프로파일 결정"""
+        profile_name = os.getenv("SHORT_PROFILE", "").lower()
+        if profile_name in PROFILE_DEFAULTS:
+            return profile_name, PROFILE_DEFAULTS[profile_name]
+        elif profile_name:
+            print(f"[SHORT_PROFILE][WARN] unknown={profile_name} fallback=standard")
+        return "standard", PROFILE_DEFAULTS["standard"]
+
+    def _parse_with_profile(self, env_key: str, profile_key: str, is_int: bool = False) -> float:
+        """P1-578: 프로파일 기본값 + env override 파싱"""
+        profile_default = self._profile_defaults.get(profile_key, 0)
+        env_value = os.getenv(env_key)
+        if env_value is not None:
+            try:
+                parsed = int(env_value) if is_int else float(env_value)
+                if parsed != profile_default:
+                    self._env_overrides += 1
+                return parsed
+            except ValueError:
+                print(f"[SHORT_ENGINE][WARN] {env_key} 파싱 실패, 프로파일 기본값 {profile_default} 사용")
+        return int(profile_default) if is_int else profile_default
+
+    def _log_profile_applied(self):
+        """P1-578: 프로파일 적용 로그 출력"""
+        print(
+            f"[SHORT_PROFILE] selected={self._profile} env_overrides={self._env_overrides} "
+            f"applied=sl={self.sl_pct} tp={self.tp_pct} trail_on={self.trail_on_pct} "
+            f"trail_off={self.trail_off_pct} max_hold_min={self.max_hold_minutes} "
+            f"entry_max_rsi={self.entry_max_rsi} entry_max_vol_pct={self.entry_max_vol_pct} "
+            f"entry_min_ai_conf={self.entry_min_ai_conf}"
+        )
 
     def _load_position_from_state(self):
         """상태 파일에서 포지션 복구"""
