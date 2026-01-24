@@ -1175,9 +1175,15 @@ def run_trading_cycle(
 
                 # 청산 실행
                 pos = short_engine.get_position()
-                if pos and position > 0:
-                    print(f"🔴 SHORT 엔진 청산 실행: {position:.8f}")
-                    result = trader.execute_sell(symbol, sell_all=True)
+                # P1-576: DRY_RUN 테스트 시 실제 잔고가 0이어도 엔진 포지션이 있으면 SELL 실행
+                sell_qty = position if position > 0 else (pos.quantity if pos else 0)
+                if pos and sell_qty > 0:
+                    print(f"🔴 SHORT 엔진 청산 실행: {sell_qty:.8f}")
+                    # P1-576: 실제 잔고 없으면 엔진 포지션 수량으로 SELL 실행
+                    if position > 0:
+                        result = trader.execute_sell(symbol, sell_all=True)
+                    else:
+                        result = trader.execute_sell(symbol, quantity=sell_qty)
 
                     if result.success:
                         # 손익 계산

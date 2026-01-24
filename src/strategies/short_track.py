@@ -117,9 +117,10 @@ class ShortEngine:
         self._sell_retry_count: int = 0
         self._sell_retry_pending: bool = False  # 재시도 대기 상태 (스위치/진입 차단)
 
-        # P1-557: 테스트 훅
+        # P1-557 + P1-576: 테스트 훅
         self.test_force_open = os.getenv("SHORT_TEST_FORCE_OPEN", "").lower() in ("1", "true")
         self.test_force_exit = os.getenv("SHORT_TEST_FORCE_EXIT", "").lower() in ("1", "true")
+        self.test_skip_reconcile = os.getenv("SHORT_TEST_SKIP_RECONCILE", "").lower() in ("1", "true")
 
         # 현재 포지션 (메모리)
         self._position: Optional[ShortPosition] = None
@@ -127,9 +128,9 @@ class ShortEngine:
         # 상태 파일에서 포지션 복구
         self._load_position_from_state()
 
-        # P1-557: 테스트 훅 - 강제 OPEN 주입
+        # P1-576: 테스트 훅 - 강제 OPEN 주입 (state 영속화 포함)
         if self.test_force_open and not self._position:
-            self._inject_test_position()
+            self._inject_test_position(persist=True)
 
     def _parse_float(self, key: str, default: float) -> float:
         """환경변수 float 파싱"""
@@ -165,22 +166,37 @@ class ShortEngine:
             except Exception as e:
                 print(f"[SHORT_ENGINE][WARN] position restore failed: {e}")
 
-    def _inject_test_position(self):
-        """P1-557: 테스트용 가짜 포지션 주입"""
+    def _inject_test_position(self, persist: bool = False):
+        """P1-557 + P1-576: 테스트용 가짜 포지션 주입"""
+        entry_time = datetime.now()
         self._position = ShortPosition(
             symbol="KRW-BTC",
             entry_price=100000000,  # 1억원 (테스트용)
-            entry_time=datetime.now(),
+            entry_time=entry_time,
             quantity=0.0001,
             highest_price=100000000,
             trailing_active=False,
         )
-        print("[SHORT_TEST] force_open injected")
+        # P1-576: state 파일에도 영속화
+        if persist:
+            short_position_state.save_position(
+                symbol=self._position.symbol,
+                entry_price=self._position.entry_price,
+                entry_time=entry_time,
+                quantity=self._position.quantity,
+                highest_price=self._position.highest_price,
+                trailing_active=self._position.trailing_active,
+                mode="test",
+                entry_reason="test_force_open",
+            )
+            print("[SHORT_TEST] force_open injected & persisted")
+        else:
+            print("[SHORT_TEST] force_open injected")
         print(f"[SHORT_TEST] symbol={self._position.symbol} entry_price={self._position.entry_price:,.0f}")
 
     def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None) -> str:
         """
-        P1-566: 포지션 상태 정합성 체크 및 자가복구
+        P1-566 + P1-576: 포지션 상태 정합성 체크 및 자가복구
 
         Args:
             holdings: 실제 잔고 딕셔너리 {symbol: qty}
@@ -188,8 +204,13 @@ class ShortEngine:
             notifier: TelegramNotifier (LIVE 알림용)
 
         Returns:
-            str: "OK" | "CLEARED" | "REBUILT" | "MISMATCH_WARN"
+            str: "OK" | "CLEARED" | "REBUILT" | "MISMATCH_WARN" | "SKIPPED"
         """
+        # P1-576: 테스트용 reconcile 스킵
+        if self.test_skip_reconcile:
+            print("[SHORT_RECONCILE] skipped by SHORT_TEST_SKIP_RECONCILE")
+            return "SKIPPED"
+
         state_symbol = self._position.symbol if self._position else None
         state_qty = self._position.quantity if self._position else 0
 
