@@ -107,6 +107,10 @@ class ShortEngine:
         # 급락 쿨다운 상태 (메모리)
         self._panic_cooldown_until: Optional[datetime] = None
 
+        # P1-569: 연속 진입 제한
+        self.entry_cooldown_min = self._parse_int("SHORT_ENTRY_COOLDOWN_MIN", 60)  # 60분
+        self._last_entry_time: Optional[datetime] = None
+
         # P1-557: 테스트 훅
         self.test_force_open = os.getenv("SHORT_TEST_FORCE_OPEN", "").lower() in ("1", "true")
         self.test_force_exit = os.getenv("SHORT_TEST_FORCE_EXIT", "").lower() in ("1", "true")
@@ -167,6 +171,70 @@ class ShortEngine:
         )
         print("[SHORT_TEST] force_open injected")
         print(f"[SHORT_TEST] symbol={self._position.symbol} entry_price={self._position.entry_price:,.0f}")
+
+    def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None) -> str:
+        """
+        P1-566: 포지션 상태 정합성 체크 및 자가복구
+
+        Args:
+            holdings: 실제 잔고 딕셔너리 {symbol: qty}
+            dry_run: DRY_RUN 모드 여부
+            notifier: TelegramNotifier (LIVE 알림용)
+
+        Returns:
+            str: "OK" | "CLEARED" | "REBUILT" | "MISMATCH_WARN"
+        """
+        state_symbol = self._position.symbol if self._position else None
+        state_qty = self._position.quantity if self._position else 0
+
+        # 실제 잔고에서 state 심볼의 수량 확인
+        actual_qty = holdings.get(state_symbol, 0) if state_symbol else 0
+
+        # 케이스 1: state=OPEN, 실제=0 → state clear
+        if state_symbol and state_qty > 0 and actual_qty == 0:
+            reason = f"state={state_symbol} qty={state_qty:.8f} but actual=0"
+            if dry_run:
+                # DRY_RUN: 자동 정정
+                self._position = None
+                short_position_state.clear_position()
+                print(f"[SHORT_STATE] reconcile=CLEARED reason={reason}")
+                return "CLEARED"
+            else:
+                # LIVE: 경고만
+                print(f"[SHORT_STATE] reconcile=MISMATCH_WARN reason={reason}")
+                if notifier:
+                    notifier.send_error_alert(
+                        f"SHORT 포지션 정합성 불일치\n{reason}\n수동 확인 필요",
+                        context="SHORT_STATE_RECONCILE"
+                    )
+                return "MISMATCH_WARN"
+
+        # 케이스 2: state=NONE, 실제>0 → rebuild 또는 warn
+        if not state_symbol and holdings:
+            # SHORT 엔진용 심볼 중 잔고가 있는지 확인
+            for symbol, qty in holdings.items():
+                if qty > 0:
+                    reason = f"state=NONE but actual={symbol} qty={qty:.8f}"
+                    if dry_run:
+                        # DRY_RUN: 경고만 (rebuild는 entry_price를 알 수 없어서 위험)
+                        print(f"[SHORT_STATE] reconcile=MISMATCH_WARN reason={reason} (cannot rebuild without entry_price)")
+                        return "MISMATCH_WARN"
+                    else:
+                        # LIVE: 경고 + 텔레그램
+                        print(f"[SHORT_STATE] reconcile=MISMATCH_WARN reason={reason}")
+                        if notifier:
+                            notifier.send_error_alert(
+                                f"SHORT 포지션 정합성 불일치\n{reason}\n수동 확인 필요",
+                                context="SHORT_STATE_RECONCILE"
+                            )
+                        return "MISMATCH_WARN"
+
+        # 케이스 3: 정상 (state와 실제 일치)
+        if state_symbol:
+            print(f"[SHORT_STATE] reconcile=OK state={state_symbol} qty={state_qty:.8f} actual={actual_qty:.8f}")
+        else:
+            print(f"[SHORT_STATE] reconcile=OK state=NONE actual=(no relevant holdings)")
+        return "OK"
 
     def print_status_oneline(self):
         """P1-559: 사이클 시작 시 1줄 상태 출력"""
@@ -265,6 +333,15 @@ class ShortEngine:
             print(f"[SHORT_ENTRY][GUARD] low_liquidity: vol_24h={vol_b:.2f}B < min={min_b:.2f}B")
             print(f"[SHORT_ENTRY] decision=SKIP reason=low_liquidity")
             return False, 0, f"guard_reject: volume={vol_b:.2f}B < min={min_b:.2f}B"
+
+        # (4) P1-569: 연속 진입 제한
+        if self.entry_cooldown_min > 0 and self._last_entry_time:
+            elapsed = (datetime.now() - self._last_entry_time).total_seconds() / 60
+            if elapsed < self.entry_cooldown_min:
+                remaining = self.entry_cooldown_min - elapsed
+                print(f"[SHORT_ENTRY][GUARD] entry_cooldown active: elapsed={elapsed:.0f}m < cooldown={self.entry_cooldown_min}m")
+                print(f"[SHORT_ENTRY] decision=SKIP reason=entry_cooldown")
+                return False, 0, f"guard_reject: entry_cooldown remaining={remaining:.0f}m"
 
         print(f"[SHORT_ENTRY][GUARD] all guards passed")
 
@@ -467,6 +544,8 @@ class ShortEngine:
             highest_price=entry_price,
             trailing_active=False,
         )
+        # P1-569: 마지막 진입 시간 기록
+        self._last_entry_time = entry_time
         # 상태 파일 저장
         short_position_state.save_position(
             symbol=symbol,

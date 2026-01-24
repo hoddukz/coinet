@@ -758,6 +758,20 @@ def run_trading_cycle(
     # P1-507: 사이클 시작 - 에러 리포트 중복 방지 플래그 리셋
     reset_cycle_flag()
 
+    # P1-568: 사이클 요약 추적 변수
+    _cycle_summary = {
+        "symbol": symbol,
+        "selected_by": "cli",  # 기본값, SHORT_SCAN에서 업데이트됨
+        "entry": "SKIP(init)",
+        "pos": "NONE",
+        "exit": "HOLD",
+        "reason": "init",
+    }
+
+    def _print_cycle_summary():
+        """P1-568: 사이클 종료 시 요약 1줄 출력"""
+        print(f"[CYCLE_SUMMARY] symbol={_cycle_summary['symbol']} selected_by={_cycle_summary['selected_by']} entry={_cycle_summary['entry']} pos={_cycle_summary['pos']} exit={_cycle_summary['exit']} reason={_cycle_summary['reason']}")
+
     # 로거 초기화
     logger = get_logger()
     mode = "DRY RUN" if dry_run else "LIVE"
@@ -1131,6 +1145,15 @@ def run_trading_cycle(
     short_engine = get_short_engine()
     short_engine.print_status_oneline()  # P1-559: 항상 1줄 상태 출력
 
+    # P1-566: 포지션 정합성 체크
+    if short_engine.enabled:
+        holdings = trader.get_holdings()
+        short_engine.reconcile_position(holdings, dry_run=dry_run, notifier=notifier)
+
+    # P1-568: 포지션 상태 업데이트
+    if short_engine.has_position():
+        _cycle_summary["pos"] = "OPEN"
+
     if short_engine.enabled:
         short_engine.print_status()
 
@@ -1157,6 +1180,9 @@ def run_trading_cycle(
                         pnl_pct = (result.price - pos.entry_price) / pos.entry_price * 100
                         print(f"✅ 청산 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
                         print(f"💵 손익: {pnl:+,.0f}원 ({pnl_pct:+.2f}%)")
+                        # P1-567: 표준 거래 로그
+                        fee = getattr(result, 'fee', 0) or 0
+                        print(f"[SHORT_TRADE] side=SELL symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f} fee={fee:.0f}")
 
                         # 엔진 포지션 정리
                         short_engine.close_position(exit_reason)
@@ -1187,9 +1213,15 @@ def run_trading_cycle(
                                 pnl=pnl,
                                 pnl_pct=pnl_pct,
                             )
+                        # P1-568: 사이클 요약
+                        _cycle_summary["exit"] = "EXIT"
+                        _cycle_summary["reason"] = exit_reason.value
+                        _cycle_summary["pos"] = "CLOSED"
+                        _print_cycle_summary()
                         return  # 청산 완료, 사이클 종료
                     else:
-                        print(f"❌ 청산 실패: {result.message}")
+                        # P1-567: 실패 로그
+                        print(f"[SHORT_TRADE][ERR] side=SELL code=FAIL msg={result.message}")
                         if notifier:
                             notifier.send_error_alert(result.message, "SHORT 엔진 청산 실패")
 
@@ -1269,6 +1301,10 @@ def run_trading_cycle(
 
             if result.success:
                 print(f"✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
+                # P1-567: 표준 거래 로그
+                fee = getattr(result, 'fee', 0) or 0
+                order_id = getattr(result, 'order_id', 'N/A') or 'N/A'
+                print(f"[SHORT_TRADE] side=BUY symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={engine_amount:,.0f} fee={fee:.0f} order_id={order_id}")
 
                 # 포지션 기록
                 position_manager.open_position(symbol, result.price, result.quantity)
@@ -1285,9 +1321,18 @@ def run_trading_cycle(
                         amount=engine_amount,
                         reason=f"[SHORT_ENGINE] {entry_reason}",
                     )
+                # P1-568: 사이클 요약
+                _cycle_summary["entry"] = "ENTER"
+                _cycle_summary["pos"] = "OPEN"
+                _cycle_summary["reason"] = "short_engine_entry"
+                _print_cycle_summary()
                 return  # SHORT 엔진 진입 완료, 사이클 종료
             else:
-                print(f"❌ 매수 실패: {result.message}")
+                # P1-567: 실패 로그
+                print(f"[SHORT_TRADE][ERR] side=BUY code=FAIL msg={result.message}")
+                # P1-568: 사이클 요약
+                _cycle_summary["entry"] = "SKIP(buy_fail)"
+                _cycle_summary["reason"] = "short_engine_buy_fail"
                 if notifier:
                     notifier.send_error_alert(result.message, "SHORT 엔진 매수 실패")
 
@@ -1641,6 +1686,12 @@ def run_trading_cycle(
         print()
 
         print("⏸️ 관망 (HOLD) - 거래 없음")
+        # P1-568: HOLD 요약
+        _cycle_summary["entry"] = "SKIP(hold)"
+        _cycle_summary["reason"] = "ai_hold"
+
+    # P1-568: 사이클 요약 출력 (정상 종료)
+    _print_cycle_summary()
 
     logger.log_cycle_end()
     print("\n✅ 사이클 완료")
