@@ -72,11 +72,19 @@ class ShortEngine:
         self.entry_max_vol_pct = self._parse_float("SHORT_ENTRY_MAX_VOL_PCT", 6)
         self.entry_min_ai_conf = self._parse_float("SHORT_ENTRY_MIN_AI_CONF", 65)
 
+        # P1-557: 테스트 훅
+        self.test_force_open = os.getenv("SHORT_TEST_FORCE_OPEN", "").lower() in ("1", "true")
+        self.test_force_exit = os.getenv("SHORT_TEST_FORCE_EXIT", "").lower() in ("1", "true")
+
         # 현재 포지션 (메모리)
         self._position: Optional[ShortPosition] = None
 
         # 상태 파일에서 포지션 복구
         self._load_position_from_state()
+
+        # P1-557: 테스트 훅 - 강제 OPEN 주입
+        if self.test_force_open and not self._position:
+            self._inject_test_position()
 
     def _parse_float(self, key: str, default: float) -> float:
         """환경변수 float 파싱"""
@@ -111,6 +119,19 @@ class ShortEngine:
                 print(f"[SHORT_ENGINE] position_restored symbol={self._position.symbol}")
             except Exception as e:
                 print(f"[SHORT_ENGINE][WARN] position restore failed: {e}")
+
+    def _inject_test_position(self):
+        """P1-557: 테스트용 가짜 포지션 주입"""
+        self._position = ShortPosition(
+            symbol="KRW-BTC",
+            entry_price=100000000,  # 1억원 (테스트용)
+            entry_time=datetime.now(),
+            quantity=0.0001,
+            highest_price=100000000,
+            trailing_active=False,
+        )
+        print("[SHORT_TEST] force_open injected")
+        print(f"[SHORT_TEST] symbol={self._position.symbol} entry_price={self._position.entry_price:,.0f}")
 
     def print_status(self):
         """SHORT 엔진 설정 출력"""
@@ -179,35 +200,58 @@ class ShortEngine:
         reason = ""
 
         if self.entry_mode == "rule":
-            # P1-553-R01: 규칙 기반 진입 조건 (하락장에서 SHORT 진입)
-            # (1) trend == DOWNTREND (하락 추세에서만 진입)
-            if trend != "DOWNTREND":
+            # P1-558: 규칙 기반 진입 조건 상세 로그
+            print(f"[SHORT_ENTRY][RULE] checking conditions...")
+
+            # (1) trend == DOWNTREND
+            trend_pass = (trend == "DOWNTREND")
+            print(f"[SHORT_ENTRY][RULE] trend={trend} pass={1 if trend_pass else 0}")
+            if not trend_pass:
+                print(f"[SHORT_ENTRY] decision=SKIP reason=trend_not_downtrend")
                 return False, 0, f"rule_reject: trend={trend} (require DOWNTREND)"
 
-            # (2) ma_alignment == BEARISH (약세 정렬에서만 진입)
-            if ma_alignment != "BEARISH":
+            # (2) ma_alignment == BEARISH
+            ma_pass = (ma_alignment == "BEARISH")
+            print(f"[SHORT_ENTRY][RULE] ma={ma_alignment} pass={1 if ma_pass else 0}")
+            if not ma_pass:
+                print(f"[SHORT_ENTRY] decision=SKIP reason=ma_not_bearish")
                 return False, 0, f"rule_reject: ma_alignment={ma_alignment} (require BEARISH)"
 
-            # (3) RSI >= 최소값 (과매도 구간 진입 금지)
-            if rsi < self.entry_min_rsi:
+            # (3) RSI >= 최소값
+            rsi_pass = (rsi >= self.entry_min_rsi)
+            print(f"[SHORT_ENTRY][RULE] rsi={rsi:.1f} min={self.entry_min_rsi} pass={1 if rsi_pass else 0}")
+            if not rsi_pass:
+                print(f"[SHORT_ENTRY] decision=SKIP reason=rsi_below_min")
                 return False, 0, f"rule_reject: rsi={rsi:.1f} < {self.entry_min_rsi}"
 
             # (4) 변동성 <= 최대값
-            if self.entry_max_vol_pct > 0 and volatility_pct > self.entry_max_vol_pct:
+            vol_pass = (self.entry_max_vol_pct <= 0 or volatility_pct <= self.entry_max_vol_pct)
+            print(f"[SHORT_ENTRY][RULE] volatility={volatility_pct:.1f}% max={self.entry_max_vol_pct}% pass={1 if vol_pass else 0}")
+            if not vol_pass:
+                print(f"[SHORT_ENTRY] decision=SKIP reason=volatility_too_high")
                 return False, 0, f"rule_reject: volatility={volatility_pct:.1f}% > {self.entry_max_vol_pct}%"
 
+            # 모든 조건 통과
             should_buy = True
-            reason = f"rule_entry: trend={trend} ma={ma_alignment} rsi={rsi:.1f}"
+            reason = f"rule_entry: trend={trend} ma={ma_alignment} rsi={rsi:.1f} vol={volatility_pct:.1f}%"
+            print(f"[SHORT_ENTRY] decision=ENTER reason=all_conditions_passed")
 
         elif self.entry_mode == "ai":
-            # AI 기반: Gemini가 SELL 판단 + 최소 확신도 충족 시 SHORT 진입
+            # P1-558: AI 모드 상세 로그
+            print(f"[SHORT_ENTRY][AI] checking conditions...")
+            print(f"[SHORT_ENTRY][AI] decision={ai_decision} confidence={ai_confidence:.0f}%")
+
+            # AI가 SELL 판단 + 최소 확신도 충족 시 SHORT 진입
             if ai_decision.upper() == "SELL":
                 if ai_confidence >= self.entry_min_ai_conf:
                     should_buy = True
                     reason = f"ai_entry: decision={ai_decision} confidence={ai_confidence:.0f}%"
+                    print(f"[SHORT_ENTRY] decision=ENTER reason=ai_sell_confirmed")
                 else:
+                    print(f"[SHORT_ENTRY] decision=SKIP reason=confidence_below_min")
                     return False, 0, f"ai_reject: confidence={ai_confidence:.0f}% < {self.entry_min_ai_conf}%"
             else:
+                print(f"[SHORT_ENTRY] decision=SKIP reason=ai_not_sell")
                 return False, 0, f"ai_reject: decision={ai_decision} (require SELL)"
         else:
             return False, 0, f"unknown_entry_mode_{self.entry_mode}"
@@ -235,7 +279,7 @@ class ShortEngine:
         ai_decision: str = "HOLD",
     ) -> Tuple[bool, ExitReason, str]:
         """
-        청산 조건 체크 (우선순위: 손절 > 타임아웃 > 트레일링 > 익절 > AI신호)
+        청산 조건 체크 (우선순위: 테스트훅 > 손절 > 타임아웃 > 트레일링 > 익절 > AI신호)
 
         Args:
             current_price: 현재가
@@ -244,12 +288,25 @@ class ShortEngine:
         Returns:
             tuple: (should_exit, reason, detail_message)
         """
+        # P1-557: 청산 체크 로그
+        has_pos = self._position is not None
+        print(f"[SHORT_EXIT] has_position={has_pos}")
+
         if not self._position:
+            print(f"[SHORT_EXIT] decision=SKIP reason=no_position")
             return False, ExitReason.NONE, "no_position"
 
         pos = self._position
         entry_price = pos.entry_price
         pnl_pct = (current_price - entry_price) / entry_price
+
+        print(f"[SHORT_EXIT] symbol={pos.symbol} entry={entry_price:,.0f} current={current_price:,.0f} pnl={pnl_pct*100:.2f}%")
+
+        # P1-557: 테스트 훅 - 강제 EXIT
+        if self.test_force_exit:
+            print("[SHORT_TEST] force_exit triggered")
+            print(f"[SHORT_EXIT] decision=EXIT reason=test_force_exit")
+            return True, ExitReason.SIGNAL, "test_force_exit"
 
         # 1. 손절 체크 (최우선)
         if self.sl_pct > 0 and pnl_pct <= -self.sl_pct:
@@ -296,8 +353,10 @@ class ShortEngine:
         if self.entry_mode == "ai" and ai_decision.upper() == "SELL":
             msg = f"ai_signal_sell pnl={pnl_pct*100:.2f}%"
             print(f"[SHORT_ENGINE] {msg}")
+            print(f"[SHORT_EXIT] decision=EXIT reason=ai_signal_sell")
             return True, ExitReason.SIGNAL, msg
 
+        print(f"[SHORT_EXIT] decision=HOLD reason=no_exit_condition pnl={pnl_pct*100:.2f}%")
         return False, ExitReason.NONE, f"hold pnl={pnl_pct*100:.2f}%"
 
     # ========================================
