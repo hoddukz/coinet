@@ -150,15 +150,23 @@ LONG_BUY_COOLDOWN_HOURS=24
 - 보류 항목: 로컬 LLM 전환, LLM 장애 시 리포트 표현 개선
 
 ### 현재 진행 중 (Active)
+- **SHORT 엔진 SSOT 정리** - ✅ 완료 (P1-584)
+  - 포지션 SSOT: `short_position_state.json` 단일화
+  - PositionManager SHORT 가드 추가 (충돌 방지)
+  - reconcile 결과 KEEP/CLEARED/FIXED 표준화
+  - 상태: LIVE 운영 안전
+- **일일 운영 리포트** - ✅ 완료 (P1-583)
+  - `scripts/make_daily_report.sh`
+  - 거래요약, 포지션, 에러로그 자동 리포트 생성
 - **SHORT 멀티심볼 스캐너** - ✅ 구현 완료 (P1-540 ~ P1-546)
   - 거래대금/변동성 기반 점수화
   - 안전 필터 (변동성 상한, 거래대금 하한, allowlist)
   - Stickiness (심볼 회전 억제) + 로그 정합성
   - 상태: 기본값 OFF, SHORT_SCAN_ENABLED=true로 활성화 가능
-- **LONG_TRACK MVP** - ✅ 코어 구현 완료
+- **LONG_TRACK MVP** - ⚠️ 비활성화 권고
   - P1-522~525: allocator, exposure, long_track, long_state 구현
   - P1-535-R01: 익절 로직 + 스코프 잠금
-  - 상태: 기본값 OFF, LONG_TRACK_ENABLED=true로 활성화 가능
+  - **주의**: 손절 로직 미구현, LONG_TRACK_ENABLED=false 유지
   - 다음 스텝: LONG 손절 로직 구현
 - **P1-536/537: 테스트 인프라** - ✅ 구축 완료
   - Balance Sandbox + Test Runner
@@ -166,12 +174,49 @@ LONG_BUY_COOLDOWN_HOURS=24
 - **P1-520: 관측 자동화** - 백그라운드 동작 중
   - 크론: 4시간마다 자동 스냅샷
   - 산출물: `logs/reports/YYYYMM/p1_519_snapshot_*.txt`
-- **SHORT 트랙** - BTC 단일 심볼 운영 중 (안정)
-  - 상태: 정상 동작, 시장 하락추세로 HOLD 유지 중
+- **SHORT 트랙** - LIVE 운영 중 (안정)
+  - 상태: 정상 동작, SSOT 정리 완료
 
 ---
 
 ## 날짜별 작업 내역
+
+### 2026-01-24
+
+#### 세션 1: SHORT SSOT 정리 및 운영 안정화
+
+**전체 코드 리뷰**
+- SHORT 엔진: 95% 완성도, LIVE 운영 가능
+- LONG 엔진: 50% 완성도, 비활성화 권고 (익절/손절 미구현)
+- 포지션 추적 이중성 문제 발견 (position_manager ↔ short_engine)
+- 상태: 분석 완료
+
+**P1-583: 일일 운영 리포트 생성**
+- `scripts/make_daily_report.sh` 생성
+- 리포트 내용: 거래 요약, 포지션, SHORT_SCAN 상태, 에러 로그, 로그 통계
+- 출력 위치: `logs/reports/YYYYMM/daily_YYYYMMDD.md`
+- 버그 수정: `set -euo pipefail` → `set -uo pipefail` (grep 실패 시 종료 방지)
+- 버그 수정: `|| echo "0"` → `|| true` (출력 중복 문제)
+- 커밋: a86fc8d, e43eb41
+- 상태: ✅ 완료
+
+**P1-584: SHORT 포지션 SSOT 정리 및 충돌 방지**
+- R1: SHORT 포지션 SSOT = `short_position_state.json` 단일화
+- R2: PositionManager에 SHORT 가드 추가 (`[BLOCKED]` 로그)
+- R3: reconcile 결과 KEEP/CLEARED/FIXED 표준화
+- R4: 표준 로그 패턴 (`[SHORT_STATE]`, `[SHORT_RECONCILE]`)
+- R5: JSON 파싱 실패 시 크래시 방지, 백업 후 복구
+- main.py에서 SHORT 포지션 position_manager 호출 제거
+- 커밋: 1bc92ae
+- 테스트: T1(기본 실행), T2(깨진 JSON) PASS
+- 상태: ✅ 완료
+
+**포지션 정합성 불일치 해결 (운영)**
+- 증상: state=KRW-SOL OPEN, 실제 잔고=0
+- 조치: `rm short_position_state.json` + `docker restart coinet`
+- 결과: 정상 복구
+
+---
 
 ### 2026-01-20
 
@@ -723,6 +768,8 @@ RESERVE = 30%      # 현금
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
+| 2026-01-24 | P1-584 | SHORT 포지션 SSOT 정리 및 충돌 방지 | 1bc92ae |
+| 2026-01-24 | P1-583 | 일일 운영 리포트 생성 | e43eb41 |
 | 2026-01-21 | P1-546 | SHORT_SCAN/CYCLE source 라벨 정합성 | 8dd35f8 |
 | 2026-01-21 | P1-545 | SHORT 심볼 Stickiness (회전 억제) | ec81dda |
 | 2026-01-21 | P1-544 | SHORT 스캐너 안전 필터 | 56018de |
