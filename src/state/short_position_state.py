@@ -57,9 +57,19 @@ def save_position(
     quantity: float,
     highest_price: float = 0.0,
     trailing_active: bool = False,
+    mode: str = "rule",
 ) -> bool:
     """
-    포지션 상태 저장
+    포지션 상태 저장 (P1-553-R01)
+
+    Args:
+        symbol: 심볼
+        entry_price: 진입가
+        entry_time: 진입시각
+        quantity: 수량
+        highest_price: 트레일링용 고점
+        trailing_active: 트레일링 활성화 여부
+        mode: 진입 모드 (rule/ai)
 
     Returns:
         bool: 성공 여부
@@ -73,11 +83,13 @@ def save_position(
             "quantity": quantity,
             "highest_price": highest_price,
             "trailing_active": trailing_active,
+            "mode": mode,
+            "status": "OPEN",
             "saved_at": datetime.now().isoformat(),
         }
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
-        print(f"[SHORT_STATE] saved position={symbol} qty={quantity:.8f}")
+        print(f"[SHORT_STATE] saved position={symbol} qty={quantity:.8f} mode={mode}")
         return True
     except Exception as e:
         print(f"[SHORT_STATE][ERROR] save failed: {e}")

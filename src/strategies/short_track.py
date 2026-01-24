@@ -58,7 +58,7 @@ class ShortEngine:
     def __init__(self):
         # 환경변수 파싱
         self.enabled = os.getenv("SHORT_ENGINE_ENABLED", "false").lower() == "true"
-        self.entry_mode = os.getenv("SHORT_ENTRY_MODE", "ai").lower()
+        self.entry_mode = os.getenv("SHORT_ENTRY_MODE", "rule").lower()
         self.order_krw = self._parse_float("SHORT_ORDER_KRW", 10000)
         self.sl_pct = self._parse_float("SHORT_SL_PCT", 0.02)
         self.tp_pct = self._parse_float("SHORT_TP_PCT", 0.05)
@@ -66,6 +66,11 @@ class ShortEngine:
         self.trail_off_pct = self._parse_float("SHORT_TRAIL_OFF_PCT", 0.01)
         self.max_hold_minutes = self._parse_int("SHORT_MAX_HOLD_MINUTES", 240)
         self.switch_policy = os.getenv("SHORT_SWITCH_POLICY", "block_when_position").lower()
+
+        # P1-553-R01: 진입 조건 파라미터
+        self.entry_min_rsi = self._parse_float("SHORT_ENTRY_MIN_RSI", 40)
+        self.entry_max_vol_pct = self._parse_float("SHORT_ENTRY_MAX_VOL_PCT", 6)
+        self.entry_min_ai_conf = self._parse_float("SHORT_ENTRY_MIN_AI_CONF", 65)
 
         # 현재 포지션 (메모리)
         self._position: Optional[ShortPosition] = None
@@ -128,7 +133,7 @@ class ShortEngine:
         print("=" * 50 + "\n")
 
     # ========================================
-    # P1-553-B: 진입 로직 (다음 단계)
+    # P1-553-B: 진입 로직 (P1-553-R01 강화)
     # ========================================
     def should_enter(
         self,
@@ -136,17 +141,27 @@ class ShortEngine:
         current_price: float,
         available_krw: float,
         ai_decision: str = "HOLD",
+        ai_confidence: float = 0,
         min_order_krw: float = 5000,
+        trend: str = "NEUTRAL",
+        ma_alignment: str = "NEUTRAL",
+        rsi: float = 50,
+        volatility_pct: float = 0,
     ) -> Tuple[bool, float, str]:
         """
-        진입 판단
+        진입 판단 (P1-553-R01)
 
         Args:
             symbol: 심볼
             current_price: 현재가
             available_krw: 사용 가능 원화
             ai_decision: AI 판단 결과 (BUY/SELL/HOLD)
+            ai_confidence: AI 확신도 (0-100)
             min_order_krw: 최소 주문 금액
+            trend: 추세 (UPTREND/DOWNTREND/NEUTRAL)
+            ma_alignment: MA 정렬 (BULLISH/BEARISH/NEUTRAL)
+            rsi: RSI 값
+            volatility_pct: 변동성 (%)
 
         Returns:
             tuple: (should_buy, buy_amount_krw, reason)
@@ -164,16 +179,36 @@ class ShortEngine:
         reason = ""
 
         if self.entry_mode == "rule":
-            # 규칙 기반: 스캐너가 선택한 심볼이면 무조건 진입
+            # P1-553-R01: 규칙 기반 진입 조건 (하락장에서 SHORT 진입)
+            # (1) trend == DOWNTREND (하락 추세에서만 진입)
+            if trend != "DOWNTREND":
+                return False, 0, f"rule_reject: trend={trend} (require DOWNTREND)"
+
+            # (2) ma_alignment == BEARISH (약세 정렬에서만 진입)
+            if ma_alignment != "BEARISH":
+                return False, 0, f"rule_reject: ma_alignment={ma_alignment} (require BEARISH)"
+
+            # (3) RSI >= 최소값 (과매도 구간 진입 금지)
+            if rsi < self.entry_min_rsi:
+                return False, 0, f"rule_reject: rsi={rsi:.1f} < {self.entry_min_rsi}"
+
+            # (4) 변동성 <= 최대값
+            if self.entry_max_vol_pct > 0 and volatility_pct > self.entry_max_vol_pct:
+                return False, 0, f"rule_reject: volatility={volatility_pct:.1f}% > {self.entry_max_vol_pct}%"
+
             should_buy = True
-            reason = "rule_based_entry"
+            reason = f"rule_entry: trend={trend} ma={ma_alignment} rsi={rsi:.1f}"
+
         elif self.entry_mode == "ai":
-            # AI 기반: Gemini가 BUY 판단 시 진입
-            if ai_decision.upper() == "BUY":
-                should_buy = True
-                reason = "ai_decision_buy"
+            # AI 기반: Gemini가 SELL 판단 + 최소 확신도 충족 시 SHORT 진입
+            if ai_decision.upper() == "SELL":
+                if ai_confidence >= self.entry_min_ai_conf:
+                    should_buy = True
+                    reason = f"ai_entry: decision={ai_decision} confidence={ai_confidence:.0f}%"
+                else:
+                    return False, 0, f"ai_reject: confidence={ai_confidence:.0f}% < {self.entry_min_ai_conf}%"
             else:
-                return False, 0, f"ai_decision_{ai_decision.lower()}"
+                return False, 0, f"ai_reject: decision={ai_decision} (require SELL)"
         else:
             return False, 0, f"unknown_entry_mode_{self.entry_mode}"
 
@@ -185,9 +220,10 @@ class ShortEngine:
 
         # 최소 주문 금액 체크
         if buy_amount < min_order_krw:
-            return False, 0, f"insufficient_krw (available={available_krw:.0f} < min={min_order_krw:.0f})"
+            return False, 0, f"insufficient_krw: available={available_krw:.0f} < min={min_order_krw:.0f}"
 
-        print(f"[SHORT_ENGINE] entry_signal symbol={symbol} amount={buy_amount:,.0f} reason={reason}")
+        print(f"[SHORT][ENTRY] symbol={symbol} price={current_price:,.0f} amount={buy_amount:,.0f} mode={self.entry_mode}")
+        print(f"[SHORT][ENTRY] reason={reason}")
         return True, buy_amount, reason
 
     # ========================================
@@ -303,8 +339,12 @@ class ShortEngine:
             quantity=quantity,
             highest_price=entry_price,
             trailing_active=False,
+            mode=self.entry_mode,
         )
-        print(f"[SHORT_ENGINE] position_opened symbol={symbol} price={entry_price:,.0f} qty={quantity:.8f}")
+        print(f"[SHORT][ENTRY] symbol={symbol}")
+        print(f"[SHORT][ENTRY] price={entry_price:,.0f}")
+        print(f"[SHORT][ENTRY] qty={quantity:.8f}")
+        print(f"[SHORT][ENTRY] mode={self.entry_mode}")
         return self._position
 
     def close_position(self, reason: ExitReason) -> Optional[ShortPosition]:

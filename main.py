@@ -55,6 +55,7 @@ from src.state.long_state import get_long_state_manager  # P1-528
 from src.utils.sandbox import get_sandbox  # P1-536
 from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanner, ScanResult  # P1-540
 from src.state import short_scan_state  # P1-545
+from src.strategies.short_track import ShortEngine, ExitReason as ShortExitReason  # P1-553
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -87,6 +88,17 @@ ENTRY_STATE_FILE = "data/entry_state.json"
 
 # 4시간봉 기준 (초)
 CANDLE_4H_SECONDS = 4 * 60 * 60
+
+# P1-553: SHORT 자동매매 엔진 싱글톤
+_short_engine: Optional[ShortEngine] = None
+
+
+def get_short_engine() -> ShortEngine:
+    """SHORT 자동매매 엔진 싱글톤"""
+    global _short_engine
+    if _short_engine is None:
+        _short_engine = ShortEngine()
+    return _short_engine
 
 
 def get_4h_candle_key(timestamp: datetime = None) -> str:
@@ -1103,6 +1115,72 @@ def run_trading_cycle(
         indicators.get('price_change_24h', 0),
     )
 
+    # ========================================
+    # P1-553: SHORT 엔진 청산 체크
+    # ========================================
+    short_engine = get_short_engine()
+    if short_engine.enabled:
+        short_engine.print_status()
+
+        # 포지션 보유 중이면 청산 조건 체크
+        if short_engine.has_position():
+            should_exit, exit_reason, exit_msg = short_engine.check_exit(
+                current_price=context.current_price,
+                ai_decision="HOLD",  # AI 분석 전이므로 HOLD
+            )
+
+            if should_exit:
+                print(f"\n[SHORT_ENGINE] 청산 신호: {exit_reason.value}")
+                print(f"  상세: {exit_msg}")
+
+                # 청산 실행
+                pos = short_engine.get_position()
+                if pos and position > 0:
+                    print(f"🔴 SHORT 엔진 청산 실행: {position:.8f}")
+                    result = trader.execute_sell(symbol, sell_all=True)
+
+                    if result.success:
+                        # 손익 계산
+                        pnl = (result.price - pos.entry_price) * result.quantity
+                        pnl_pct = (result.price - pos.entry_price) / pos.entry_price * 100
+                        print(f"✅ 청산 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
+                        print(f"💵 손익: {pnl:+,.0f}원 ({pnl_pct:+.2f}%)")
+
+                        # 엔진 포지션 정리
+                        short_engine.close_position(exit_reason)
+
+                        # 포지션 매니저 정리
+                        if position_manager.has_position(symbol):
+                            position_manager.close_position(symbol, ExitReason.TRAILING_STOP)
+
+                        # 거래 기록
+                        trading_stats.record_trade(
+                            symbol=symbol,
+                            entry_price=pos.entry_price,
+                            exit_price=result.price,
+                            quantity=result.quantity,
+                            exit_reason=exit_reason.value,
+                        )
+
+                        logger.log_trade_execution("SELL", symbol, result.price, result.quantity, result.amount, True)
+
+                        if notifier:
+                            notifier.send_trade_alert(
+                                action="SELL",
+                                symbol=symbol,
+                                price=result.price,
+                                quantity=result.quantity,
+                                amount=result.amount,
+                                reason=f"[SHORT_ENGINE] {exit_reason.value}: {exit_msg}",
+                                pnl=pnl,
+                                pnl_pct=pnl_pct,
+                            )
+                        return  # 청산 완료, 사이클 종료
+                    else:
+                        print(f"❌ 청산 실패: {result.message}")
+                        if notifier:
+                            notifier.send_error_alert(result.message, "SHORT 엔진 청산 실패")
+
     # 4. AI 분석 요청 (P0-106: 실패 시 HOLD 폴백)
     print(f"🧠 {ai.name} 분석 요청 중...")
     ai_failed = False
@@ -1228,10 +1306,34 @@ def run_trading_cycle(
             logger.log_policy_block("EntryGuard", guard_reason, f"candle_key={candle_key}")
             return
 
-        # P1-503: DecisionContext 로그 (BUY 진입 직전)
+        # P1-553: SHORT 엔진 진입 체크
+        # MA alignment 미리 계산 (SHORT 엔진 및 로그에서 사용)
         ma5 = indicators.get('MA5')
         ma20 = indicators.get('MA20')
         ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        volatility_pct = abs(indicators.get('price_change_24h', 0)) * 100
+
+        engine_buy_amount = None
+        if short_engine.enabled:
+            should_buy, engine_buy_amount, entry_reason = short_engine.should_enter(
+                symbol=symbol,
+                current_price=context.current_price,
+                available_krw=balance,
+                ai_decision=decision.action.value,
+                ai_confidence=decision.confidence * 100 if decision.confidence else 0,
+                min_order_krw=get_min_buy_order_krw(),
+                trend=indicators.get('trend', 'NEUTRAL'),
+                ma_alignment=ma_alignment,
+                rsi=indicators.get('RSI', 50),
+                volatility_pct=volatility_pct,
+            )
+            if not should_buy:
+                print(f"⏸️ SHORT 엔진에 의해 매수 차단됨: {entry_reason}")
+                logger.log_policy_block("ShortEngine", entry_reason, f"symbol={symbol}")
+                return
+
+        # P1-503: DecisionContext 로그 (BUY 진입 직전)
+        # ma5, ma20, ma_alignment 이미 계산됨 (P1-553)
         # P1-507: 에러 컨텍스트 업데이트
         _error_context["decision_context"] = {
             "mode": "DRY" if dry_run else "LIVE",
@@ -1253,10 +1355,15 @@ def run_trading_cycle(
         print("=" * 50)
 
         # 매수 금액 결정 (P1-107: 소액 테스트 상한 적용)
-        amount = decision.amount
-        if not amount:
-            # 기본: 잔고의 50%
-            amount = balance * 0.5
+        # P1-553: SHORT 엔진이 금액을 지정한 경우 우선 사용
+        if engine_buy_amount and engine_buy_amount > 0:
+            amount = engine_buy_amount
+            print(f"[SHORT_ENGINE] 매수 금액: {amount:,.0f}원 (SHORT_ORDER_KRW)")
+        else:
+            amount = decision.amount
+            if not amount:
+                # 기본: 잔고의 50%
+                amount = balance * 0.5
 
         # P1-107: 소액 테스트 상한 클램프
         if LIVE_TEST_PARAMS.get('enabled', False):
@@ -1327,6 +1434,10 @@ def run_trading_cycle(
             # 포지션 기록 (손절 추적용)
             position_manager.open_position(symbol, result.price, result.quantity)
             position_manager.print_status(symbol, result.price)
+
+            # P1-553: SHORT 엔진 포지션 등록
+            if short_engine.enabled:
+                short_engine.open_position(symbol, result.price, result.quantity)
 
             logger.log_trade_execution("BUY", symbol, result.price, result.quantity, amount, True)
             # 텔레그램 알림
