@@ -46,9 +46,9 @@ TODAY_LOG=$(docker logs coinet 2>&1 | grep "${DATE_FMT}" || true)
   echo "## 1. 거래 요약"
   echo ""
 
-  BUY_COUNT=$(echo "$TODAY_LOG" | grep -c '\[SHORT_TRADE\] side=BUY' || echo "0")
-  SELL_COUNT=$(echo "$TODAY_LOG" | grep -c '\[SHORT_TRADE\] side=SELL' || echo "0")
-  TOTAL_PNL=$(echo "$TODAY_LOG" | grep -oP 'pnl_krw=[-0-9]+' | cut -d'=' -f2 | awk '{sum+=$1} END {print sum+0}' || echo "0")
+  BUY_COUNT=$(echo "$TODAY_LOG" | grep -c '\[SHORT_TRADE\] side=BUY') || true
+  SELL_COUNT=$(echo "$TODAY_LOG" | grep -c '\[SHORT_TRADE\] side=SELL') || true
+  TOTAL_PNL=$(echo "$TODAY_LOG" | grep -oP 'pnl_krw=[-0-9]+' | cut -d'=' -f2 | awk '{sum+=$1} END {print sum+0}') || true
 
   echo "| 항목 | 값 |"
   echo "|------|-----|"
@@ -127,7 +127,7 @@ TODAY_LOG=$(docker logs coinet 2>&1 | grep "${DATE_FMT}" || true)
   echo ""
 
   TOTAL_LINES=$(echo "$TODAY_LOG" | wc -l | tr -d ' ')
-  CYCLE_COUNT=$(echo "$TODAY_LOG" | grep -c '\[CYCLE\]' || echo "0")
+  CYCLE_COUNT=$(echo "$TODAY_LOG" | grep -c '\[CYCLE\]') || true
 
   echo "| 항목 | 값 |"
   echo "|------|-----|"
