@@ -7,6 +7,7 @@ coinet 자동매매 봇
 
 실행 방법:
     python main.py                    # 1회 실행
+    python main.py --once             # 1회 실행 (명시적, P1-552)
     python main.py --loop             # 30분마다 반복 실행
     python main.py --symbol KRW-ETH   # 다른 종목
 
@@ -1515,8 +1516,19 @@ def main():
         default=60.0,
         help="최소 진입 점수 (기본: 60)",
     )
+    # P1-552: 단발 실행 옵션
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="1회 사이클만 실행 후 종료 (테스트/점검용)",
+    )
 
     args = parser.parse_args()
+
+    # P1-552: --loop와 --once 동시 사용 불가
+    if args.loop and args.once:
+        print("❌ 오류: --loop와 --once는 동시에 사용할 수 없습니다.")
+        return
 
     # P1-107: 심볼 enabled 체크 (--symbol 우회 방지)
     from src.config import SHORT_TRACK_SYMBOLS
