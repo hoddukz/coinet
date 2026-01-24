@@ -145,6 +145,10 @@ class MarketAnalyzer:
         df['price_change'] = df['close'].pct_change()
         df['price_change_24h'] = df['close'].pct_change(periods=6)  # 4시간봉 6개 = 24시간
 
+        # P1-565: 24시간 거래대금 (KRW)
+        df['volume_krw'] = df['volume'] * df['close']
+        df['volume_24h_krw'] = df['volume_krw'].rolling(window=6).sum()  # 4시간봉 6개 = 24시간
+
         return df
 
     def _calculate_rsi(self, prices: pd.Series, period: int = 14) -> pd.Series:
@@ -216,6 +220,7 @@ class MarketAnalyzer:
             'BB_lower': float(latest.get('BB_lower', 0)) if pd.notna(latest.get('BB_lower')) else None,
             'volume_ratio': float(latest.get('volume_ratio', 1)) if pd.notna(latest.get('volume_ratio')) else 1,
             'price_change_24h': float(latest.get('price_change_24h', 0)) if pd.notna(latest.get('price_change_24h')) else 0,
+            'volume_24h_krw': float(latest.get('volume_24h_krw', 0)) if pd.notna(latest.get('volume_24h_krw')) else 0,  # P1-565
         }
 
         # 추세 판단
