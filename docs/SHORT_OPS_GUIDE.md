@@ -207,7 +207,39 @@ sudo docker stop coinet
 
 ---
 
-## 8. 일일 점검 체크리스트
+## 8. LIVE 전환 3단계 (P1-582)
+
+### 1단계: DRY 스모크 (비용 0원)
+```bash
+cd /volume2/data1/my_project/coinet
+sudo TEST_NO_GEMINI=1 TEST_NO_TELEGRAM=1 MODE=DRY_RUN ./scripts/run_ops_smoke.sh
+```
+- 모든 체크 PASS 확인
+
+### 2단계: LIVE once (1회 실행)
+```bash
+sudo ./scripts/run_live_once_check.sh KRW-BTC
+```
+- 가드 검사 자동 수행
+- TEST 플래그, LIVE 가드, Upbit 키 확인
+- 확인 프롬프트 후 실행
+
+### 3단계: LIVE loop (무한 루프)
+```bash
+sudo ./scripts/run_live_loop.sh KRW-BTC
+```
+- 표준 로그 파일 생성: `logs/live/live_loop_YYYYMMDD_HHMMSS_KRW-BTC.log`
+- 종료: Ctrl+C
+
+### 주의사항
+- 반드시 1→2→3 순서로 진행
+- 2단계에서 문제 발생 시 3단계 진행 금지
+- LIVE 실행 전 `.env`에 `SHORT_LIVE_ALLOW=YES` 필수
+
+
+---
+
+## 9. 일일 점검 체크리스트
 
 ```bash
 # 1. 컨테이너 상태
