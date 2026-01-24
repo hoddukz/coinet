@@ -1200,12 +1200,11 @@ def run_trading_cycle(
                         fee = getattr(result, 'fee', 0) or 0
                         print(f"[SHORT_TRADE] side=SELL symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f} fee={fee:.0f}")
 
-                        # 엔진 포지션 정리
+                        # 엔진 포지션 정리 (P1-584: SHORT SSOT는 short_engine만)
                         short_engine.close_position(exit_reason)
 
-                        # 포지션 매니저 정리
-                        if position_manager.has_position(symbol):
-                            position_manager.close_position(symbol, ExitReason.TRAILING_STOP)
+                        # P1-584: position_manager는 SHORT 관리 안함 (제거됨)
+                        # short_position_state.json이 SSOT
 
                         # 거래 기록
                         trading_stats.record_trade(
@@ -1349,8 +1348,8 @@ def run_trading_cycle(
                 order_id = getattr(result, 'order_id', 'N/A') or 'N/A'
                 print(f"[SHORT_TRADE] side=BUY symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={engine_amount:,.0f} fee={fee:.0f} order_id={order_id}")
 
-                # 포지션 기록
-                position_manager.open_position(symbol, result.price, result.quantity)
+                # P1-584: SHORT 포지션 기록 (SSOT는 short_engine만)
+                # position_manager는 SHORT 관리 안함
                 short_engine.open_position(symbol, result.price, result.quantity)
 
                 # P1-575: SHORT 진입 기록

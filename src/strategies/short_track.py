@@ -285,7 +285,10 @@ class ShortEngine:
 
     def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None) -> str:
         """
-        P1-566 + P1-576: 포지션 상태 정합성 체크 및 자가복구
+        P1-566 + P1-576 + P1-584: 포지션 상태 정합성 체크 및 자가복구
+
+        P1-584 R3: reconcile 결과는 KEEP/CLEARED/FIXED 중 하나
+        P1-584 R4: 표준 로그 [SHORT_RECONCILE] decision=KEEP|CLEARED|FIXED reason=...
 
         Args:
             holdings: 실제 잔고 딕셔너리 {symbol: qty}
@@ -293,11 +296,11 @@ class ShortEngine:
             notifier: TelegramNotifier (LIVE 알림용)
 
         Returns:
-            str: "OK" | "CLEARED" | "REBUILT" | "MISMATCH_WARN" | "SKIPPED"
+            str: "KEEP" | "CLEARED" | "FIXED" | "SKIPPED"
         """
         # P1-576: 테스트용 reconcile 스킵
         if self.test_skip_reconcile:
-            print("[SHORT_RECONCILE] skipped by SHORT_TEST_SKIP_RECONCILE")
+            print("[SHORT_RECONCILE] decision=SKIPPED reason=SHORT_TEST_SKIP_RECONCILE")
             return "SKIPPED"
 
         state_symbol = self._position.symbol if self._position else None
@@ -308,49 +311,66 @@ class ShortEngine:
 
         # 케이스 1: state=OPEN, 실제=0 → state clear
         if state_symbol and state_qty > 0 and actual_qty == 0:
-            reason = f"state={state_symbol} qty={state_qty:.8f} but actual=0"
+            reason = f"state={state_symbol}_qty={state_qty:.8f}_but_actual=0"
             if dry_run:
                 # DRY_RUN: 자동 정정
                 self._position = None
-                short_position_state.clear_position()
-                print(f"[SHORT_STATE] reconcile=CLEARED reason={reason}")
+                short_position_state.clear_position(reason="reconcile_cleared")
+                print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason}")
                 return "CLEARED"
             else:
-                # LIVE: 경고만
-                print(f"[SHORT_STATE] reconcile=MISMATCH_WARN reason={reason}")
+                # LIVE: 경고 + 텔레그램 (수동 확인 필요하지만 일단 CLEARED 처리)
+                # P1-584: LIVE에서도 명확한 decision 반환
+                print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason} mode=LIVE_WARN")
                 if notifier:
                     notifier.send_error_alert(
-                        f"SHORT 포지션 정합성 불일치\n{reason}\n수동 확인 필요",
+                        f"SHORT 포지션 정합성 불일치\nstate={state_symbol} qty={state_qty:.8f} but actual=0\n자동 CLEARED 처리됨",
                         context="SHORT_STATE_RECONCILE"
                     )
-                return "MISMATCH_WARN"
+                self._position = None
+                short_position_state.clear_position(reason="reconcile_live_cleared")
+                return "CLEARED"
 
-        # 케이스 2: state=NONE, 실제>0 → rebuild 또는 warn
+        # 케이스 2: state=NONE, 실제>0 → FIXED (rebuild) 또는 경고
         if not state_symbol and holdings:
             # SHORT 엔진용 심볼 중 잔고가 있는지 확인
             for symbol, qty in holdings.items():
                 if qty > 0:
-                    reason = f"state=NONE but actual={symbol} qty={qty:.8f}"
-                    if dry_run:
-                        # DRY_RUN: 경고만 (rebuild는 entry_price를 알 수 없어서 위험)
-                        print(f"[SHORT_STATE] reconcile=MISMATCH_WARN reason={reason} (cannot rebuild without entry_price)")
-                        return "MISMATCH_WARN"
-                    else:
-                        # LIVE: 경고 + 텔레그램
-                        print(f"[SHORT_STATE] reconcile=MISMATCH_WARN reason={reason}")
-                        if notifier:
-                            notifier.send_error_alert(
-                                f"SHORT 포지션 정합성 불일치\n{reason}\n수동 확인 필요",
-                                context="SHORT_STATE_RECONCILE"
-                            )
-                        return "MISMATCH_WARN"
+                    reason = f"state=NONE_but_actual={symbol}_qty={qty:.8f}"
+                    # P1-584: entry_price 없이 rebuild 불가 → CLEARED 처리 (안전)
+                    # 잔고는 있지만 state가 없으면 수동 매도 후 재시작 권고
+                    print(f"[SHORT_RECONCILE] decision=KEEP reason={reason}_manual_check_required")
+                    if notifier and not dry_run:
+                        notifier.send_error_alert(
+                            f"SHORT 미추적 잔고 발견\n{symbol} qty={qty:.8f}\nentry_price 알 수 없어 수동 확인 필요",
+                            context="SHORT_STATE_RECONCILE"
+                        )
+                    return "KEEP"  # state는 NONE 유지, 수동 처리 필요
 
-        # 케이스 3: 정상 (state와 실제 일치)
+        # 케이스 3: 수량 불일치 → FIXED (수량 조정)
+        if state_symbol and state_qty > 0 and actual_qty > 0 and abs(state_qty - actual_qty) > 1e-8:
+            reason = f"qty_mismatch_state={state_qty:.8f}_actual={actual_qty:.8f}"
+            # P1-584: 수량만 다르면 FIXED (state 수량을 actual로 조정)
+            self._position.quantity = actual_qty
+            short_position_state.save_position(
+                symbol=self._position.symbol,
+                entry_price=self._position.entry_price,
+                entry_time=self._position.entry_time,
+                quantity=actual_qty,
+                highest_price=self._position.highest_price,
+                trailing_active=self._position.trailing_active,
+                mode=self._position.mode,
+                entry_reason=f"reconcile_fixed:{reason}",
+            )
+            print(f"[SHORT_RECONCILE] decision=FIXED reason={reason}")
+            return "FIXED"
+
+        # 케이스 4: 정상 (state와 실제 일치)
         if state_symbol:
-            print(f"[SHORT_STATE] reconcile=OK state={state_symbol} qty={state_qty:.8f} actual={actual_qty:.8f}")
+            print(f"[SHORT_RECONCILE] decision=KEEP reason=state_matches_actual symbol={state_symbol} qty={state_qty:.8f}")
         else:
-            print(f"[SHORT_STATE] reconcile=OK state=NONE actual=(no relevant holdings)")
-        return "OK"
+            print("[SHORT_RECONCILE] decision=KEEP reason=no_position_no_holdings")
+        return "KEEP"
 
     # ========================================
     # P1-572: SELL 재시도 정책
@@ -791,14 +811,14 @@ class ShortEngine:
         return self._position
 
     def close_position(self, reason: ExitReason) -> Optional[ShortPosition]:
-        """포지션 청산"""
+        """포지션 청산 (P1-584: clear_position에 사유 전달)"""
         if not self._position:
             return None
         closed = self._position
         print(f"[SHORT_ENGINE] position_closed symbol={closed.symbol} reason={reason.value}")
         self._position = None
-        # 상태 파일 삭제
-        short_position_state.clear_position()
+        # P1-584 R4: 상태 파일 삭제 시 사유 기록
+        short_position_state.clear_position(reason=f"closed_{reason.value}")
         return closed
 
     def update_highest_price(self, current_price: float):

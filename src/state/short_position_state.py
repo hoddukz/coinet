@@ -3,8 +3,14 @@
 """
 P1-553: SHORT 포지션 상태 관리
 P1-574: 스키마 버전 관리 및 마이그레이션
+P1-584: SSOT 정리 - 표준 로그 패턴
 
 SHORT 엔진의 포지션 상태를 파일로 영속화하여 재시작 시 복구한다.
+
+표준 로그 패턴 (P1-584 R4):
+  [SHORT_STATE] load ok|missing|invalid
+  [SHORT_STATE] save symbol=... qty=... price=...
+  [SHORT_STATE] clear reason=...
 """
 
 import json
@@ -51,6 +57,9 @@ def load_position() -> Optional[dict]:
     """
     저장된 포지션 상태 로드 (P1-574: 버전 마이그레이션 지원)
 
+    P1-584 R4: 표준 로그 출력
+      [SHORT_STATE] load ok|missing|invalid
+
     Returns:
         dict: 포지션 정보 또는 None
         {
@@ -68,30 +77,43 @@ def load_position() -> Optional[dict]:
         }
     """
     try:
-        if os.path.exists(STATE_FILE):
-            with open(STATE_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if data and data.get("symbol"):
-                    # P1-574: 버전 체크 및 마이그레이션
-                    version = data.get("version", 1)
-                    if version < SCHEMA_VERSION:
-                        if version == 1:
-                            data = _migrate_v1_to_v2(data)
-                        # 마이그레이션 후 저장
-                        with open(STATE_FILE, "w", encoding="utf-8") as wf:
-                            json.dump(data, wf, indent=2, ensure_ascii=False)
-                    print(f"[SHORT_STATE] loaded position={data.get('symbol')} entry={data.get('entry_price')}")
-                    return data
+        if not os.path.exists(STATE_FILE):
+            print("[SHORT_STATE] load missing")
+            return None
+
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        # P1-584 R5: 필수 필드 검증
+        if not data or not data.get("symbol"):
+            print("[SHORT_STATE] load invalid reason=missing_symbol")
+            return None
+
+        # P1-574: 버전 체크 및 마이그레이션
+        version = data.get("version", 1)
+        if version < SCHEMA_VERSION:
+            if version == 1:
+                data = _migrate_v1_to_v2(data)
+            # 마이그레이션 후 저장
+            with open(STATE_FILE, "w", encoding="utf-8") as wf:
+                json.dump(data, wf, indent=2, ensure_ascii=False)
+
+        # P1-584 R4: 표준 로그
+        print(f"[SHORT_STATE] load ok symbol={data.get('symbol')} qty={data.get('quantity', 0):.8f} price={data.get('entry_price', 0):,.0f}")
+        return data
+
     except json.JSONDecodeError as e:
-        print(f"[SHORT_STATE][ERROR] corrupt JSON: {e}")
+        # P1-584 R4/R5: invalid 로그 + 안전 처리
+        print(f"[SHORT_STATE] load invalid reason=corrupt_json error={e}")
         _backup_corrupt_file()
         # 손상 파일 삭제
         if os.path.exists(STATE_FILE):
             os.remove(STATE_FILE)
-        print(f"[SHORT_STATE][WARN] corrupt file removed, starting fresh")
+        print("[SHORT_STATE] clear reason=corrupt_json_recovery")
+        return None
     except Exception as e:
-        print(f"[SHORT_STATE][WARN] load failed: {e}")
-    return None
+        print(f"[SHORT_STATE] load invalid reason=exception error={e}")
+        return None
 
 
 def save_position(
@@ -141,16 +163,23 @@ def save_position(
         }
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
-        print(f"[SHORT_STATE] saved position={symbol} qty={quantity:.8f} mode={mode}")
+        # P1-584 R4: 표준 로그
+        print(f"[SHORT_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}")
         return True
     except Exception as e:
-        print(f"[SHORT_STATE][ERROR] save failed: {e}")
+        print(f"[SHORT_STATE] save failed reason=exception error={e}")
         return False
 
 
-def clear_position() -> bool:
+def clear_position(reason: str = "closed") -> bool:
     """
     포지션 상태 삭제 (청산 시)
+
+    P1-584 R4: 표준 로그 출력
+      [SHORT_STATE] clear reason=...
+
+    Args:
+        reason: 삭제 사유 (closed, reconcile, manual 등)
 
     Returns:
         bool: 성공 여부
@@ -158,10 +187,12 @@ def clear_position() -> bool:
     try:
         if os.path.exists(STATE_FILE):
             os.remove(STATE_FILE)
-            print("[SHORT_STATE] position cleared")
+            print(f"[SHORT_STATE] clear reason={reason}")
+        else:
+            print(f"[SHORT_STATE] clear reason={reason} (already_empty)")
         return True
     except Exception as e:
-        print(f"[SHORT_STATE][ERROR] clear failed: {e}")
+        print(f"[SHORT_STATE] clear failed reason=exception error={e}")
         return False
 
 

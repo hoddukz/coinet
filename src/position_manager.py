@@ -10,6 +10,10 @@
 P0-104: 트레일링 스탑의 단일 책임 모듈
 - 설정값은 config.RISK_PARAMS에서 참조 (SSOT)
 - 트레일링 활성화/청산 판단은 이 모듈에서만 수행
+
+P1-584: SHORT 엔진 SSOT 정리
+- SHORT_ENGINE_ENABLED=true일 때 SHORT 심볼은 이 모듈에서 관리하지 않음
+- SHORT 포지션은 short_position_state.py에서만 관리 (SSOT)
 """
 
 import os
@@ -20,6 +24,11 @@ from typing import Optional, Dict
 from enum import Enum
 
 from src.config import RISK_PARAMS
+
+
+def _is_short_engine_enabled() -> bool:
+    """P1-584: SHORT 엔진 활성화 여부 확인"""
+    return os.getenv("SHORT_ENGINE_ENABLED", "").lower() in ("true", "1", "yes")
 
 
 class ExitReason(Enum):
@@ -117,12 +126,19 @@ class PositionManager:
         """
         포지션 오픈
 
+        P1-584 R2: SHORT 엔진 활성 시 SHORT 타입은 차단
+
         Args:
             symbol: 심볼
             entry_price: 진입가
             quantity: 수량
             position_type: 포지션 타입 ("LONG" 또는 "SHORT", 기본 "SHORT")
         """
+        # P1-584 R2: SHORT 엔진 활성 시 SHORT 포지션 차단
+        if position_type == "SHORT" and _is_short_engine_enabled():
+            print(f"[PositionManager][BLOCKED] open_position blocked for SHORT symbol={symbol} (SHORT_ENGINE_ENABLED=true, use short_engine instead)")
+            return
+
         self.positions[symbol] = Position(
             symbol=symbol,
             entry_price=entry_price,
@@ -136,9 +152,17 @@ class PositionManager:
         print(f"[PositionManager] 포지션 오픈: {symbol} @ {entry_price:,.0f}원 ({position_type})")
 
     def close_position(self, symbol: str, reason: ExitReason = ExitReason.MANUAL):
-        """포지션 종료"""
+        """
+        포지션 종료
+
+        P1-584 R2: SHORT 엔진 활성 시 SHORT 타입은 차단
+        """
         if symbol in self.positions:
             pos = self.positions[symbol]
+            # P1-584 R2: SHORT 엔진 활성 시 SHORT 포지션 차단
+            if pos.position_type == "SHORT" and _is_short_engine_enabled():
+                print(f"[PositionManager][BLOCKED] close_position blocked for SHORT symbol={symbol} (SHORT_ENGINE_ENABLED=true, use short_engine instead)")
+                return None
             del self.positions[symbol]
             self._save_positions()
             print(f"[PositionManager] 포지션 종료: {symbol} (이유: {reason.value})")
@@ -165,6 +189,8 @@ class PositionManager:
         """
         가격 업데이트 및 손절 체크
 
+        P1-584 R2: SHORT 엔진 활성 시 SHORT 타입은 차단
+
         Returns:
             ExitReason if should exit, None otherwise
         """
@@ -172,6 +198,12 @@ class PositionManager:
             return None
 
         pos = self.positions[symbol]
+
+        # P1-584 R2: SHORT 엔진 활성 시 SHORT 포지션 차단
+        if pos.position_type == "SHORT" and _is_short_engine_enabled():
+            print(f"[PositionManager][BLOCKED] update_price blocked for SHORT symbol={symbol} (SHORT_ENGINE_ENABLED=true, use short_engine instead)")
+            return None
+
         entry_price = pos.entry_price
 
         # 현재 수익률
