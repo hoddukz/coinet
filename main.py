@@ -1145,8 +1145,12 @@ def run_trading_cycle(
     # P1-553: SHORT 엔진 청산 체크
     # ========================================
     short_engine = get_short_engine()
-    short_engine.apply_live_guard(is_live=not dry_run)  # P1-577: LIVE 가드
-    short_engine.print_status_oneline()  # P1-559: 항상 1줄 상태 출력
+    # P1-577 + P1-579: LIVE 가드 (테스트 플래그 있으면 즉시 종료)
+    guard_result = short_engine.apply_live_guard(is_live=not dry_run)
+    if guard_result == "EXIT_TEST_FLAGS":
+        import sys
+        sys.exit(1)
+    short_engine.print_status_oneline()  # P1-559 + P1-579: 1줄 상태 출력
 
     # P1-566: 포지션 정합성 체크
     if short_engine.enabled:

@@ -124,8 +124,8 @@ class ShortEngine:
         self.order_krw = self._parse_float("SHORT_ORDER_KRW", 10000)
         self.switch_policy = os.getenv("SHORT_SWITCH_POLICY", "block_when_position").lower()
 
-        # P1-578: 프로파일 적용 파라미터 (env override 지원)
-        self._env_overrides = 0
+        # P1-578 + P1-579: 프로파일 적용 파라미터 (env override 지원)
+        self._env_override_list: list = []  # P1-579: override된 env 이름 추적
         self.sl_pct = self._parse_with_profile("SHORT_SL_PCT", "sl_pct")
         self.tp_pct = self._parse_with_profile("SHORT_TP_PCT", "tp_pct")
         self.trail_on_pct = self._parse_with_profile("SHORT_TRAIL_ON_PCT", "trail_on_pct")
@@ -204,28 +204,38 @@ class ShortEngine:
         return "standard", PROFILE_DEFAULTS["standard"]
 
     def _parse_with_profile(self, env_key: str, profile_key: str, is_int: bool = False) -> float:
-        """P1-578: 프로파일 기본값 + env override 파싱"""
+        """P1-578 + P1-579: 프로파일 기본값 + env override 파싱"""
         profile_default = self._profile_defaults.get(profile_key, 0)
         env_value = os.getenv(env_key)
         if env_value is not None:
             try:
                 parsed = int(env_value) if is_int else float(env_value)
                 if parsed != profile_default:
-                    self._env_overrides += 1
+                    self._env_override_list.append(env_key)  # P1-579: override된 env 추적
                 return parsed
             except ValueError:
                 print(f"[SHORT_ENGINE][WARN] {env_key} 파싱 실패, 프로파일 기본값 {profile_default} 사용")
         return int(profile_default) if is_int else profile_default
 
+    def _collect_test_flags(self) -> list:
+        """P1-579: 활성화된 테스트 플래그 수집"""
+        flags = []
+        if os.getenv("TEST_NO_GEMINI", "").lower() in ("1", "true", "yes"):
+            flags.append("TEST_NO_GEMINI")
+        if os.getenv("TEST_NO_TELEGRAM", "").lower() in ("1", "true", "yes"):
+            flags.append("TEST_NO_TELEGRAM")
+        if self.test_force_open:
+            flags.append("SHORT_TEST_FORCE_OPEN")
+        if self.test_force_exit:
+            flags.append("SHORT_TEST_FORCE_EXIT")
+        if self.test_skip_reconcile:
+            flags.append("SHORT_TEST_SKIP_RECONCILE")
+        return flags
+
     def _log_profile_applied(self):
-        """P1-578: 프로파일 적용 로그 출력"""
-        print(
-            f"[SHORT_PROFILE] selected={self._profile} env_overrides={self._env_overrides} "
-            f"applied=sl={self.sl_pct} tp={self.tp_pct} trail_on={self.trail_on_pct} "
-            f"trail_off={self.trail_off_pct} max_hold_min={self.max_hold_minutes} "
-            f"entry_max_rsi={self.entry_max_rsi} entry_max_vol_pct={self.entry_max_vol_pct} "
-            f"entry_min_ai_conf={self.entry_min_ai_conf}"
-        )
+        """P1-578 + P1-579: 프로파일 적용 로그 출력"""
+        overrides_str = ",".join(self._env_override_list) if self._env_override_list else "none"
+        print(f"[SHORT_PROFILE] selected={self._profile} overrides={overrides_str}")
 
     def _load_position_from_state(self):
         """상태 파일에서 포지션 복구"""
@@ -374,33 +384,45 @@ class ShortEngine:
         }
 
     # ========================================
-    # P1-577: LIVE 가드 (킬스위치)
+    # P1-577 + P1-579: LIVE 가드 (킬스위치 + 테스트 플래그 가드)
     # ========================================
-    def apply_live_guard(self, is_live: bool) -> bool:
+    def apply_live_guard(self, is_live: bool) -> str:
         """
-        P1-577: LIVE 모드 안전장치 적용
+        P1-577 + P1-579: LIVE 모드 안전장치 적용
 
-        LIVE 모드에서 SHORT_LIVE_ALLOW=YES가 없으면 엔진을 강제 비활성화
+        LIVE 모드에서:
+        - SHORT_LIVE_ALLOW=YES가 없으면 엔진 강제 비활성화
+        - 테스트 플래그가 켜져 있으면 즉시 종료 (사고 방지)
 
         Args:
             is_live: LIVE 모드 여부 (--live 인자)
 
         Returns:
-            bool: 가드에 의해 비활성화되었으면 True
+            str: "OK" | "DISABLED" | "EXIT_TEST_FLAGS"
         """
         if self._live_guard_applied:
-            return not self.enabled
+            return "OK" if self.enabled else "DISABLED"
 
         self._live_guard_applied = True
 
         if not is_live:
-            return False
+            return "OK"
 
-        # LIVE 모드에서 SHORT_LIVE_ALLOW=YES 필수
+        # P1-579: LIVE 모드에서 테스트 플래그 체크 (즉시 종료)
+        test_flags = self._collect_test_flags()
+        if test_flags:
+            flags_str = ",".join(test_flags)
+            print(f"[SHORT_GUARD][FATAL] test_flags_in_live={flags_str}")
+            print("[SHORT_GUARD][FATAL] Cannot run LIVE with test flags. Exiting.")
+            return "EXIT_TEST_FLAGS"
+
+        # P1-577: LIVE 모드에서 SHORT_LIVE_ALLOW=YES 필수
         if self.enabled and not self.live_allow:
             self.enabled = False
             print("[SHORT_GUARD] disabled_in_live reason=SHORT_LIVE_ALLOW not set")
-            return True
+            return "DISABLED"
+
+        return "OK"
 
         return False
 
@@ -424,12 +446,22 @@ class ShortEngine:
 
     def print_status_oneline(self):
         """P1-559 + P1-579: 사이클 시작 시 1줄 상태 출력"""
+        test_flags = self._collect_test_flags()
+        test_flags_str = ",".join(test_flags) if test_flags else "none"
+
+        # 기본 1줄 요약
         print(
             f"[SHORT_CONFIG] enabled={self.enabled} entry_mode={self.entry_mode} "
-            f"profile={self._profile} sl={self.sl_pct} tp={self.tp_pct} "
-            f"trail_on={self.trail_on_pct} trail_off={self.trail_off_pct} "
-            f"max_hold_min={self.max_hold_minutes}"
+            f"profile={self._profile} sl={self.sl_pct*100:.1f}% tp={self.tp_pct*100:.1f}% "
+            f"trail_on={self.trail_on_pct*100:.1f}% trail_off={self.trail_off_pct*100:.1f}% "
+            f"max_hold={self.max_hold_minutes}m min_rsi={self.entry_max_rsi} "
+            f"max_vol={self.entry_max_vol_pct}% min_ai_conf={self.entry_min_ai_conf} "
+            f"test_flags={test_flags_str}"
         )
+
+        # P1-579: 테스트 플래그 경고
+        if test_flags:
+            print(f"[SHORT_CONFIG][WARN] test_flags={test_flags_str} (do not use in LIVE)")
 
     def print_status(self):
         """SHORT 엔진 설정 출력"""
