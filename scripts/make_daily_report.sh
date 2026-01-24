@@ -45,8 +45,9 @@ cat >> "$REPORT_FILE" << EOF
 
 EOF
 
-# 오늘 날짜 로그에서 거래 내역 추출
-TODAY_LOG=$(docker logs coinet 2>&1 | grep -E "^\[${DATE:0:4}-${DATE:4:2}-${DATE:6:2}" || echo "")
+# 오늘 날짜 로그에서 거래 내역 추출 (날짜 형식: 2026-01-24)
+DATE_FMT="${DATE:0:4}-${DATE:4:2}-${DATE:6:2}"
+TODAY_LOG=$(docker logs coinet 2>&1 | grep -E "${DATE_FMT}|^\[${DATE_FMT}" || echo "")
 
 BUY_COUNT=$(echo "$TODAY_LOG" | grep -c '\[SHORT_TRADE\] side=BUY' || echo "0")
 SELL_COUNT=$(echo "$TODAY_LOG" | grep -c '\[SHORT_TRADE\] side=SELL' || echo "0")
