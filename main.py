@@ -1225,6 +1225,58 @@ def run_trading_cycle(
         print(f"\n  [상세 분석]\n  {decision.analysis[:500]}...")
     print("-" * 60 + "\n")
 
+    # ========================================
+    # P1-556: SHORT 엔진 독립 진입 체크
+    # ========================================
+    # SHORT 엔진이 활성화되어 있고 포지션이 없으면 진입 판단
+    if short_engine.enabled and not short_engine.has_position():
+        # MA alignment 계산
+        ma5 = indicators.get('MA5')
+        ma20 = indicators.get('MA20')
+        ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
+        volatility_pct = abs(indicators.get('price_change_24h', 0)) * 100
+
+        should_enter, engine_amount, entry_reason = short_engine.should_enter(
+            symbol=symbol,
+            current_price=context.current_price,
+            available_krw=balance,
+            ai_decision=decision.action.value,
+            ai_confidence=decision.confidence * 100 if decision.confidence else 0,
+            min_order_krw=get_min_buy_order_krw(),
+            trend=indicators.get('trend', 'NEUTRAL'),
+            ma_alignment=ma_alignment,
+            rsi=indicators.get('RSI', 50),
+            volatility_pct=volatility_pct,
+        )
+
+        if should_enter:
+            print(f"\n🟢 SHORT 엔진 진입 실행: {engine_amount:,.0f}원")
+            result = trader.execute_buy(symbol, engine_amount)
+
+            if result.success:
+                print(f"✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
+
+                # 포지션 기록
+                position_manager.open_position(symbol, result.price, result.quantity)
+                short_engine.open_position(symbol, result.price, result.quantity)
+
+                logger.log_trade_execution("BUY", symbol, result.price, result.quantity, engine_amount, True)
+
+                if notifier:
+                    notifier.send_trade_alert(
+                        action="BUY",
+                        symbol=symbol,
+                        price=result.price,
+                        quantity=result.quantity,
+                        amount=engine_amount,
+                        reason=f"[SHORT_ENGINE] {entry_reason}",
+                    )
+                return  # SHORT 엔진 진입 완료, 사이클 종료
+            else:
+                print(f"❌ 매수 실패: {result.message}")
+                if notifier:
+                    notifier.send_error_alert(result.message, "SHORT 엔진 매수 실패")
+
     # 6. 뉴스 필터 체크 (매수 시에만)
     news_blocked = False
     if decision.action == Action.BUY:

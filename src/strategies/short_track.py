@@ -312,6 +312,7 @@ class ShortEngine:
         if self.sl_pct > 0 and pnl_pct <= -self.sl_pct:
             msg = f"stop_loss triggered pnl={pnl_pct*100:.2f}% <= -{self.sl_pct*100:.1f}%"
             print(f"[SHORT_ENGINE] {msg}")
+            print(f"[SHORT_EXIT] decision=EXIT reason=stop_loss")
             return True, ExitReason.STOP_LOSS, msg
 
         # 2. 타임아웃 체크
@@ -320,6 +321,7 @@ class ShortEngine:
             if hold_minutes >= self.max_hold_minutes:
                 msg = f"timeout triggered hold={hold_minutes:.0f}m >= max={self.max_hold_minutes}m"
                 print(f"[SHORT_ENGINE] {msg}")
+                print(f"[SHORT_EXIT] decision=EXIT reason=timeout")
                 return True, ExitReason.TIMEOUT, msg
 
         # 3. 트레일링 스탑 체크
@@ -341,12 +343,14 @@ class ShortEngine:
                 if drop_from_high >= self.trail_off_pct:
                     msg = f"trailing_stop triggered drop={drop_from_high*100:.2f}% >= {self.trail_off_pct*100:.1f}% from high={pos.highest_price:,.0f}"
                     print(f"[SHORT_ENGINE] {msg}")
+                    print(f"[SHORT_EXIT] decision=EXIT reason=trailing_stop")
                     return True, ExitReason.TRAILING_STOP, msg
 
         # 4. 익절 체크
         if self.tp_pct > 0 and pnl_pct >= self.tp_pct:
             msg = f"take_profit triggered pnl={pnl_pct*100:.2f}% >= +{self.tp_pct*100:.1f}%"
             print(f"[SHORT_ENGINE] {msg}")
+            print(f"[SHORT_EXIT] decision=EXIT reason=take_profit")
             return True, ExitReason.TAKE_PROFIT, msg
 
         # 5. AI 신호 체크 (entry_mode=ai일 때만)
