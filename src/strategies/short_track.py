@@ -423,8 +423,13 @@ class ShortEngine:
         return False, ""
 
     def print_status_oneline(self):
-        """P1-559: 사이클 시작 시 1줄 상태 출력"""
-        print(f"[SHORT_ENGINE] enabled={self.enabled} entry_mode={self.entry_mode}")
+        """P1-559 + P1-579: 사이클 시작 시 1줄 상태 출력"""
+        print(
+            f"[SHORT_CONFIG] enabled={self.enabled} entry_mode={self.entry_mode} "
+            f"profile={self._profile} sl={self.sl_pct} tp={self.tp_pct} "
+            f"trail_on={self.trail_on_pct} trail_off={self.trail_off_pct} "
+            f"max_hold_min={self.max_hold_minutes}"
+        )
 
     def print_status(self):
         """SHORT 엔진 설정 출력"""
