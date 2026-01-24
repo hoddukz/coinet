@@ -122,6 +122,10 @@ class ShortEngine:
         self.test_force_exit = os.getenv("SHORT_TEST_FORCE_EXIT", "").lower() in ("1", "true")
         self.test_skip_reconcile = os.getenv("SHORT_TEST_SKIP_RECONCILE", "").lower() in ("1", "true")
 
+        # P1-577: LIVE 가드 환경변수
+        self.live_allow = os.getenv("SHORT_LIVE_ALLOW", "").upper() == "YES"
+        self._live_guard_applied = False
+
         # 현재 포지션 (메모리)
         self._position: Optional[ShortPosition] = None
 
@@ -293,6 +297,37 @@ class ShortEngine:
             "pending": self._sell_retry_pending,
             "backoff_sec": self.sell_retry_backoff_sec,
         }
+
+    # ========================================
+    # P1-577: LIVE 가드 (킬스위치)
+    # ========================================
+    def apply_live_guard(self, is_live: bool) -> bool:
+        """
+        P1-577: LIVE 모드 안전장치 적용
+
+        LIVE 모드에서 SHORT_LIVE_ALLOW=YES가 없으면 엔진을 강제 비활성화
+
+        Args:
+            is_live: LIVE 모드 여부 (--live 인자)
+
+        Returns:
+            bool: 가드에 의해 비활성화되었으면 True
+        """
+        if self._live_guard_applied:
+            return not self.enabled
+
+        self._live_guard_applied = True
+
+        if not is_live:
+            return False
+
+        # LIVE 모드에서 SHORT_LIVE_ALLOW=YES 필수
+        if self.enabled and not self.live_allow:
+            self.enabled = False
+            print("[SHORT_GUARD] disabled_in_live reason=SHORT_LIVE_ALLOW not set")
+            return True
+
+        return False
 
     # ========================================
     # P1-573: 스위치 차단 상태 확인
