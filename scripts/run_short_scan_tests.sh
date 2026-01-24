@@ -93,18 +93,18 @@ run_tc() {
     if grep -qE "$expected_pattern" "$log_file"; then
         if [[ "$required" == "optional" ]]; then
             echo "✅ [$tc_name] INFO (optional pattern matched)"
-            ((INFO_COUNT++))
+            ((INFO_COUNT++)) || true
         else
             echo "✅ [$tc_name] PASS"
-            ((PASS_COUNT++))
+            ((PASS_COUNT++)) || true
         fi
     else
         if [[ "$required" == "optional" ]]; then
             echo "ℹ️  [$tc_name] INFO (optional pattern not matched - acceptable)"
-            ((INFO_COUNT++))
+            ((INFO_COUNT++)) || true
         else
             echo "❌ [$tc_name] FAIL - 기대 패턴 미발견"
-            ((FAIL_COUNT++))
+            ((FAIL_COUNT++)) || true
         fi
     fi
 
@@ -195,16 +195,16 @@ if [[ -z "$TC_FILTER" || "$TC_FILTER" == "TC06" ]]; then
         if echo "$STATE_CONTENT" | grep -q '"symbol"'; then
             echo ""
             echo "✅ [TC06] PASS - 필수 필드 존재"
-            ((PASS_COUNT++))
+            ((PASS_COUNT++)) || true
         else
             echo ""
             echo "❌ [TC06] FAIL - 필수 필드 누락"
-            ((FAIL_COUNT++))
+            ((FAIL_COUNT++)) || true
         fi
     else
         echo "❌ 상태 파일 없음: $STATE_FILE"
         echo "❌ [TC06] FAIL"
-        ((FAIL_COUNT++))
+        ((FAIL_COUNT++)) || true
     fi
 fi
 
