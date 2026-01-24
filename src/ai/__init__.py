@@ -60,18 +60,27 @@ def get_ai_provider(provider_name: str = None) -> AIProvider:
     - AI_PROVIDER 환경변수 호환 유지 (기존)
     - 미지정/오류 값은 Gemini로 안전 폴백
 
+    P1-560: TEST_NO_GEMINI=1 이면 disabled로 강제 전환
+
     사용법:
         provider = get_ai_provider()  # 환경변수 사용
         provider = get_ai_provider("gemini")  # 직접 지정
         provider = get_ai_provider("disabled")  # AI 비활성 (항상 HOLD)
 
     환경변수 우선순위:
-        1. 파라미터로 직접 지정
-        2. LLM_PROVIDER
-        3. AI_PROVIDER (하위 호환)
-        4. 기본값: gemini
+        1. TEST_NO_GEMINI=1 이면 무조건 disabled
+        2. 파라미터로 직접 지정
+        3. LLM_PROVIDER
+        4. AI_PROVIDER (하위 호환)
+        5. 기본값: gemini
     """
     import os
+
+    # P1-560: TEST_NO_GEMINI 플래그 체크
+    test_no_gemini = os.getenv("TEST_NO_GEMINI", "").lower() in ("1", "true", "yes")
+    if test_no_gemini:
+        print("[Gemini] disabled by TEST_NO_GEMINI")
+        return PROVIDERS["disabled"]()
 
     if provider_name is None:
         # P1-508: LLM_PROVIDER 우선, AI_PROVIDER 호환 유지

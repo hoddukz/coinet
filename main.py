@@ -1119,6 +1119,8 @@ def run_trading_cycle(
     # P1-553: SHORT 엔진 청산 체크
     # ========================================
     short_engine = get_short_engine()
+    short_engine.print_status_oneline()  # P1-559: 항상 1줄 상태 출력
+
     if short_engine.enabled:
         short_engine.print_status()
 

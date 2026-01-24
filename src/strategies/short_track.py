@@ -133,6 +133,10 @@ class ShortEngine:
         print("[SHORT_TEST] force_open injected")
         print(f"[SHORT_TEST] symbol={self._position.symbol} entry_price={self._position.entry_price:,.0f}")
 
+    def print_status_oneline(self):
+        """P1-559: 사이클 시작 시 1줄 상태 출력"""
+        print(f"[SHORT_ENGINE] enabled={self.enabled} entry_mode={self.entry_mode}")
+
     def print_status(self):
         """SHORT 엔진 설정 출력"""
         print("\n" + "=" * 50)

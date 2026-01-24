@@ -77,10 +77,9 @@ run_tc() {
 
     # 공통 환경변수
     env_flags="$env_flags -e SHORT_SCAN_ENABLED=true"
-    # P1-553: Telegram 억제 (테스트 러너에서 알림 노이즈 제거)
-    env_flags="$env_flags -e TELEGRAM_CHAT_ID="
-    # P1-554: Gemini 호출 억제 (429/쿨다운 노이즈 제거, 테스트 속도 향상)
-    env_flags="$env_flags -e LLM_PROVIDER=disabled"
+    # P1-560: TEST_NO_TELEGRAM / TEST_NO_GEMINI로 무효화 보장
+    env_flags="$env_flags -e TEST_NO_TELEGRAM=1"
+    env_flags="$env_flags -e TEST_NO_GEMINI=1"
 
     # 실행
     echo "실행 중..."

@@ -30,6 +30,15 @@ class TelegramNotifier:
     """
 
     def __init__(self, bot_token: str = None, chat_ids: str = None):
+        # P1-560: TEST_NO_TELEGRAM 플래그 체크
+        self.test_disabled = os.getenv("TEST_NO_TELEGRAM", "").lower() in ("1", "true", "yes")
+        if self.test_disabled:
+            print("[Telegram] disabled by TEST_NO_TELEGRAM")
+            self.enabled = False
+            self.bot_token = None
+            self.chat_ids = []
+            return
+
         self.bot_token = bot_token or os.getenv("TELEGRAM_BOT_TOKEN")
         chat_ids_str = chat_ids or os.getenv("TELEGRAM_CHAT_ID", "")
 
