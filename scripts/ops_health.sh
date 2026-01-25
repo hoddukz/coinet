@@ -145,8 +145,13 @@ WATCHDOG_STR="OFF"
 # ============================================
 RECENT_ERRORS=0
 if [[ "$CONTAINER_STATUS" == "RUNNING" ]]; then
-    RECENT_ERRORS=$($DOCKER_CMD logs --tail 50 "$CONTAINER" 2>&1 | grep -ciE '\[ERROR\]|Exception|Traceback' | head -1 | tr -d '\n' || echo "0")
+    # stderr를 버리고 stdout만 카운트
+    ERROR_LOG=$($DOCKER_CMD logs --tail 50 "$CONTAINER" 2>/dev/null || echo "")
+    if [[ -n "$ERROR_LOG" ]]; then
+        RECENT_ERRORS=$(echo "$ERROR_LOG" | grep -ciE '\[ERROR\]|Exception|Traceback' || echo "0")
+    fi
     # 숫자가 아니면 0으로
+    RECENT_ERRORS=$(echo "$RECENT_ERRORS" | tr -d ' \n')
     [[ ! "$RECENT_ERRORS" =~ ^[0-9]+$ ]] && RECENT_ERRORS=0
 fi
 if [[ "$RECENT_ERRORS" -gt 0 ]]; then
