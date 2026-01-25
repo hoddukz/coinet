@@ -13,6 +13,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# P1-592: --yes 플래그 파싱
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes)
+            export OPS_START_ASSUME_YES=1
+            ;;
+    esac
+done
+
 CONTAINER="coinet"
 DATA_DIR="data"
 STATE_FILE="${DATA_DIR}/short_position_state.json"
