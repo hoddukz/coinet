@@ -137,41 +137,41 @@ sudo docker restart coinet
 
 ---
 
-## 5. 일반 운영 명령어
+## 5. 운영 명령어 (P1-588 표준)
 
-### 컨테이너 상태 확인
+### 공식 운영 인터페이스
 ```bash
-sudo docker ps | grep coinet
+# 시작 (프리플라이트 체크 포함)
+./scripts/ops_start.sh
+
+# 상태 확인 (1줄 요약)
+./scripts/ops_status.sh
+
+# 정지 (상태 요약 출력 후 안전 종료)
+./scripts/ops_stop.sh
+./scripts/ops_stop.sh --force  # SIGKILL 필요 시
+```
+
+### 출력 포맷 (통일)
+```
+[OPS_STATUS] mode=LIVE short=ON profile=standard symbol=KRW-BTC pos=OPEN uptime=1h30m
+```
+
+### 보조 명령어
+```bash
+# 최근 로그 확인
 sudo docker logs --tail 100 coinet
-```
 
-### SHORT 설정 확인
-```bash
+# SHORT 설정 확인
 sudo docker logs coinet 2>&1 | grep -E "\[SHORT_CONFIG\]|\[SHORT_PROFILE\]" | tail -5
-```
 
-### 현재 포지션 확인
-```bash
+# 현재 포지션 확인
 cat /volume2/data1/my_project/coinet/data/short_position_state.json
-```
 
-### 실시간 로그 모니터링
-```bash
+# 실시간 로그 모니터링
 sudo docker logs -f coinet 2>&1 | grep -E "\[SHORT"
-```
 
-### 강제 재시작
-```bash
-sudo docker restart coinet
-```
-
-### 1회 실행 테스트 (DRY_RUN)
-```bash
-sudo docker exec coinet python main.py --dry-run --once --symbol KRW-BTC
-```
-
-### 환경변수 확인
-```bash
+# 환경변수 확인
 sudo docker exec coinet env | grep SHORT
 ```
 
@@ -180,16 +180,23 @@ sudo docker exec coinet env | grep SHORT
 
 ## 6. 긴급 정지
 
-### SHORT 엔진만 정지
+### 표준 정지 (권장)
+```bash
+./scripts/ops_stop.sh
+# → 상태 요약 출력 → CYCLE_SUMMARY 표시 → 포지션 경고 → SIGTERM
+```
+
+### 강제 정지
+```bash
+./scripts/ops_stop.sh --force
+# → SIGTERM 실패 시 SIGKILL
+```
+
+### SHORT 엔진만 비활성화 (컨테이너 유지)
 ```bash
 # .env 수정
 sed -i 's/SHORT_ENGINE_ENABLED=true/SHORT_ENGINE_ENABLED=false/' /volume2/data1/my_project/coinet/.env
 sudo docker restart coinet
-```
-
-### 컨테이너 완전 정지
-```bash
-sudo docker stop coinet
 ```
 
 
@@ -207,34 +214,40 @@ sudo docker stop coinet
 
 ---
 
-## 8. LIVE 전환 3단계 (P1-582)
+## 8. LIVE 전환 (P1-587/588 표준)
 
-### 1단계: DRY 스모크 (비용 0원)
+### .env 설정
 ```bash
-cd /volume2/data1/my_project/coinet
-sudo TEST_NO_GEMINI=1 TEST_NO_TELEGRAM=1 MODE=DRY_RUN ./scripts/run_ops_smoke.sh
-```
-- 모든 체크 PASS 확인
+# 필수 설정
+DRY_RUN=false
+SHORT_ENGINE_ENABLED=true
+SHORT_LIVE_ALLOW=YES
 
-### 2단계: LIVE once (1회 실행)
-```bash
-sudo ./scripts/run_live_once_check.sh KRW-BTC
+# 테스트 플래그 전부 주석 처리 확인
+# TEST_NO_GEMINI=1  ← 주석 상태여야 함
+# TEST_NO_TELEGRAM=1
+# SHORT_TEST_FORCE_OPEN=1
+# SHORT_TEST_FORCE_EXIT=1
+# SHORT_TEST_SKIP_RECONCILE=1
 ```
-- 가드 검사 자동 수행
-- TEST 플래그, LIVE 가드, Upbit 키 확인
-- 확인 프롬프트 후 실행
 
-### 3단계: LIVE loop (무한 루프)
+### 시작 (단일 명령)
 ```bash
-sudo ./scripts/run_live_loop.sh KRW-BTC
+./scripts/ops_start.sh
 ```
-- 표준 로그 파일 생성: `logs/live/live_loop_YYYYMMDD_HHMMSS_KRW-BTC.log`
-- 종료: Ctrl+C
+
+#### ops_start.sh 자동 체크 항목
+1. .env 파일 존재
+2. 테스트 플래그 차단
+3. LIVE 보호 가드 (SHORT_LIVE_ALLOW=YES)
+4. Upbit API 키 설정
+5. 유령 포지션 체크
+6. 확인 프롬프트
 
 ### 주의사항
-- 반드시 1→2→3 순서로 진행
-- 2단계에서 문제 발생 시 3단계 진행 금지
-- LIVE 실행 전 `.env`에 `SHORT_LIVE_ALLOW=YES` 필수
+- ops_start.sh가 프리플라이트 체크를 모두 수행
+- 체크 실패 시 시작 불가 (안전)
+- LIVE 관련 가드는 ops_start에만 존재
 
 
 ---
@@ -242,8 +255,8 @@ sudo ./scripts/run_live_loop.sh KRW-BTC
 ## 9. 일일 점검 체크리스트
 
 ```bash
-# 1. 컨테이너 상태
-sudo docker ps | grep coinet
+# 1. 상태 요약 (1줄)
+./scripts/ops_status.sh
 
 # 2. 최근 에러 확인
 sudo docker logs --tail 500 coinet 2>&1 | grep -E "ERROR|WARN|FATAL"

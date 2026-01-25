@@ -2,9 +2,10 @@
 # Tag: util
 # Path: /Users/hodduk/Documents/git/coinet/scripts/ops_start.sh
 #
-# P1-587: 운영 재시작 가드 & 프리플라이트 체크
+# P1-587 + P1-588: 운영 재시작 가드 & 프리플라이트 체크
 # - LIVE 재시작 시 사고 원인 90% 차단
 # - 문제 있으면 시작 안 함
+# - 모든 LIVE 가드는 이 스크립트에만 존재
 
 set -euo pipefail
 
