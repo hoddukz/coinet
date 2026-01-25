@@ -181,6 +181,50 @@ LONG_BUY_COOLDOWN_HOURS=24
 
 ## 날짜별 작업 내역
 
+### 2026-01-25
+
+#### 세션 1: 알림 디듀프 확장 및 운영 안정화 (P1-601 ~ P1-604)
+
+**P1-601: 텔레그램/로그 알림 디듀프 확장**
+- `ALERT_DEDUP_ENABLED` 환경변수 (비활성화 옵션)
+- `ALERT_DEDUP_MAX_SUPPRESS=50` (최대 억제 횟수)
+- 억제 횟수 누적 → TTL 만료/MAX_SUPPRESS 시 요약 전송
+- `format_ops_summary()` 헬퍼 함수 추가
+- TC04~TC06 테스트 케이스 추가
+- 커밋: cc2154a, 42a6501, 9222443
+- 상태: ✅ 완료
+
+**P1-602: 정합성 알림 폭주 종단 차단**
+- 모든 SYNC ERROR 경로에 dedup 적용 확인
+- SHORT SELL (SAFE_HOLD, SELL_RETRY) → dedup 적용
+- LONG reconcile (GHOST_STATE, QTY_DIFF) → 알림 추가 + dedup 적용
+- AI 분석 실패 (AI_FAIL) → dedup 적용
+- 메인 루프 에러 (LOOP_{ErrorType}) → dedup 적용
+- TC07 종단 테스트 추가 (가짜 notifier로 10회 호출 → 1회만 send)
+- 커밋: cf62ade
+- 상태: ✅ 완료
+
+**P1-603: 상태 파일 권한·손상 자동복구 표준화**
+- `src/utils/state_utils.py` 신규 생성
+  - `atomic_write_json()` - 원자적 쓰기 (임시파일 → rename)
+  - `backup_corrupt_file()` - 월별 백업 (`data/backup/YYYY-MM/`)
+  - `check_state_health()` - 전체 state 파일 점검
+  - `fix_file_permissions()` - 권한 통일 (0o666)
+- alert_dedup.py, long_position_state.py에 원자적 쓰기 적용
+- ops_start.sh STEP 5 "State Health Check" 추가
+- 커밋: 2e380fd
+- 상태: ✅ 완료
+
+**P1-604: ops_health.sh 운영 상태 종합 진단**
+- `sudo ./scripts/ops_health.sh` 단일 명령으로 전체 상태 확인
+- 출력 항목: container, mode, short/long, symbol, pos, errors, state, uptime
+- `-v` 옵션: 상세 모드 (watchdog, 최신 daily report 등)
+- 이상 시 exit code 1
+- 커밋: d972526, cd6b54f, a858213, 8c8de69
+- 상태: ✅ 완료
+
+---
+
 ### 2026-01-24
 
 #### 세션 1: SHORT SSOT 정리 및 운영 안정화
