@@ -99,6 +99,95 @@ class Trader:
         self.dup_guard_sec = float(os.getenv("TRADE_DUP_GUARD_SEC", "15"))
         self._last_order_time: Dict[str, datetime] = {}  # "BUY:symbol" -> timestamp
 
+        # P1-590-R01: 테스트 모드 (DRY_RUN에서도 주문 흐름 시뮬레이션)
+        self.test_mode = os.getenv("TRADER_TEST_MODE", "").lower() in ("1", "true", "yes")
+
+    def _simulate_buy(
+        self,
+        symbol: str,
+        amount: float,
+        current_price: float,
+        quantity: float,
+        fee: float,
+        timestamp: datetime,
+    ) -> TradeResult:
+        """
+        P1-590-R01: 테스트 모드용 BUY 시뮬레이션
+        - 주문 흐름(TRADE_SUBMIT, dup_guard, confirm)을 시뮬레이션
+        - 실제 API 호출 없음
+        """
+        import uuid as uuid_module
+
+        # 주문 시간 기록 (dup guard용)
+        self._record_order_time("BUY", symbol)
+
+        # 모의 UUID 생성
+        mock_uuid = f"TEST-{uuid_module.uuid4().hex[:8]}"
+        print(f"[TRADE_SUBMIT] side=BUY symbol={symbol} amount={amount:,.0f} uuid={mock_uuid}")
+
+        # 체결 확인 시뮬레이션
+        print(f"[TRADE_CONFIRM] uuid={mock_uuid} status=FILLED tries=1 "
+              f"price={current_price:,.0f} qty={quantity:.8f} latency=0ms (test_mode)")
+
+        result = TradeResult(
+            success=True,
+            order_type="BUY",
+            symbol=symbol,
+            price=current_price,
+            quantity=quantity,
+            amount=amount,
+            fee=fee,
+            message=f"[TEST MODE] 매수 시뮬레이션 완료 (uuid={mock_uuid})",
+            timestamp=timestamp,
+            is_dry_run=True,
+            uuid=mock_uuid,
+            status=TradeStatus.FILLED,
+        )
+        self._log_trade(result)
+        return result
+
+    def _simulate_sell(
+        self,
+        symbol: str,
+        quantity: float,
+        current_price: float,
+        amount: float,
+        fee: float,
+        timestamp: datetime,
+    ) -> TradeResult:
+        """
+        P1-590-R01: 테스트 모드용 SELL 시뮬레이션
+        """
+        import uuid as uuid_module
+
+        # 주문 시간 기록 (dup guard용)
+        self._record_order_time("SELL", symbol)
+
+        # 모의 UUID 생성
+        mock_uuid = f"TEST-{uuid_module.uuid4().hex[:8]}"
+        print(f"[TRADE_SUBMIT] side=SELL symbol={symbol} qty={quantity:.8f} uuid={mock_uuid}")
+
+        # 체결 확인 시뮬레이션
+        print(f"[TRADE_CONFIRM] uuid={mock_uuid} status=FILLED tries=1 "
+              f"price={current_price:,.0f} qty={quantity:.8f} latency=0ms (test_mode)")
+
+        result = TradeResult(
+            success=True,
+            order_type="SELL",
+            symbol=symbol,
+            price=current_price,
+            quantity=quantity,
+            amount=amount,
+            fee=fee,
+            message=f"[TEST MODE] 매도 시뮬레이션 완료 (uuid={mock_uuid})",
+            timestamp=timestamp,
+            is_dry_run=True,
+            uuid=mock_uuid,
+            status=TradeStatus.FILLED,
+        )
+        self._log_trade(result)
+        return result
+
     def _check_dup_guard(self, side: str, symbol: str) -> Optional[str]:
         """
         P1-590: 중복 주문 방지 체크
@@ -106,7 +195,8 @@ class Trader:
         Returns:
             None if OK, error message if blocked
         """
-        if self.dry_run:
+        # P1-590-R01: 테스트 모드에서는 dup guard 활성화
+        if self.dry_run and not self.test_mode:
             return None
 
         key = f"{side}:{symbol}"
@@ -369,8 +459,8 @@ class Trader:
         actual_amount = amount - fee
         quantity = actual_amount / current_price
 
-        if self.dry_run:
-            # Dry Run 모드
+        if self.dry_run and not self.test_mode:
+            # Dry Run 모드 (테스트 모드 아님)
             result = TradeResult(
                 success=True,
                 order_type="BUY",
@@ -385,6 +475,10 @@ class Trader:
             )
             self._log_trade(result)
             return result
+
+        # P1-590-R01: 테스트 모드 시뮬레이션
+        if self.dry_run and self.test_mode:
+            return self._simulate_buy(symbol, amount, current_price, quantity, fee, timestamp)
 
         # 실제 주문
         try:
@@ -614,8 +708,8 @@ class Trader:
                 is_dry_run=self.dry_run,
             )
 
-        if self.dry_run:
-            # Dry Run 모드
+        if self.dry_run and not self.test_mode:
+            # Dry Run 모드 (테스트 모드 아님)
             result = TradeResult(
                 success=True,
                 order_type="SELL",
@@ -630,6 +724,10 @@ class Trader:
             )
             self._log_trade(result)
             return result
+
+        # P1-590-R01: 테스트 모드 시뮬레이션
+        if self.dry_run and self.test_mode:
+            return self._simulate_sell(symbol, quantity, current_price, amount, fee, timestamp)
 
         # 실제 주문
         try:
