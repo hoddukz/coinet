@@ -42,10 +42,16 @@ echo "[TC01] 중복 주문 방지 (dup guard)"
 echo "----------------------------------------"
 
 if [[ -x "${SCRIPT_DIR}/tc_trader_dup_guard.sh" ]]; then
-    if bash "${SCRIPT_DIR}/tc_trader_dup_guard.sh"; then
+    bash "${SCRIPT_DIR}/tc_trader_dup_guard.sh"
+    TC_EXIT=$?
+    if [[ $TC_EXIT -eq 0 ]]; then
         echo "[TC01] PASS"
         ((PASS++))
         echo "TC01: PASS" >> "$SUMMARY_LOG"
+    elif [[ $TC_EXIT -eq 2 ]]; then
+        echo "[TC01] SKIP"
+        ((SKIP++))
+        echo "TC01: SKIP" >> "$SUMMARY_LOG"
     else
         echo "[TC01] FAIL"
         ((FAIL++))
@@ -65,10 +71,16 @@ echo "[TC02] 체결 확인 (confirm)"
 echo "----------------------------------------"
 
 if [[ -x "${SCRIPT_DIR}/tc_trader_confirm.sh" ]]; then
-    if bash "${SCRIPT_DIR}/tc_trader_confirm.sh"; then
+    bash "${SCRIPT_DIR}/tc_trader_confirm.sh"
+    TC_EXIT=$?
+    if [[ $TC_EXIT -eq 0 ]]; then
         echo "[TC02] PASS"
         ((PASS++))
         echo "TC02: PASS" >> "$SUMMARY_LOG"
+    elif [[ $TC_EXIT -eq 2 ]]; then
+        echo "[TC02] SKIP"
+        ((SKIP++))
+        echo "TC02: SKIP" >> "$SUMMARY_LOG"
     else
         echo "[TC02] FAIL"
         ((FAIL++))

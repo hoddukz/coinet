@@ -56,47 +56,25 @@ else:
 # 실행
 cd "$ROOT_DIR"
 
-# Python 명령어 결정
-PYTHON_CMD="python3"
-if ! command -v python3 &>/dev/null; then
-    PYTHON_CMD="python"
+# Docker 컨테이너 확인 (sudo 포함)
+DOCKER_CMD="docker"
+if ! docker ps &>/dev/null; then
+    DOCKER_CMD="sudo docker"
 fi
 
-# Docker 컨테이너 내에서 실행 시도, 실패 시 로컬 실행
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^coinet$"; then
+if $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^coinet$"; then
     echo "[TC02] Running in Docker container..."
-    docker exec -e DRY_RUN=true -e TRADER_TEST_MODE=1 \
+    $DOCKER_CMD exec -e DRY_RUN=true -e TRADER_TEST_MODE=1 \
         -e TRADE_CONFIRM_TIMEOUT_SEC=6 -e TRADE_CONFIRM_POLL_INTERVAL_SEC=1 \
         -e TRADE_CONFIRM_MAX_RETRIES=6 \
         -e TEST_NO_GEMINI=1 -e TEST_NO_TELEGRAM=1 \
         coinet python -c "$TEST_CODE" 2>&1 | tee "$LOG_FILE"
     EXIT_CODE=${PIPESTATUS[0]}
 else
-    echo "[TC02] Running locally..."
-    DRY_RUN=true TRADER_TEST_MODE=1 \
-        TRADE_CONFIRM_TIMEOUT_SEC=6 TRADE_CONFIRM_POLL_INTERVAL_SEC=1 \
-        TRADE_CONFIRM_MAX_RETRIES=6 \
-        TEST_NO_GEMINI=1 TEST_NO_TELEGRAM=1 \
-        $PYTHON_CMD -c "$TEST_CODE" 2>&1 | tee "$LOG_FILE"
-    EXIT_CODE=${PIPESTATUS[0]}
-fi
-
-# 로그 기반 검증 (백업)
-if [[ $EXIT_CODE -ne 0 ]]; then
-    echo "[TC02] Python test failed, checking logs..."
-
-    SUBMIT_COUNT=$(grep -c '\[TRADE_SUBMIT\]' "$LOG_FILE" 2>/dev/null || true)
-    CONFIRM_COUNT=$(grep -c '\[TRADE_CONFIRM\]' "$LOG_FILE" 2>/dev/null || true)
-    SUBMIT_COUNT=${SUBMIT_COUNT:-0}
-    CONFIRM_COUNT=${CONFIRM_COUNT:-0}
-
-    echo "[TC02] TRADE_SUBMIT count: $SUBMIT_COUNT"
-    echo "[TC02] TRADE_CONFIRM count: $CONFIRM_COUNT"
-
-    if [[ "$SUBMIT_COUNT" -ge 1 ]] && [[ "$CONFIRM_COUNT" -ge 1 ]]; then
-        echo "[TC02] PASS (log-based verification)"
-        exit 0
-    fi
+    echo "[TC02] SKIP: coinet container not running"
+    echo "[TC02] Start container first: ./scripts/ops_start.sh"
+    echo "SKIP" > "$LOG_FILE"
+    exit 2
 fi
 
 exit $EXIT_CODE
