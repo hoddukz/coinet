@@ -90,17 +90,28 @@ class LongExitDecision:
 class LongTrackStrategy:
     """LONG 트랙 전략"""
 
-    def __init__(self):
-        """환경변수에서 설정 로드"""
+    def __init__(self, dry_run: bool = None):
+        """
+        환경변수에서 설정 로드
+
+        Args:
+            dry_run: CLI에서 전달된 dry_run 플래그 (None이면 환경변수 사용)
+        """
         self.enabled = self._parse_bool(os.getenv("LONG_TRACK_ENABLED", "false"))
         self.symbols = self._parse_symbols(os.getenv("LONG_SYMBOLS", "KRW-BTC"))
         self.order_krw = self._parse_float(os.getenv("LONG_ORDER_KRW", "10000"), 10000)
         self.rsi_threshold = self._parse_float(os.getenv("LONG_BUY_RSI_THRESHOLD", "35"), 35)
         self.cooldown_hours = self._parse_float(os.getenv("LONG_BUY_COOLDOWN_HOURS", "24"), 24)
 
-        # P1-596: LIVE 가드
+        # P1-596 + P1-598-R01: LIVE 가드
         self.live_allow = os.getenv("LONG_LIVE_ALLOW", "").upper() == "YES"
-        self.dry_run = self._parse_bool(os.getenv("DRY_RUN", "true"))
+        # P1-598-R01: CLI 플래그 우선, 없으면 환경변수 fallback
+        if dry_run is not None:
+            self.dry_run = dry_run
+            self._dry_run_source = "cli"
+        else:
+            self.dry_run = self._parse_bool(os.getenv("DRY_RUN", "true"))
+            self._dry_run_source = "env"
 
         # P1-596: 청산 조건
         # TP: 익절 (기본 20%)
@@ -172,10 +183,14 @@ class LongTrackStrategy:
         max_hold_str = f"{self.max_hold_minutes}m" if self.max_hold_minutes else "OFF"
         print(f"[LONG_CONFIG] exit: TP={tp_str} SL={sl_str} Trail={trail_str} MaxHold={max_hold_str}")
 
+        # P1-598-R01: dry_run_source 로그
+        mode_str = "DRY" if self.dry_run else "LIVE"
+        print(f"[LONG_CONFIG] mode={mode_str} (source={self._dry_run_source})")
+
         # LIVE 가드
         if not self.dry_run:
             guard_status = "PASS" if self.live_allow else "BLOCKED"
-            print(f"[LONG_CONFIG] LIVE mode: LONG_LIVE_ALLOW={guard_status}")
+            print(f"[LONG_CONFIG] LIVE guard: LONG_LIVE_ALLOW={guard_status}")
 
         # 테스트 플래그
         if self.test_force_enter or self.test_force_exit:
@@ -660,9 +675,18 @@ class LongTrackStrategy:
 _long_strategy: Optional[LongTrackStrategy] = None
 
 
-def get_long_strategy() -> LongTrackStrategy:
-    """LongTrackStrategy 싱글톤 반환"""
+def get_long_strategy(dry_run: bool = None) -> LongTrackStrategy:
+    """
+    LongTrackStrategy 싱글톤 반환
+
+    Args:
+        dry_run: CLI에서 전달된 dry_run 플래그 (None이면 환경변수 사용)
+                 첫 호출 시에만 적용됨
+
+    Returns:
+        LongTrackStrategy 인스턴스
+    """
     global _long_strategy
     if _long_strategy is None:
-        _long_strategy = LongTrackStrategy()
+        _long_strategy = LongTrackStrategy(dry_run=dry_run)
     return _long_strategy

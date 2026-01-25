@@ -925,8 +925,9 @@ def run_trading_cycle(
 
     # ========================================
     # P1-598: LONG 트랙 통합 (SHORT 전에 실행)
+    # P1-598-R01: CLI dry_run 플래그 전달 (환경변수보다 우선)
     # ========================================
-    long_strategy = get_long_strategy()
+    long_strategy = get_long_strategy(dry_run=dry_run)
 
     if long_strategy.is_enabled():
         print("\n" + "=" * 50)
