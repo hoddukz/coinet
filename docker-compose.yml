@@ -1,9 +1,12 @@
 version: '3.8'
 services:
   bot:
+    image: coinet_bot
     build: .
+    container_name: coinet
+    network_mode: host
     volumes:
-      - .:/app  # 코드를 수정하면 도커 안에도 바로 반영되게 설정
+      - .:/app
     environment:
       - BINANCE_API_KEY=your_key
       - BINANCE_SECRET=your_secret

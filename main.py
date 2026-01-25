@@ -57,6 +57,7 @@ from src.utils.sandbox import get_sandbox  # P1-536
 from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanner, ScanResult  # P1-540
 from src.state import short_scan_state  # P1-545
 from src.strategies.short_track import ShortEngine, ExitReason as ShortExitReason  # P1-553
+from src.utils.alert_dedup import send_deduped_alert, send_recovery_alert  # P1-599
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -428,16 +429,23 @@ def check_position_sync(
         # 로그 기록
         logger.log_error("포지션 정합성 검사", Exception(reason))
 
-        # 텔레그램 알림
+        # P1-599: 텔레그램 알림 (디듀프 적용)
         if notifier:
-            notifier.send_message(
-                f"🚨 [포지션 정합성 불일치 감지!]\n\n"
-                f"[케이스] 유령 포지션\n"
-                f"[심볼] {symbol}\n"
-                f"[내부 기록] {internal_qty:.8f}\n"
-                f"[거래소 잔고] {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
-                f"⛔️ [자동 매매가 중지되었습니다.]\n"
-                f"수동 확인 후 positions.json을 정리하거나 봇을 재시작해주세요."
+            send_deduped_alert(
+                notifier,
+                scope="SYNC",
+                symbol=symbol,
+                case="GHOST_STATE",
+                message=(
+                    f"포지션 정합성 불일치 감지!\n\n"
+                    f"[케이스] 유령 포지션\n"
+                    f"[심볼] {symbol}\n"
+                    f"[내부 기록] {internal_qty:.8f}\n"
+                    f"[거래소 잔고] {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
+                    f"자동 매매가 중지되었습니다.\n"
+                    f"수동 확인 후 positions.json을 정리하거나 봇을 재시작해주세요."
+                ),
+                context="SYNC ERROR - 유령 포지션",
             )
 
         return False, reason
@@ -473,17 +481,24 @@ def check_position_sync(
         # 로그 기록
         logger.log_error("포지션 정합성 검사", Exception(reason))
 
-        # 텔레그램 알림
+        # P1-599: 텔레그램 알림 (디듀프 적용)
         if notifier:
-            notifier.send_message(
-                f"🚨 [포지션 정합성 불일치 감지!]\n\n"
-                f"[케이스] 미추적 포지션\n"
-                f"[심볼] {symbol}\n"
-                f"[내부 기록] 없음\n"
-                f"[거래소 잔고] {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
-                f"⛔️ [자동 매매가 중지되었습니다.]\n"
-                f"손절/트레일링 로직이 동작하지 않을 수 있습니다.\n"
-                f"수동으로 매도하거나 포지션을 등록해주세요."
+            send_deduped_alert(
+                notifier,
+                scope="SYNC",
+                symbol=symbol,
+                case="MISSING_STATE",
+                message=(
+                    f"포지션 정합성 불일치 감지!\n\n"
+                    f"[케이스] 미추적 포지션\n"
+                    f"[심볼] {symbol}\n"
+                    f"[내부 기록] 없음\n"
+                    f"[거래소 잔고] {exchange_qty:.8f} ({exchange_value:,.0f}원)\n\n"
+                    f"자동 매매가 중지되었습니다.\n"
+                    f"손절/트레일링 로직이 동작하지 않을 수 있습니다.\n"
+                    f"수동으로 매도하거나 포지션을 등록해주세요."
+                ),
+                context="SYNC ERROR - 미추적 포지션",
             )
 
         return False, reason

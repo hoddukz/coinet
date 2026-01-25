@@ -24,6 +24,7 @@ from typing import Optional, Tuple
 from enum import Enum
 
 from src.state import short_position_state
+from src.utils.alert_dedup import send_deduped_alert  # P1-599
 
 
 class ExitReason(Enum):
@@ -322,10 +323,15 @@ class ShortEngine:
                 # LIVE: 경고 + 텔레그램 (수동 확인 필요하지만 일단 CLEARED 처리)
                 # P1-584: LIVE에서도 명확한 decision 반환
                 print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason} mode=LIVE_WARN")
+                # P1-599: 디듀프 적용 알림
                 if notifier:
-                    notifier.send_error_alert(
-                        f"SHORT 포지션 정합성 불일치\nstate={state_symbol} qty={state_qty:.8f} but actual=0\n자동 CLEARED 처리됨",
-                        context="SHORT_STATE_RECONCILE"
+                    send_deduped_alert(
+                        notifier,
+                        scope="SHORT",
+                        symbol=state_symbol,
+                        case="GHOST_STATE",
+                        message=f"SHORT 포지션 정합성 불일치\nstate={state_symbol} qty={state_qty:.8f} but actual=0\n자동 CLEARED 처리됨",
+                        context="SHORT_STATE_RECONCILE",
                     )
                 self._position = None
                 short_position_state.clear_position(reason="reconcile_live_cleared")
@@ -340,10 +346,15 @@ class ShortEngine:
                     # P1-584: entry_price 없이 rebuild 불가 → CLEARED 처리 (안전)
                     # 잔고는 있지만 state가 없으면 수동 매도 후 재시작 권고
                     print(f"[SHORT_RECONCILE] decision=KEEP reason={reason}_manual_check_required")
+                    # P1-599: 디듀프 적용 알림
                     if notifier and not dry_run:
-                        notifier.send_error_alert(
-                            f"SHORT 미추적 잔고 발견\n{symbol} qty={qty:.8f}\nentry_price 알 수 없어 수동 확인 필요",
-                            context="SHORT_STATE_RECONCILE"
+                        send_deduped_alert(
+                            notifier,
+                            scope="SHORT",
+                            symbol=symbol,
+                            case="MISSING_STATE",
+                            message=f"SHORT 미추적 잔고 발견\n{symbol} qty={qty:.8f}\nentry_price 알 수 없어 수동 확인 필요",
+                            context="SHORT_STATE_RECONCILE",
                         )
                     return "KEEP"  # state는 NONE 유지, 수동 처리 필요
 
