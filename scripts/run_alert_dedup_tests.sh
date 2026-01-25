@@ -210,7 +210,7 @@ from src.utils.alert_dedup import AlertDedup
 try:
     dedup = AlertDedup()
     stats = dedup.get_stats()
-    print(f"[TC03] Loaded with {stats['total_keys']} keys")
+    print(f"[TC03] Loaded with {stats[\"total_keys\"]} keys")
 
     # 백업 파일 확인
     backup_files = list(state_file.parent.glob("alert_dedup_state.corrupt.*.json"))
