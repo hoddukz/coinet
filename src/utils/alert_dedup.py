@@ -75,29 +75,35 @@ class AlertDedup:
                 self._state = json.loads(content)
             print(f"[ALERT_STATE] load ok keys={len(self._state)}")
         except (json.JSONDecodeError, ValueError) as e:
-            # 백업 후 초기화
-            backup_path = self.state_file.with_suffix(
-                f".corrupt.{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-            )
+            # P1-603: 월별 백업 폴더로 이동
             try:
-                self.state_file.rename(backup_path)
-                print(f"[ALERT_STATE] load corrupt backed_up={backup_path}")
-            except Exception:
-                print(f"[ALERT_STATE] load corrupt backup_failed error={e}")
+                from src.utils.state_utils import backup_corrupt_file
+                backup_path = backup_corrupt_file(self.state_file, reason="corrupt")
+                if backup_path:
+                    print(f"[ALERT_STATE] load corrupt backed_up={backup_path}")
+                    # 손상 파일 삭제
+                    if self.state_file.exists():
+                        self.state_file.unlink()
+            except Exception as backup_err:
+                print(f"[ALERT_STATE] load corrupt backup_failed error={backup_err}")
             self._state = {}
         except Exception as e:
             print(f"[ALERT_STATE] load error={e}")
             self._state = {}
 
     def _save_state(self):
-        """상태 파일 저장"""
+        """상태 파일 저장 (P1-603: 원자적 쓰기)"""
         try:
             # 키 수 제한 (LRU 방식으로 오래된 것 제거)
             if len(self._state) > self.max_keys:
                 self._cleanup_old_keys()
 
-            with open(self.state_file, "w", encoding="utf-8") as f:
-                json.dump(self._state, f, indent=2, ensure_ascii=False)
+            # P1-603: 원자적 쓰기 사용
+            from src.utils.state_utils import atomic_write_json
+            if not atomic_write_json(self.state_file, self._state):
+                # fallback: 직접 쓰기
+                with open(self.state_file, "w", encoding="utf-8") as f:
+                    json.dump(self._state, f, indent=2, ensure_ascii=False)
         except Exception as e:
             print(f"[ALERT_STATE] save error={e}")
 

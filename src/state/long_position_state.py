@@ -33,13 +33,21 @@ def _ensure_data_dir():
 
 
 def _backup_corrupt_file() -> str:
-    """손상된 파일 백업"""
-    backup_path = ""
-    if os.path.exists(STATE_FILE):
-        backup_path = STATE_FILE + f".corrupt.{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        shutil.copy2(STATE_FILE, backup_path)
-        print(f"[LONG_STATE][WARN] corrupt backed_up_to={backup_path}")
-    return backup_path
+    """P1-603: 손상된 파일을 월별 백업 폴더로 이동"""
+    try:
+        from src.utils.state_utils import backup_corrupt_file
+        backup_path = backup_corrupt_file(STATE_FILE, reason="corrupt")
+        if backup_path:
+            print(f"[LONG_STATE][WARN] corrupt backed_up_to={backup_path}")
+            return str(backup_path)
+    except Exception as e:
+        # fallback: 기존 방식
+        if os.path.exists(STATE_FILE):
+            backup_path = STATE_FILE + f".corrupt.{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            shutil.copy2(STATE_FILE, backup_path)
+            print(f"[LONG_STATE][WARN] corrupt backed_up_to={backup_path}")
+            return backup_path
+    return ""
 
 
 def load_position() -> Optional[dict]:
@@ -140,8 +148,15 @@ def save_position(
             "last_update_at": now,
             "meta": meta or {},
         }
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        # P1-603: 원자적 쓰기
+        try:
+            from src.utils.state_utils import atomic_write_json
+            if not atomic_write_json(STATE_FILE, data):
+                raise Exception("atomic_write_json failed")
+        except:
+            # fallback: 직접 쓰기
+            with open(STATE_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
 
         print(f"[LONG_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}")
         return True

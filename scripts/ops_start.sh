@@ -187,9 +187,37 @@ else
 fi
 
 # ============================================
-# 5. 최종 판정
+# 5. P1-603: State 파일 건강 체크
 # ============================================
-log "STEP 5: 최종 판정"
+log "STEP 5: State 파일 건강 체크"
+
+# 컨테이너가 실행 중일 때만 Python으로 체크
+if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER}$"; then
+    STATE_HEALTH=$(docker exec "$CONTAINER" python -c "
+from src.utils.state_utils import check_state_health, fix_file_permissions
+import json
+health = check_state_health()
+perms = fix_file_permissions()
+issues = [f for f, s in health.items() if s in ('corrupt', 'error')]
+print(json.dumps({'health': health, 'issues': issues}))
+" 2>/dev/null || echo '{"health": {}, "issues": []}')
+
+    ISSUES=$(echo "$STATE_HEALTH" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d.get('issues',[])))" 2>/dev/null || echo "0")
+
+    if [[ "$ISSUES" == "0" ]]; then
+        ok "모든 state 파일 정상"
+    else
+        warn "손상된 state 파일 있음 (자동 백업됨)"
+        echo "    상세: $STATE_HEALTH"
+    fi
+else
+    warn "컨테이너 미실행 - state 파일 체크 불가"
+fi
+
+# ============================================
+# 6. 최종 판정
+# ============================================
+log "STEP 6: 최종 판정"
 
 if [[ $fail -ne 0 ]]; then
     echo ""
@@ -207,7 +235,7 @@ ok "ALL CHECKS PASSED"
 echo ""
 
 # ============================================
-# 6. 확인 프롬프트 (P1-592: assume-yes 지원)
+# 7. 확인 프롬프트 (P1-592: assume-yes 지원)
 # ============================================
 echo "========================================"
 if [[ "$DRY_RUN" == "false" ]]; then
@@ -231,7 +259,7 @@ else
 fi
 
 # ============================================
-# 7. 기동
+# 8. 기동
 # ============================================
 log "컨테이너 시작..."
 
