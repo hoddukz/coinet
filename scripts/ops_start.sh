@@ -216,7 +216,11 @@ log "컨테이너 시작..."
 
 # run.sh가 있으면 사용, 없으면 docker-compose
 if [[ -f "run.sh" ]]; then
-    ./run.sh up
+    if [[ "$DRY_RUN" == "false" ]]; then
+        ./run.sh live
+    else
+        ./run.sh dry
+    fi
 elif [[ -f "docker-compose.yml" ]]; then
     docker-compose up -d
 else
