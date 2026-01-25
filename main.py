@@ -997,6 +997,25 @@ def run_trading_cycle(
                     # P1-600: ADOPTED 로그
                     if reconcile_result == long_position_state.ReconcileResult.ADOPTED:
                         print(f"[LONG_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
+                    # P1-602: LONG reconcile 에러 알림 (dedup 적용)
+                    elif reconcile_result == long_position_state.ReconcileResult.CLEARED and notifier:
+                        send_deduped_alert(
+                            notifier,
+                            scope="LONG",
+                            symbol=symbol,
+                            case="GHOST_STATE",
+                            message=f"LONG 포지션 정합성 불일치\nstate=OPEN but actual=0\n자동 CLEARED 처리됨",
+                            context=reconcile_reason
+                        )
+                    elif reconcile_result == long_position_state.ReconcileResult.FIXED and notifier:
+                        send_deduped_alert(
+                            notifier,
+                            scope="LONG",
+                            symbol=symbol,
+                            case="QTY_DIFF",
+                            message=f"LONG 포지션 수량 불일치\nreason={reconcile_reason}\n자동 FIXED 처리됨",
+                            context="qty_mismatch"
+                        )
 
                 # 상태 출력
                 long_strategy.print_status(symbol, total_krw, long_exposure_krw)
@@ -1330,11 +1349,13 @@ def run_trading_cycle(
                             _cycle_summary["exit"] = "SAFE_HOLD"
                             _cycle_summary["reason"] = "sell_retry_exhausted"
                             if notifier:
-                                notifier.send_error_alert(
-                                    f"SHORT SELL 재시도 초과\n"
-                                    f"symbol={symbol}\n"
-                                    f"retry={retry_info['retry_count']}/{retry_info['max_retries']}\n"
-                                    f"수동 확인 필요",
+                                # P1-602: dedup 적용 (SAFE_HOLD 반복 알림 방지)
+                                send_deduped_alert(
+                                    notifier,
+                                    scope="SHORT",
+                                    symbol=symbol,
+                                    case="SAFE_HOLD",
+                                    message=f"SHORT SELL 재시도 초과\nsymbol={symbol}\nretry={retry_info['retry_count']}/{retry_info['max_retries']}\n수동 확인 필요",
                                     context="SHORT_SELL_SAFE_HOLD"
                                 )
                         else:
@@ -1342,7 +1363,15 @@ def run_trading_cycle(
                             _cycle_summary["exit"] = "RETRY_PENDING"
                             _cycle_summary["reason"] = f"sell_fail_retry_{retry_info['retry_count']}"
                             if notifier:
-                                notifier.send_error_alert(result.message, "SHORT 엔진 청산 실패 (재시도 예정)")
+                                # P1-602: dedup 적용 (재시도 알림 폭주 방지)
+                                send_deduped_alert(
+                                    notifier,
+                                    scope="SHORT",
+                                    symbol=symbol,
+                                    case="SELL_RETRY",
+                                    message=result.message,
+                                    context="SHORT 엔진 청산 실패 (재시도 예정)"
+                                )
 
     # 4. AI 분석 요청 (P0-106: 실패 시 HOLD 폴백)
     print(f"🧠 {ai.name} 분석 요청 중...")
@@ -1363,11 +1392,15 @@ def run_trading_cycle(
         logger.log_error("AI 분석", e)
         ai_failed = True
 
-        # AI 실패 알림 (rate limit은 notifier에서 관리)
+        # P1-602: AI 실패 알림 (dedup 적용)
         if notifier:
-            notifier.send_error_alert(
-                f"AI 분석 실패 ({error_type})",
-                f"{symbol} - HOLD로 처리됨"
+            send_deduped_alert(
+                notifier,
+                scope="SYNC",
+                symbol=symbol,
+                case="AI_FAIL",
+                message=f"AI 분석 실패 ({error_type})",
+                context=f"{symbol} - HOLD로 처리됨"
             )
 
     logger.log_ai_decision(
@@ -2155,7 +2188,16 @@ def main():
                 # P1-507: 에러 리포트 저장
                 import sys
                 save_error_report(type(e), e, sys.exc_info()[2], context=get_error_context())
-                notifier.send_error_alert(str(e), "메인 루프")
+                # P1-602: 메인 루프 에러 dedup (같은 에러 반복 방지)
+                error_key = type(e).__name__
+                send_deduped_alert(
+                    notifier,
+                    scope="SYNC",
+                    symbol="MAIN",
+                    case=f"LOOP_{error_key}",
+                    message=str(e),
+                    context="메인 루프"
+                )
                 print(f"⏰ {args.interval}분 후 재시도...")
                 time.sleep(args.interval * 60)
     else:

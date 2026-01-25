@@ -2,13 +2,14 @@
 # Tag: testfile
 # Path: /Users/hodduk/Documents/git/coinet/scripts/run_alert_dedup_tests.sh
 #
-# P1-599 + P1-601: Alert Dedup 테스트 스위트
+# P1-599 + P1-601 + P1-602: Alert Dedup 테스트 스위트
 # - TC01: 같은 key 연속 호출 시 1회만 send
 # - TC02: TTL 만료 후 재발송
 # - TC03: state 파일 corrupt 복구
 # - TC04: P1-601 억제 횟수 누적 테스트
 # - TC05: P1-601 MAX_SUPPRESS 도달 시 강제 전송
 # - TC06: P1-601 ALERT_DEDUP_ENABLED=false 테스트
+# - TC07: P1-602 종단 테스트 (가짜 notifier로 10회 호출 → 1회만 send)
 #
 # 사용법:
 #   ./scripts/run_alert_dedup_tests.sh
@@ -419,6 +420,72 @@ if [[ $TC06_EXIT -eq 0 ]]; then
     ((PASS++))
 else
     echo "TC06: FAIL" >> "$SUMMARY_FILE"
+    ((FAIL++))
+fi
+echo ""
+
+# ========================================
+# TC07: P1-602 종단 테스트 (send_deduped_alert 10회 호출)
+# ========================================
+echo "----------------------------------------"
+echo "[TC07] P1-602 종단 테스트 (가짜 notifier)"
+echo "----------------------------------------"
+
+TC07_CODE='
+import os
+import sys
+os.environ["TEST_NO_TELEGRAM"] = "1"
+os.environ["ALERT_DEDUP_SEC"] = "60"
+
+sys.path.insert(0, "/app")
+
+from pathlib import Path
+state_file = Path("/app/data/alert_dedup_state.json")
+if state_file.exists():
+    state_file.unlink()
+
+from src.utils.alert_dedup import send_deduped_alert, get_alert_dedup
+
+# 가짜 notifier 클래스
+class FakeNotifier:
+    def __init__(self):
+        self.send_count = 0
+    def send_error_alert(self, message, context=None):
+        self.send_count += 1
+        print(f"[FAKE_NOTIFIER] send #{self.send_count}: {message[:50]}...")
+        return True
+
+notifier = FakeNotifier()
+
+# 동일 키로 10회 호출
+for i in range(10):
+    send_deduped_alert(
+        notifier,
+        scope="SHORT",
+        symbol="KRW-BTC",
+        case="TEST_E2E",
+        message=f"테스트 에러 #{i+1}",
+        context="종단 테스트"
+    )
+
+print(f"[TC07] total_send_count={notifier.send_count} (expected 1)")
+
+if notifier.send_count == 1:
+    print("[TC07] PASS")
+    sys.exit(0)
+else:
+    print(f"[TC07] FAIL: expected 1 send, got {notifier.send_count}")
+    sys.exit(1)
+'
+
+$DOCKER_CMD exec -e TEST_NO_TELEGRAM=1 coinet python -c "$TC07_CODE"
+TC07_EXIT=$?
+
+if [[ $TC07_EXIT -eq 0 ]]; then
+    echo "TC07: PASS" >> "$SUMMARY_FILE"
+    ((PASS++))
+else
+    echo "TC07: FAIL" >> "$SUMMARY_FILE"
     ((FAIL++))
 fi
 echo ""
