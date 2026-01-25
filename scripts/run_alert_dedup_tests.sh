@@ -2,10 +2,13 @@
 # Tag: testfile
 # Path: /Users/hodduk/Documents/git/coinet/scripts/run_alert_dedup_tests.sh
 #
-# P1-599: Alert Dedup 테스트 스위트
+# P1-599 + P1-601: Alert Dedup 테스트 스위트
 # - TC01: 같은 key 연속 호출 시 1회만 send
 # - TC02: TTL 만료 후 재발송
 # - TC03: state 파일 corrupt 복구
+# - TC04: P1-601 억제 횟수 누적 테스트
+# - TC05: P1-601 MAX_SUPPRESS 도달 시 강제 전송
+# - TC06: P1-601 ALERT_DEDUP_ENABLED=false 테스트
 #
 # 사용법:
 #   ./scripts/run_alert_dedup_tests.sh
@@ -24,7 +27,7 @@ SUMMARY_FILE="${LOG_DIR}/summary_${TIMESTAMP}.log"
 
 echo ""
 echo "========================================"
-echo "  P1-599 Alert Dedup 테스트 스위트"
+echo "  P1-599+601 Alert Dedup 테스트 스위트"
 echo "========================================"
 echo "  시작: $(date '+%Y-%m-%d %H:%M:%S')"
 echo "  요약: $SUMMARY_FILE"
@@ -231,6 +234,190 @@ if [[ $TC03_EXIT -eq 0 ]]; then
     ((PASS++))
 else
     echo "TC03: FAIL" >> "$SUMMARY_FILE"
+    ((FAIL++))
+fi
+echo ""
+
+# ========================================
+# TC04: P1-601 억제 횟수 누적 테스트
+# ========================================
+echo "----------------------------------------"
+echo "[TC04] P1-601 억제 횟수 누적 테스트"
+echo "----------------------------------------"
+
+TC04_CODE='
+import os
+import sys
+os.environ["TEST_NO_TELEGRAM"] = "1"
+os.environ["ALERT_DEDUP_SEC"] = "60"
+os.environ["ALERT_DEDUP_MAX_SUPPRESS"] = "100"
+
+sys.path.insert(0, "/app")
+
+from pathlib import Path
+state_file = Path("/app/data/alert_dedup_state.json")
+if state_file.exists():
+    state_file.unlink()
+
+from src.utils.alert_dedup import AlertDedup
+
+dedup = AlertDedup()
+key = dedup.make_key("SHORT", "KRW-BTC", "TEST_SUPPRESS")
+
+# 1차 발송
+should_send, reason = dedup.should_send(key)
+if should_send:
+    dedup.record_sent(key)
+    print(f"[TC04] 1st: send (reason={reason})")
+else:
+    print("[TC04] FAIL: 1st should send")
+    sys.exit(1)
+
+# 5회 스킵 (억제 횟수 누적)
+for i in range(5):
+    should_send, _ = dedup.should_send(key)
+    if not should_send:
+        dedup.record_suppressed(key)
+
+suppressed = dedup.get_suppressed_count(key)
+print(f"[TC04] suppressed_count={suppressed}")
+
+if suppressed == 5:
+    print("[TC04] PASS")
+    sys.exit(0)
+else:
+    print(f"[TC04] FAIL: expected suppressed=5, got {suppressed}")
+    sys.exit(1)
+'
+
+$DOCKER_CMD exec -e TEST_NO_TELEGRAM=1 coinet python -c "$TC04_CODE"
+TC04_EXIT=$?
+
+if [[ $TC04_EXIT -eq 0 ]]; then
+    echo "TC04: PASS" >> "$SUMMARY_FILE"
+    ((PASS++))
+else
+    echo "TC04: FAIL" >> "$SUMMARY_FILE"
+    ((FAIL++))
+fi
+echo ""
+
+# ========================================
+# TC05: P1-601 MAX_SUPPRESS 도달 시 강제 전송
+# ========================================
+echo "----------------------------------------"
+echo "[TC05] P1-601 MAX_SUPPRESS 강제 전송 테스트"
+echo "----------------------------------------"
+
+TC05_CODE='
+import os
+import sys
+os.environ["TEST_NO_TELEGRAM"] = "1"
+os.environ["ALERT_DEDUP_SEC"] = "3600"  # 긴 TTL
+os.environ["ALERT_DEDUP_MAX_SUPPRESS"] = "3"  # 3회 억제 후 강제 전송
+
+sys.path.insert(0, "/app")
+
+from pathlib import Path
+state_file = Path("/app/data/alert_dedup_state.json")
+if state_file.exists():
+    state_file.unlink()
+
+from src.utils.alert_dedup import AlertDedup
+
+dedup = AlertDedup()
+key = dedup.make_key("LONG", "KRW-ETH", "MAX_SUPPRESS_TEST")
+
+# 1차 발송
+should_send, reason = dedup.should_send(key)
+if should_send:
+    dedup.record_sent(key)
+    print(f"[TC05] 1st: send (reason={reason})")
+else:
+    print("[TC05] FAIL: 1st should send")
+    sys.exit(1)
+
+# 3회 억제
+for i in range(3):
+    should_send, _ = dedup.should_send(key)
+    if not should_send:
+        dedup.record_suppressed(key)
+        print(f"[TC05] suppress #{i+1}")
+
+# 다음 호출은 max_suppress로 강제 전송되어야 함
+should_send, reason = dedup.should_send(key)
+if should_send and reason == "max_suppress":
+    print(f"[TC05] force_send (reason={reason})")
+    print("[TC05] PASS")
+    sys.exit(0)
+else:
+    print(f"[TC05] FAIL: expected max_suppress, got should_send={should_send} reason={reason}")
+    sys.exit(1)
+'
+
+$DOCKER_CMD exec -e TEST_NO_TELEGRAM=1 coinet python -c "$TC05_CODE"
+TC05_EXIT=$?
+
+if [[ $TC05_EXIT -eq 0 ]]; then
+    echo "TC05: PASS" >> "$SUMMARY_FILE"
+    ((PASS++))
+else
+    echo "TC05: FAIL" >> "$SUMMARY_FILE"
+    ((FAIL++))
+fi
+echo ""
+
+# ========================================
+# TC06: P1-601 ALERT_DEDUP_ENABLED=false 테스트
+# ========================================
+echo "----------------------------------------"
+echo "[TC06] P1-601 디듀프 비활성화 테스트"
+echo "----------------------------------------"
+
+TC06_CODE='
+import os
+import sys
+os.environ["TEST_NO_TELEGRAM"] = "1"
+os.environ["ALERT_DEDUP_ENABLED"] = "false"  # 디듀프 비활성화
+
+sys.path.insert(0, "/app")
+
+from pathlib import Path
+state_file = Path("/app/data/alert_dedup_state.json")
+if state_file.exists():
+    state_file.unlink()
+
+from src.utils.alert_dedup import AlertDedup
+
+dedup = AlertDedup()
+key = dedup.make_key("SYNC", "KRW-XRP", "DISABLED_TEST")
+
+# 디듀프 비활성화 시 항상 전송
+send_count = 0
+for i in range(5):
+    should_send, reason = dedup.should_send(key)
+    if should_send and reason == "disabled":
+        send_count += 1
+        dedup.record_sent(key)
+
+print(f"[TC06] send_count={send_count} (expected 5, all disabled)")
+
+if send_count == 5:
+    print("[TC06] PASS")
+    sys.exit(0)
+else:
+    print(f"[TC06] FAIL: expected 5 sends when disabled")
+    sys.exit(1)
+'
+
+$DOCKER_CMD exec -e TEST_NO_TELEGRAM=1 -e ALERT_DEDUP_ENABLED=false coinet python -c "$TC06_CODE"
+TC06_EXIT=$?
+
+if [[ $TC06_EXIT -eq 0 ]]; then
+    echo "TC06: PASS" >> "$SUMMARY_FILE"
+    ((PASS++))
+else
+    echo "TC06: FAIL" >> "$SUMMARY_FILE"
     ((FAIL++))
 fi
 echo ""
