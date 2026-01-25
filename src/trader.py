@@ -5,18 +5,27 @@
 Trader
 - 업비트 API를 통한 실제 주문 실행
 - Dry Run 모드 지원
+- P1-590: 체결 재확인 + 중복체결/미기록 방지
 """
 
 import os
 import time
 from typing import Dict, Any, Optional, Tuple
-from datetime import datetime
-from dataclasses import dataclass
+from datetime import datetime, timedelta
+from dataclasses import dataclass, field
 
 import pyupbit
 
 from src.utils.sandbox import get_sandbox
 from src.config import get_min_buy_order_krw, get_min_sell_order_krw
+
+
+# P1-590: 체결 상태
+class TradeStatus:
+    FILLED = "FILLED"       # 체결 완료
+    PARTIAL = "PARTIAL"     # 부분 체결
+    UNKNOWN = "UNKNOWN"     # 확인 불가
+    FAILED = "FAILED"       # 실패
 
 
 @dataclass
@@ -33,6 +42,7 @@ class TradeResult:
     timestamp: datetime
     is_dry_run: bool = False
     uuid: Optional[str] = None  # 주문 UUID (Live 전용)
+    status: str = TradeStatus.FILLED  # P1-590: 체결 상태
 
     def __str__(self):
         status = "[DRY RUN] " if self.is_dry_run else ""
@@ -80,36 +90,142 @@ class Trader:
         self.min_sell_amount = get_min_sell_order_krw()
         self.fee_rate = 0.0005  # 수수료 0.05%
 
-        # 체결 조회 설정
-        self.fill_timeout = 5.0       # 체결 조회 최대 대기 시간 (초)
-        self.fill_poll_interval = 0.3  # 폴링 간격 (초)
+        # P1-590: 체결 확인 설정 (환경변수에서 로드)
+        self.fill_timeout = float(os.getenv("TRADE_CONFIRM_TIMEOUT_SEC", "20"))
+        self.fill_poll_interval = float(os.getenv("TRADE_CONFIRM_POLL_INTERVAL_SEC", "2"))
+        self.fill_max_retries = int(os.getenv("TRADE_CONFIRM_MAX_RETRIES", "10"))
+
+        # P1-590: 중복 주문 방지 설정
+        self.dup_guard_sec = float(os.getenv("TRADE_DUP_GUARD_SEC", "15"))
+        self._last_order_time: Dict[str, datetime] = {}  # "BUY:symbol" -> timestamp
+
+    def _check_dup_guard(self, side: str, symbol: str) -> Optional[str]:
+        """
+        P1-590: 중복 주문 방지 체크
+
+        Returns:
+            None if OK, error message if blocked
+        """
+        if self.dry_run:
+            return None
+
+        key = f"{side}:{symbol}"
+        now = datetime.now()
+
+        if key in self._last_order_time:
+            elapsed = (now - self._last_order_time[key]).total_seconds()
+            if elapsed < self.dup_guard_sec:
+                msg = f"[TRADE_GUARD] skip duplicate side={side} symbol={symbol} within={self.dup_guard_sec}s (elapsed={elapsed:.1f}s)"
+                print(msg)
+                return msg
+
+        return None
+
+    def _record_order_time(self, side: str, symbol: str):
+        """P1-590: 주문 시간 기록"""
+        key = f"{side}:{symbol}"
+        self._last_order_time[key] = datetime.now()
+
+    def _check_recent_fills(
+        self,
+        symbol: str,
+        side: str,
+        since_seconds: float = 60.0,
+    ) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+        """
+        P1-590: 최근 체결 내역에서 해당 심볼/side 체결 확인
+
+        uuid 없이 주문이 실패로 보이지만 실제로는 체결됐을 수 있는 경우 사용
+
+        Returns:
+            (avg_price, filled_qty, uuid) or (None, None, None)
+        """
+        if self.dry_run or not self.upbit:
+            return (None, None, None)
+
+        try:
+            # 최근 체결 내역 조회
+            # pyupbit에서는 get_order_completed()로 완료된 주문 조회 가능
+            orders = self.upbit.get_order(symbol, state="done")
+            if not orders:
+                return (None, None, None)
+
+            # 최근 since_seconds 내의 주문 찾기
+            now = datetime.now()
+            cutoff = now - timedelta(seconds=since_seconds)
+
+            target_side = "bid" if side == "BUY" else "ask"
+
+            for order in orders[:10]:  # 최근 10개만 확인
+                order_side = order.get("side", "")
+                if order_side != target_side:
+                    continue
+
+                # 주문 시간 확인
+                created_at = order.get("created_at", "")
+                if created_at:
+                    try:
+                        # ISO 형식 파싱
+                        order_time = datetime.fromisoformat(created_at.replace("Z", "+00:00").replace("+09:00", ""))
+                        if order_time < cutoff:
+                            continue
+                    except:
+                        pass
+
+                # 체결된 주문 발견
+                filled_qty = float(order.get("executed_volume", 0))
+                if filled_qty > 0:
+                    trades = order.get("trades", [])
+                    if trades:
+                        total_funds = sum(float(t.get("funds", 0)) for t in trades)
+                        avg_price = total_funds / filled_qty if filled_qty > 0 else 0
+                    else:
+                        exec_funds = float(order.get("executed_funds", 0))
+                        avg_price = exec_funds / filled_qty if exec_funds > 0 and filled_qty > 0 else 0
+
+                    if avg_price > 0:
+                        uuid = order.get("uuid", "")
+                        print(f"[TRADE_CONFIRM] recovered from recent fills: uuid={uuid} price={avg_price:,.0f} qty={filled_qty:.8f}")
+                        return (avg_price, filled_qty, uuid)
+
+            return (None, None, None)
+
+        except Exception as e:
+            print(f"[TRADE_CONFIRM][WARN] recent fills check failed: {e}")
+            return (None, None, None)
 
     def _fetch_fill_info(
         self,
         uuid: str,
         side: str,
-    ) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+        symbol: str = "",
+    ) -> Tuple[Optional[float], Optional[float], Optional[str], str]:
         """
-        주문 UUID 기반 체결 내역 조회 (폴링)
+        P1-590: 주문 UUID 기반 체결 내역 조회 (폴링 + 재확인)
 
         Args:
             uuid: 주문 UUID
             side: 'BUY' 또는 'SELL'
+            symbol: 심볼 (최근 체결 조회용)
 
         Returns:
-            (avg_price, filled_qty, fail_reason)
-            - 성공 시: (평균 체결가, 체결 수량, None)
-            - 실패 시: (None, None, 실패 사유)
+            (avg_price, filled_qty, fail_reason, status)
+            - 성공 시: (평균 체결가, 체결 수량, None, FILLED)
+            - 실패 시: (None, None, 실패 사유, UNKNOWN/FAILED)
         """
         start_time = time.time()
-        elapsed = 0
+        retries = 0
 
-        while elapsed < self.fill_timeout:
+        while retries < self.fill_max_retries:
+            elapsed = time.time() - start_time
+            if elapsed >= self.fill_timeout:
+                break
+
             try:
                 order_info = self.upbit.get_order(uuid)
 
                 if order_info is None:
-                    elapsed = time.time() - start_time
+                    retries += 1
                     time.sleep(self.fill_poll_interval)
                     continue
 
@@ -134,20 +250,39 @@ class Trader:
 
                     if filled_qty > 0 and avg_price > 0:
                         latency_ms = int((time.time() - start_time) * 1000)
-                        print(f"[Trader] 체결 확인: uuid={uuid}, avg_price={avg_price:,.0f}, "
-                              f"filled_qty={filled_qty:.8f}, latency={latency_ms}ms")
-                        return (avg_price, filled_qty, None)
+                        print(f"[TRADE_CONFIRM] uuid={uuid} status=FILLED tries={retries+1} "
+                              f"price={avg_price:,.0f} qty={filled_qty:.8f} latency={latency_ms}ms")
+                        return (avg_price, filled_qty, None, TradeStatus.FILLED)
                     else:
-                        return (None, None, f"체결 수량 또는 가격 없음 (state={state})")
+                        return (None, None, f"체결 수량 또는 가격 없음 (state={state})", TradeStatus.FAILED)
 
-                # 아직 체결 중
-                elapsed = time.time() - start_time
+                # 아직 체결 중 - wait 상태
+                if state == 'wait':
+                    retries += 1
+                    time.sleep(self.fill_poll_interval)
+                    continue
+
+                # 기타 상태
+                retries += 1
                 time.sleep(self.fill_poll_interval)
 
             except Exception as e:
-                return (None, None, f"체결 조회 예외: {str(e)}")
+                print(f"[TRADE_CONFIRM][WARN] poll exception: {e}")
+                retries += 1
+                time.sleep(self.fill_poll_interval)
 
-        return (None, None, f"체결 조회 타임아웃 ({self.fill_timeout}초)")
+        # 타임아웃/재시도 초과 → 최근 체결 내역에서 확인 시도
+        if symbol:
+            recovered_price, recovered_qty, recovered_uuid = self._check_recent_fills(symbol, side)
+            if recovered_price and recovered_qty:
+                print(f"[TRADE_CONFIRM] recovered via recent fills after timeout")
+                return (recovered_price, recovered_qty, None, TradeStatus.FILLED)
+
+        # 최종 실패
+        total_elapsed = time.time() - start_time
+        fail_msg = f"체결 확인 실패 (timeout={total_elapsed:.1f}s, retries={retries})"
+        print(f"[TRADE_CONFIRM][WARN] uuid={uuid} status=UNKNOWN timeout={total_elapsed:.1f}s retries={retries}")
+        return (None, None, fail_msg, TradeStatus.UNKNOWN)
 
     def execute_buy(self, symbol: str, amount: float) -> TradeResult:
         """
@@ -161,6 +296,23 @@ class Trader:
             TradeResult: 거래 결과
         """
         timestamp = datetime.now()
+
+        # P1-590: 중복 주문 방지 가드
+        dup_msg = self._check_dup_guard("BUY", symbol)
+        if dup_msg:
+            return TradeResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=0,
+                quantity=0,
+                amount=amount,
+                fee=0,
+                message=dup_msg,
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+                status=TradeStatus.FAILED,
+            )
 
         # P1-536: 샌드박스 주문 차단
         sandbox = get_sandbox()
@@ -177,6 +329,7 @@ class Trader:
                 message="[SANDBOX] 샌드박스 모드에서 실주문 차단됨",
                 timestamp=timestamp,
                 is_dry_run=False,
+                status=TradeStatus.FAILED,
             )
 
         # 최소 금액 체크
@@ -192,6 +345,7 @@ class Trader:
                 message=f"최소 매수 금액 미달: {amount:,.0f}원 < {self.min_buy_amount:,}원",
                 timestamp=timestamp,
                 is_dry_run=self.dry_run,
+                status=TradeStatus.FAILED,
             )
 
         # 현재가 조회
@@ -234,17 +388,20 @@ class Trader:
 
         # 실제 주문
         try:
+            # P1-590: 주문 시간 기록
+            self._record_order_time("BUY", symbol)
+
             order = self.upbit.buy_market_order(symbol, amount)
 
             if order and 'uuid' in order:
                 order_uuid = order['uuid']
+                print(f"[TRADE_SUBMIT] side=BUY symbol={symbol} amount={amount:,.0f} uuid={order_uuid}")
 
-                # 체결 정보 조회 (P0-101: 실제 체결가/수량 확보)
-                avg_price, filled_qty, fail_reason = self._fetch_fill_info(order_uuid, 'BUY')
+                # P1-590: 체결 정보 조회 (재확인 로직 포함)
+                avg_price, filled_qty, fail_reason, status = self._fetch_fill_info(order_uuid, 'BUY', symbol)
 
                 if avg_price is None or filled_qty is None:
                     # 체결 조회 실패 → 매매 실패로 처리 (포지션 기록 방지)
-                    print(f"[Trader] 체결 조회 실패: {fail_reason}")
                     result = TradeResult(
                         success=False,
                         order_type="BUY",
@@ -257,6 +414,7 @@ class Trader:
                         timestamp=timestamp,
                         is_dry_run=False,
                         uuid=order_uuid,
+                        status=status,
                     )
                     self._log_trade(result)
                     return result
@@ -277,25 +435,69 @@ class Trader:
                     timestamp=timestamp,
                     is_dry_run=False,
                     uuid=order_uuid,
+                    status=status,
                 )
             else:
-                result = TradeResult(
-                    success=False,
-                    order_type="BUY",
-                    symbol=symbol,
-                    price=current_price,
-                    quantity=0,
-                    amount=amount,
-                    fee=0,
-                    message=f"매수 실패: {order}",
-                    timestamp=timestamp,
-                    is_dry_run=False,
-                )
+                # uuid 없이 주문 실패 → 최근 체결에서 복구 시도
+                print(f"[TRADE_SUBMIT][WARN] BUY order returned no uuid: {order}")
+                recovered_price, recovered_qty, recovered_uuid = self._check_recent_fills(symbol, "BUY")
+                if recovered_price and recovered_qty:
+                    actual_amount = recovered_price * recovered_qty
+                    actual_fee = actual_amount * self.fee_rate
+                    result = TradeResult(
+                        success=True,
+                        order_type="BUY",
+                        symbol=symbol,
+                        price=recovered_price,
+                        quantity=recovered_qty,
+                        amount=actual_amount,
+                        fee=actual_fee,
+                        message=f"매수 완료 (복구됨, uuid={recovered_uuid})",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        uuid=recovered_uuid,
+                        status=TradeStatus.FILLED,
+                    )
+                else:
+                    result = TradeResult(
+                        success=False,
+                        order_type="BUY",
+                        symbol=symbol,
+                        price=current_price,
+                        quantity=0,
+                        amount=amount,
+                        fee=0,
+                        message=f"매수 실패: {order}",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        status=TradeStatus.FAILED,
+                    )
 
             self._log_trade(result)
             return result
 
         except Exception as e:
+            # P1-590: 예외 발생 시에도 최근 체결 확인 시도
+            print(f"[TRADE_SUBMIT][WARN] BUY exception: {e}")
+            recovered_price, recovered_qty, recovered_uuid = self._check_recent_fills(symbol, "BUY")
+            if recovered_price and recovered_qty:
+                actual_amount = recovered_price * recovered_qty
+                actual_fee = actual_amount * self.fee_rate
+                return TradeResult(
+                    success=True,
+                    order_type="BUY",
+                    symbol=symbol,
+                    price=recovered_price,
+                    quantity=recovered_qty,
+                    amount=actual_amount,
+                    fee=actual_fee,
+                    message=f"매수 완료 (예외 후 복구됨, uuid={recovered_uuid})",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    uuid=recovered_uuid,
+                    status=TradeStatus.FILLED,
+                )
+
             return TradeResult(
                 success=False,
                 order_type="BUY",
@@ -307,6 +509,7 @@ class Trader:
                 message=f"매수 오류: {str(e)}",
                 timestamp=timestamp,
                 is_dry_run=False,
+                status=TradeStatus.UNKNOWN,
             )
 
     def execute_sell(self, symbol: str, quantity: float = None, sell_all: bool = False) -> TradeResult:
@@ -323,6 +526,23 @@ class Trader:
         """
         timestamp = datetime.now()
 
+        # P1-590: 중복 주문 방지 가드
+        dup_msg = self._check_dup_guard("SELL", symbol)
+        if dup_msg:
+            return TradeResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=0,
+                quantity=0,
+                amount=0,
+                fee=0,
+                message=dup_msg,
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+                status=TradeStatus.FAILED,
+            )
+
         # P1-536: 샌드박스 주문 차단
         sandbox = get_sandbox()
         if sandbox.should_block_order() and not self.dry_run:
@@ -338,6 +558,7 @@ class Trader:
                 message="[SANDBOX] 샌드박스 모드에서 실주문 차단됨",
                 timestamp=timestamp,
                 is_dry_run=False,
+                status=TradeStatus.FAILED,
             )
 
         # 현재가 조회
@@ -412,17 +633,20 @@ class Trader:
 
         # 실제 주문
         try:
+            # P1-590: 주문 시간 기록
+            self._record_order_time("SELL", symbol)
+
             order = self.upbit.sell_market_order(symbol, quantity)
 
             if order and 'uuid' in order:
                 order_uuid = order['uuid']
+                print(f"[TRADE_SUBMIT] side=SELL symbol={symbol} qty={quantity:.8f} uuid={order_uuid}")
 
-                # 체결 정보 조회 (P0-101: 실제 체결가/수량 확보)
-                avg_price, filled_qty, fail_reason = self._fetch_fill_info(order_uuid, 'SELL')
+                # P1-590: 체결 정보 조회 (재확인 로직 포함)
+                avg_price, filled_qty, fail_reason, status = self._fetch_fill_info(order_uuid, 'SELL', symbol)
 
                 if avg_price is None or filled_qty is None:
                     # 체결 조회 실패 → 매매 실패로 처리
-                    print(f"[Trader] 체결 조회 실패: {fail_reason}")
                     result = TradeResult(
                         success=False,
                         order_type="SELL",
@@ -435,6 +659,7 @@ class Trader:
                         timestamp=timestamp,
                         is_dry_run=False,
                         uuid=order_uuid,
+                        status=status,
                     )
                     self._log_trade(result)
                     return result
@@ -455,25 +680,69 @@ class Trader:
                     timestamp=timestamp,
                     is_dry_run=False,
                     uuid=order_uuid,
+                    status=status,
                 )
             else:
-                result = TradeResult(
-                    success=False,
-                    order_type="SELL",
-                    symbol=symbol,
-                    price=current_price,
-                    quantity=quantity,
-                    amount=0,
-                    fee=0,
-                    message=f"매도 실패: {order}",
-                    timestamp=timestamp,
-                    is_dry_run=False,
-                )
+                # uuid 없이 주문 실패 → 최근 체결에서 복구 시도
+                print(f"[TRADE_SUBMIT][WARN] SELL order returned no uuid: {order}")
+                recovered_price, recovered_qty, recovered_uuid = self._check_recent_fills(symbol, "SELL")
+                if recovered_price and recovered_qty:
+                    actual_amount = recovered_price * recovered_qty
+                    actual_fee = actual_amount * self.fee_rate
+                    result = TradeResult(
+                        success=True,
+                        order_type="SELL",
+                        symbol=symbol,
+                        price=recovered_price,
+                        quantity=recovered_qty,
+                        amount=actual_amount,
+                        fee=actual_fee,
+                        message=f"매도 완료 (복구됨, uuid={recovered_uuid})",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        uuid=recovered_uuid,
+                        status=TradeStatus.FILLED,
+                    )
+                else:
+                    result = TradeResult(
+                        success=False,
+                        order_type="SELL",
+                        symbol=symbol,
+                        price=current_price,
+                        quantity=quantity,
+                        amount=0,
+                        fee=0,
+                        message=f"매도 실패: {order}",
+                        timestamp=timestamp,
+                        is_dry_run=False,
+                        status=TradeStatus.FAILED,
+                    )
 
             self._log_trade(result)
             return result
 
         except Exception as e:
+            # P1-590: 예외 발생 시에도 최근 체결 확인 시도
+            print(f"[TRADE_SUBMIT][WARN] SELL exception: {e}")
+            recovered_price, recovered_qty, recovered_uuid = self._check_recent_fills(symbol, "SELL")
+            if recovered_price and recovered_qty:
+                actual_amount = recovered_price * recovered_qty
+                actual_fee = actual_amount * self.fee_rate
+                return TradeResult(
+                    success=True,
+                    order_type="SELL",
+                    symbol=symbol,
+                    price=recovered_price,
+                    quantity=recovered_qty,
+                    amount=actual_amount,
+                    fee=actual_fee,
+                    message=f"매도 완료 (예외 후 복구됨, uuid={recovered_uuid})",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    uuid=recovered_uuid,
+                    status=TradeStatus.FILLED,
+                )
+
             return TradeResult(
                 success=False,
                 order_type="SELL",
@@ -485,6 +754,7 @@ class Trader:
                 message=f"매도 오류: {str(e)}",
                 timestamp=timestamp,
                 is_dry_run=False,
+                status=TradeStatus.UNKNOWN,
             )
 
     def get_balance(self, currency: str = "KRW") -> float:
