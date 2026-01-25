@@ -2,7 +2,7 @@
 # Tag: util
 # Path: /Users/hodduk/Documents/git/coinet/scripts/ops_watchdog.sh
 #
-# P1-593: OPS Watchdog - 자동 재시작 + 상태 기반 안전 복구
+# P1-593 + P1-594: OPS Watchdog - 자동 재시작 + 상태 기반 안전 복구
 # - 컨테이너 다운/스테일 감지 시 자동 복구
 # - ops_start 경로만 사용 (P1-589 가드 유지)
 # - LIVE 자동 재시작은 기본 비활성
@@ -26,6 +26,7 @@ OPS_WD_STALE_MINUTES="${OPS_WD_STALE_MINUTES:-90}"
 OPS_WD_ASSUME_YES="${OPS_WD_ASSUME_YES:-1}"
 OPS_WD_ALLOW_LIVE_AUTORESTART="${OPS_WD_ALLOW_LIVE_AUTORESTART:-0}"
 OPS_WD_COOLDOWN_MINUTES="${OPS_WD_COOLDOWN_MINUTES:-30}"
+OPS_WD_LOG_MAX_KB="${OPS_WD_LOG_MAX_KB:-1024}"
 
 CONTAINER="coinet"
 ENV_FILE=".env"
@@ -67,6 +68,18 @@ get_env_value() {
 # 디렉토리 생성
 # ============================================
 mkdir -p "$OPS_LOG_DIR"
+
+# ============================================
+# P1-594: 로그 로테이션 (watchdog_cron.log)
+# ============================================
+CRON_LOG_FILE="${OPS_LOG_DIR}/watchdog_cron.log"
+if [[ -f "$CRON_LOG_FILE" ]]; then
+    LOG_SIZE_KB=$(du -k "$CRON_LOG_FILE" 2>/dev/null | cut -f1 || echo "0")
+    if [[ "$LOG_SIZE_KB" -gt "$OPS_WD_LOG_MAX_KB" ]]; then
+        mv -f "$CRON_LOG_FILE" "${CRON_LOG_FILE}.1"
+        echo "[WD] log rotated: ${CRON_LOG_FILE} (${LOG_SIZE_KB}KB > ${OPS_WD_LOG_MAX_KB}KB)"
+    fi
+fi
 
 # ============================================
 # 0. 활성화 체크
