@@ -145,7 +145,9 @@ WATCHDOG_STR="OFF"
 # ============================================
 RECENT_ERRORS=0
 if [[ "$CONTAINER_STATUS" == "RUNNING" ]]; then
-    RECENT_ERRORS=$($DOCKER_CMD logs --tail 50 "$CONTAINER" 2>&1 | grep -ciE '\[ERROR\]|Exception|Traceback' || echo "0")
+    RECENT_ERRORS=$($DOCKER_CMD logs --tail 50 "$CONTAINER" 2>&1 | grep -ciE '\[ERROR\]|Exception|Traceback' | head -1 | tr -d '\n' || echo "0")
+    # 숫자가 아니면 0으로
+    [[ ! "$RECENT_ERRORS" =~ ^[0-9]+$ ]] && RECENT_ERRORS=0
 fi
 if [[ "$RECENT_ERRORS" -gt 0 ]]; then
     ISSUES=$((ISSUES + 1))
@@ -155,8 +157,8 @@ fi
 # 9. State 파일 건강
 # ============================================
 STATE_HEALTH="OK"
-CORRUPT_COUNT=$(ls -1 "$DATA_DIR"/*.corrupt.* 2>/dev/null | wc -l || echo "0")
-CORRUPT_COUNT=$(echo "$CORRUPT_COUNT" | tr -d ' ')
+CORRUPT_COUNT=$(ls -1 "$DATA_DIR"/*.corrupt.* 2>/dev/null | wc -l | tr -d ' \n' || echo "0")
+[[ ! "$CORRUPT_COUNT" =~ ^[0-9]+$ ]] && CORRUPT_COUNT=0
 if [[ "$CORRUPT_COUNT" -gt 0 ]]; then
     STATE_HEALTH="WARN(${CORRUPT_COUNT}corrupt)"
 fi
