@@ -284,20 +284,22 @@ class ShortEngine:
             print("[SHORT_TEST] force_open injected")
         print(f"[SHORT_TEST] symbol={self._position.symbol} entry_price={self._position.entry_price:,.0f}")
 
-    def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None) -> str:
+    def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None, holdings_detail: dict = None) -> str:
         """
-        P1-566 + P1-576 + P1-584: 포지션 상태 정합성 체크 및 자가복구
+        P1-566 + P1-576 + P1-584 + P1-600: 포지션 상태 정합성 체크 및 자가복구
 
-        P1-584 R3: reconcile 결과는 KEEP/CLEARED/FIXED 중 하나
-        P1-584 R4: 표준 로그 [SHORT_RECONCILE] decision=KEEP|CLEARED|FIXED reason=...
+        P1-584 R3: reconcile 결과는 KEEP/CLEARED/FIXED/ADOPTED 중 하나
+        P1-584 R4: 표준 로그 [SHORT_RECONCILE] decision=KEEP|CLEARED|FIXED|ADOPTED reason=...
+        P1-600: state 없고 잔고 있으면 ADOPTED (자동 이어받기)
 
         Args:
             holdings: 실제 잔고 딕셔너리 {symbol: qty}
             dry_run: DRY_RUN 모드 여부
             notifier: TelegramNotifier (LIVE 알림용)
+            holdings_detail: P1-600 상세 잔고 {symbol: {qty, avg_buy_price, ...}} (옵션)
 
         Returns:
-            str: "KEEP" | "CLEARED" | "FIXED" | "SKIPPED"
+            str: "KEEP" | "CLEARED" | "FIXED" | "ADOPTED" | "SKIPPED"
         """
         # P1-576: 테스트용 reconcile 스킵
         if self.test_skip_reconcile:
@@ -337,14 +339,41 @@ class ShortEngine:
                 short_position_state.clear_position(reason="reconcile_live_cleared")
                 return "CLEARED"
 
-        # 케이스 2: state=NONE, 실제>0 → FIXED (rebuild) 또는 경고
+        # 케이스 2: state=NONE, 실제>0 → P1-600 ADOPTED (자동 이어받기) 또는 경고
         if not state_symbol and holdings:
             # SHORT 엔진용 심볼 중 잔고가 있는지 확인
             for symbol, qty in holdings.items():
                 if qty > 0:
                     reason = f"state=NONE_but_actual={symbol}_qty={qty:.8f}"
-                    # P1-584: entry_price 없이 rebuild 불가 → CLEARED 처리 (안전)
-                    # 잔고는 있지만 state가 없으면 수동 매도 후 재시작 권고
+
+                    # P1-600: holdings_detail에 평균매수가가 있으면 자동 이어받기
+                    if holdings_detail and symbol in holdings_detail:
+                        detail = holdings_detail[symbol]
+                        avg_price = detail.get("avg_buy_price", 0)
+                        if avg_price > 0:
+                            # 자동으로 포지션 생성 (ADOPTED)
+                            self._position = ShortPosition(
+                                symbol=symbol,
+                                entry_price=avg_price,
+                                entry_time=datetime.now(),
+                                quantity=qty,
+                                highest_price=avg_price,  # 고점을 진입가로 초기화
+                                trailing_active=False,
+                            )
+                            short_position_state.save_position(
+                                symbol=symbol,
+                                entry_price=avg_price,
+                                entry_time=datetime.now(),
+                                quantity=qty,
+                                highest_price=avg_price,
+                                trailing_active=False,
+                                mode="rule",
+                                entry_reason="reconcile_adopted",
+                            )
+                            print(f"[SHORT_RECONCILE] decision=ADOPTED reason={reason} avg_price={avg_price:,.0f}")
+                            return "ADOPTED"
+
+                    # P1-584: entry_price 없이 rebuild 불가 → KEEP 처리 (수동 확인)
                     print(f"[SHORT_RECONCILE] decision=KEEP reason={reason}_manual_check_required")
                     # P1-599: 디듀프 적용 알림
                     if notifier and not dry_run:

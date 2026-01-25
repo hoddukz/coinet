@@ -868,6 +868,7 @@ def run_trading_cycle(
     # 2. 현재 상태 확인
     balance = trader.get_balance()
     holdings = trader.get_holdings()
+    holdings_detail = trader.get_holdings_detail()  # P1-600: 평균매수가 포함 상세 정보
     position = trader.get_position(symbol)
 
     # P1-507: 에러 컨텍스트 업데이트
@@ -972,12 +973,18 @@ def run_trading_cycle(
                     state_price = long_state.get("entry_price", 0)
                     long_exposure_krw = state_qty * state_price
 
-                # P1-595: LONG Reconcile (state vs 실제 잔고)
+                # P1-595 + P1-600: LONG Reconcile (state vs 실제 잔고)
                 actual_long_qty = holdings.get(symbol, 0) if holdings else 0
+                # P1-600: 실제 평균 매수가 사용 (없으면 현재가로 fallback)
+                actual_avg_price = 0
+                if holdings_detail and symbol in holdings_detail:
+                    actual_avg_price = holdings_detail[symbol].get("avg_buy_price", 0)
+                if actual_avg_price == 0 and actual_long_qty > 0:
+                    actual_avg_price = analyzer.get_current_price()
                 reconcile_result, reconcile_reason = long_position_state.reconcile_position(
                     actual_qty=actual_long_qty,
                     actual_symbol=symbol,
-                    actual_avg_price=analyzer.get_current_price() if actual_long_qty > 0 else 0,
+                    actual_avg_price=actual_avg_price,
                     dry_run=dry_run,
                 )
                 # reconcile 후 state 재로드
@@ -987,6 +994,9 @@ def run_trading_cycle(
                         long_exposure_krw = long_state.get("quantity", 0) * long_state.get("entry_price", 0)
                     else:
                         long_exposure_krw = 0
+                    # P1-600: ADOPTED 로그
+                    if reconcile_result == long_position_state.ReconcileResult.ADOPTED:
+                        print(f"[LONG_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
 
                 # 상태 출력
                 long_strategy.print_status(symbol, total_krw, long_exposure_krw)
@@ -1213,13 +1223,19 @@ def run_trading_cycle(
         sys.exit(1)
     short_engine.print_status_oneline()  # P1-559 + P1-579: 1줄 상태 출력
 
-    # P1-566: 포지션 정합성 체크
+    # P1-566 + P1-600: 포지션 정합성 체크
     if short_engine.enabled:
         holdings = trader.get_holdings()
-        reconcile_result = short_engine.reconcile_position(holdings, dry_run=dry_run, notifier=notifier)
+        holdings_detail = trader.get_holdings_detail()  # P1-600: 평균매수가 포함
+        reconcile_result = short_engine.reconcile_position(
+            holdings, dry_run=dry_run, notifier=notifier, holdings_detail=holdings_detail
+        )
         # P1-575: 정합성 clear 기록
         if reconcile_result == "CLEARED":
             trading_stats.record_short_reconcile_clear()
+        # P1-600: ADOPTED 기록
+        if reconcile_result == "ADOPTED":
+            print(f"[SHORT_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
 
     # P1-568: 포지션 상태 업데이트
     if short_engine.has_position():

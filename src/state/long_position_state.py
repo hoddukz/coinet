@@ -260,7 +260,8 @@ class ReconcileResult:
     """Reconcile 판정 결과"""
     KEEP = "KEEP"           # state와 실제 잔고 일치
     CLEARED = "CLEARED"     # state는 OPEN인데 실제 잔고가 0 → state clear
-    FIXED = "FIXED"         # 실제 잔고는 있는데 state가 없거나 qty mismatch
+    FIXED = "FIXED"         # qty mismatch → state 수량 조정
+    ADOPTED = "ADOPTED"     # P1-600: state 없음 + 잔고 있음 → 자동 이어받기
     SKIPPED = "SKIPPED"     # reconcile 스킵 (DRY_RUN 등)
 
 
@@ -306,18 +307,18 @@ def reconcile_position(
             clear_position(reason="reconcile_cleared")
         return (ReconcileResult.CLEARED, "state_open_but_no_balance")
 
-    # Case 3: state 없음 + 잔고 있음 → FIXED (state 재구성)
+    # Case 3: state 없음 + 잔고 있음 → P1-600 ADOPTED (자동 이어받기)
     if not state_exists and actual_qty > tolerance_abs:
-        print(f"[LONG_RECONCILE] result=FIXED reason=no_state_but_has_balance qty={actual_qty:.8f}")
+        print(f"[LONG_RECONCILE] result=ADOPTED reason=no_state_but_has_balance symbol={actual_symbol} qty={actual_qty:.8f} avg_price={actual_avg_price:,.0f}")
         if not dry_run and actual_symbol:
             save_position(
                 symbol=actual_symbol,
                 entry_price=actual_avg_price,
                 opened_at=datetime.now(),
                 quantity=actual_qty,
-                entry_reason="reconcile_recovered",
+                entry_reason="reconcile_adopted",
             )
-        return (ReconcileResult.FIXED, "no_state_but_has_balance")
+        return (ReconcileResult.ADOPTED, "no_state_but_has_balance")
 
     # Case 4: state와 잔고 모두 있음 → 수량 비교
     if state_exists and actual_qty > tolerance_abs:

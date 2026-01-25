@@ -918,6 +918,49 @@ class Trader:
             print(f"보유 현황 조회 실패: {e}")
             return {}
 
+    def get_holdings_detail(self) -> Dict[str, Dict]:
+        """
+        P1-600: 전체 보유 현황 상세 조회 (평균매수가 포함)
+
+        Returns:
+            dict: {symbol: {qty, avg_buy_price, locked, value}} 형태
+        """
+        # P1-536: 샌드박스 오버라이드
+        sandbox = get_sandbox()
+        if sandbox.enabled and sandbox.symbol and sandbox.qty > 0:
+            sandbox.log_once()
+            return {
+                sandbox.symbol: {
+                    "qty": sandbox.qty,
+                    "avg_buy_price": 0,  # 샌드박스는 평균가 모름
+                    "locked": 0,
+                    "value": 0,
+                }
+            }
+
+        if self.dry_run:
+            return {}
+
+        try:
+            balances = self.upbit.get_balances()
+            holdings = {}
+            for b in balances:
+                if b['currency'] != 'KRW' and float(b['balance']) > 0:
+                    symbol = f"KRW-{b['currency']}"
+                    qty = float(b['balance'])
+                    avg_price = float(b.get('avg_buy_price', 0))
+                    locked = float(b.get('locked', 0))
+                    holdings[symbol] = {
+                        "qty": qty,
+                        "avg_buy_price": avg_price,
+                        "locked": locked,
+                        "value": qty * avg_price,
+                    }
+            return holdings
+        except Exception as e:
+            print(f"보유 현황 상세 조회 실패: {e}")
+            return {}
+
     def _log_trade(self, result: TradeResult):
         """거래 기록"""
         self.trade_history.append(result)
