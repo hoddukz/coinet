@@ -13,6 +13,18 @@
 
 set -euo pipefail
 
+# ============================================
+# P1-589: 개발 전용 격리 가드
+# ============================================
+# run.sh는 ops_start.sh를 통해서만 실행 가능
+# 직접 실행 시 차단됨
+if [ "${OPS_CONTEXT:-}" != "DEV" ]; then
+  echo "❌ run.sh is DEV-ONLY. Use ops_start.sh for any execution."
+  echo "   운영 시작: ./scripts/ops_start.sh"
+  echo "   운영 중지: ./scripts/ops_stop.sh"
+  exit 1
+fi
+
 PROJECT_DIR="/volume2/data1/my_project/coinet"
 ENV_FILE="${PROJECT_DIR}/.env"
 DATA_DIR="${PROJECT_DIR}/data"
@@ -272,6 +284,9 @@ run_container_loop() {
   echo "       CODE_DIR=$CODE_DIR  -> /app (read-only mount)"
   echo "       (Make sure MAX_BUY_RATIO / MAX_BUY_KRW are set as intended in .env)"
 
+  # P1-589: OPS_LAUNCHED 환경변수 (main.py 가드용)
+  local ops_launched="1"
+
   # P1-534: LONG 설정 출력 및 위험값 경고
   local long_cooldown long_rsi long_order
   long_cooldown="$(grep -E '^[[:space:]]*LONG_BUY_COOLDOWN_HOURS=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | sed 's/#.*$//' | xargs || echo "24")"
@@ -304,11 +319,13 @@ run_container_loop() {
   # P1-527: DRY_RUN을 -e로 단일 주입 (임시 env에서 제거됨)
   # P1-532: --env-file은 DRY_RUN 필터링된 임시 파일 사용
   # P1-533-R00-01: ALLOW_LONG_LIVE_EXEC는 커맨드 레벨에서만 주입 (exec 단발은 가드 발동)
+  # P1-589: OPS_LAUNCHED=1로 main.py LIVE 가드 통과
   sudo docker run -d --name "$NAME" --restart unless-stopped \
     $user_args \
     --env-file "$tmp_env" \
     -e "INTERVAL_SEC=$INTERVAL_SEC" \
     -e "DRY_RUN=$dry_run_val" \
+    -e "OPS_LAUNCHED=$ops_launched" \
     -v "$DATA_DIR":/app/data \
     -v "$LOGS_DIR":/app/logs \
     -v "$CODE_DIR":/app:ro \

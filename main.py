@@ -1815,6 +1815,14 @@ def main():
 
     args = parser.parse_args()
 
+    # P1-589: OPS_LAUNCHED 가드 (LIVE 모드 직접 실행 차단)
+    # ops_start.sh → run.sh 경로에서만 OPS_LAUNCHED=1 주입됨
+    # docker exec / 수동 python 실행으로 LIVE 진입 불가
+    if args.live and not os.getenv("OPS_LAUNCHED"):
+        print("❌ LIVE execution blocked: not launched via ops_start.sh")
+        print("   운영 시작: ./scripts/ops_start.sh")
+        sys.exit(1)
+
     # P1-552: --loop와 --once 동시 사용 불가
     if args.loop and args.once:
         print("❌ 오류: --loop와 --once는 동시에 사용할 수 없습니다.")

@@ -270,3 +270,37 @@ sudo docker exec coinet python -c "from src.trader import Trader; print(Trader()
 # 5. SHORT 설정 확인
 sudo docker logs coinet 2>&1 | grep "\[SHORT_CONFIG\]" | tail -1
 ```
+
+
+---
+
+## 10. 운영 금지 패턴 (P1-589)
+
+아래 명령어는 프리플라이트 체크를 우회하므로 **운영 중 절대 금지**:
+
+```bash
+# 🚫 절대 금지
+./run.sh                          # OPS_CONTEXT 가드로 차단됨
+./run.sh dry
+./run.sh live
+docker run coinet                 # OPS_LAUNCHED 없음
+docker exec coinet python main.py --live  # OPS_LAUNCHED 가드로 차단됨
+```
+
+### 허용된 유일한 경로
+```bash
+# ✅ 운영 시작
+./scripts/ops_start.sh
+
+# ✅ 운영 중지
+./scripts/ops_stop.sh
+
+# ✅ 상태 확인
+./scripts/ops_status.sh
+```
+
+### 가드 동작 원리
+1. `run.sh` 직접 실행 → `OPS_CONTEXT != DEV` → 즉시 차단
+2. `ops_start.sh` → `export OPS_CONTEXT=DEV` → `run.sh` 실행 허용
+3. `run.sh` → `docker run -e OPS_LAUNCHED=1` → `main.py` 가드 통과
+4. `docker exec python main.py --live` → `OPS_LAUNCHED` 없음 → 차단

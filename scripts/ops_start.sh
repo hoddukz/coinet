@@ -215,6 +215,9 @@ fi
 # ============================================
 log "컨테이너 시작..."
 
+# P1-589: OPS_CONTEXT=DEV로 run.sh 실행 허용
+export OPS_CONTEXT=DEV
+
 # run.sh가 있으면 사용, 없으면 docker-compose
 if [[ -f "run.sh" ]]; then
     if [[ "$DRY_RUN" == "false" ]]; then
