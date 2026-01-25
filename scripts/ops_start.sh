@@ -2,7 +2,8 @@
 # Tag: util
 # Path: /Users/hodduk/Documents/git/coinet/scripts/ops_start.sh
 #
-# P1-587 + P1-588: 운영 재시작 가드 & 프리플라이트 체크
+# P1-587 + P1-588 + P1-592: 운영 재시작 가드 & 프리플라이트 체크
+# - P1-592: OPS_START_ASSUME_YES=1 비대화형 실행 지원
 # - LIVE 재시작 시 사고 원인 90% 차단
 # - 문제 있으면 시작 안 함
 # - 모든 LIVE 가드는 이 스크립트에만 존재
@@ -154,12 +155,17 @@ if [[ -f "$STATE_FILE" ]]; then
         if [[ "$HOLDINGS" == "{}" ]]; then
             warn "실제 잔고=0, state 파일 존재 → 유령 포지션"
             echo ""
-            read -p "  state 파일을 삭제하시겠습니까? (yes/no): " CONFIRM
-            if [[ "$CONFIRM" == "yes" ]]; then
-                rm -f "$STATE_FILE"
-                ok "state 파일 삭제됨"
+            # P1-592: assume-yes 모드에서는 자동 삭제 금지 (안전)
+            if [[ "${OPS_START_ASSUME_YES:-}" == "1" ]]; then
+                bad "유령 포지션 상태로 자동 시작 불가 (수동으로 정리 필요)"
             else
-                bad "유령 포지션 상태로 시작 불가"
+                read -p "  state 파일을 삭제하시겠습니까? (yes/no): " CONFIRM
+                if [[ "$CONFIRM" == "yes" ]]; then
+                    rm -f "$STATE_FILE"
+                    ok "state 파일 삭제됨"
+                else
+                    bad "유령 포지션 상태로 시작 불가"
+                fi
             fi
         else
             ok "실제 잔고 존재 - 포지션 유효"
@@ -192,7 +198,7 @@ ok "ALL CHECKS PASSED"
 echo ""
 
 # ============================================
-# 6. 확인 프롬프트
+# 6. 확인 프롬프트 (P1-592: assume-yes 지원)
 # ============================================
 echo "========================================"
 if [[ "$DRY_RUN" == "false" ]]; then
@@ -203,11 +209,16 @@ else
 fi
 echo "========================================"
 echo ""
-read -p "계속하시겠습니까? (yes/no): " CONFIRM
 
-if [[ "$CONFIRM" != "yes" ]]; then
-    echo "취소되었습니다."
-    exit 0
+# P1-592: OPS_START_ASSUME_YES=1 이면 질문 없이 진행
+if [[ "${OPS_START_ASSUME_YES:-}" == "1" ]]; then
+    echo "[OPS_START] assume-yes enabled"
+else
+    read -p "계속하시겠습니까? (yes/no): " CONFIRM
+    if [[ "$CONFIRM" != "yes" ]]; then
+        echo "취소되었습니다."
+        exit 0
+    fi
 fi
 
 # ============================================
