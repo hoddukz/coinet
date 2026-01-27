@@ -78,6 +78,13 @@ class ShortSymbolScanner:
         self.lookback_hours = self._parse_int("SHORT_SCAN_LOOKBACK_HOURS", 24)
         self.priority_symbols = self._parse_list("SHORT_PRIORITY_SYMBOLS", [])
         self.exclude_symbols = self._parse_list("SHORT_EXCLUDE_SYMBOLS", []) + self.DEFAULT_EXCLUDE
+        # P1-607: LONG 심볼 자동 제외 (LONG/SHORT 동일 심볼 충돌 방지)
+        self._long_symbols = self._parse_list("LONG_SYMBOLS", [])
+        if self._long_symbols:
+            for sym in self._long_symbols:
+                if sym not in self.exclude_symbols:
+                    self.exclude_symbols.append(sym)
+            print(f"[SHORT_SCANNER][P1-607] LONG 심볼 제외: {self._long_symbols}")
         # P1-541-R01: verbose 조건 (LOG_TOPK > 0이면 verbose=True)
         self.log_topk = self._parse_int("SHORT_SCAN_LOG_TOPK", 5)
 

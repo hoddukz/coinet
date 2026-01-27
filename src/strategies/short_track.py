@@ -585,6 +585,14 @@ class ShortEngine:
         if not self.enabled:
             return False, 0, "engine_disabled"
 
+        # P1-607: LONG 심볼 가드 (스캐너 우회 경로 방어)
+        long_symbols_raw = os.getenv("LONG_SYMBOLS", "").strip()
+        if long_symbols_raw:
+            long_symbols = [s.strip().upper() for s in long_symbols_raw.split(",") if s.strip()]
+            if symbol.upper() in long_symbols:
+                print(f"[SHORT_ENTRY][P1-607] LONG 심볼 제외: {symbol} (LONG_SYMBOLS={long_symbols})")
+                return False, 0, f"long_symbol_conflict: {symbol}"
+
         # 이미 포지션 보유 시 진입 불가
         if self.has_position():
             return False, 0, "position_exists"
