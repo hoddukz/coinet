@@ -1311,10 +1311,18 @@ def run_trading_cycle(
 
         # 포지션 보유 중이면 청산 조건 체크
         if short_engine.has_position():
-            should_exit, exit_reason, exit_msg = short_engine.check_exit(
-                current_price=context.current_price,
-                ai_decision="HOLD",  # AI 분석 전이므로 HOLD
-            )
+            # P1-605: 크로스 심볼 가드 - state 심볼과 사이클 심볼이 다르면 EXIT 스킵
+            pos_for_guard = short_engine.get_position()
+            if pos_for_guard and pos_for_guard.symbol != symbol:
+                print(f"[SHORT_EXIT] CROSS_SYMBOL_GUARD state={pos_for_guard.symbol} cycle={symbol} → EXIT 스킵")
+                should_exit = False
+                exit_reason = ShortExitReason.NONE
+                exit_msg = f"cross_symbol_guard state={pos_for_guard.symbol} cycle={symbol}"
+            else:
+                should_exit, exit_reason, exit_msg = short_engine.check_exit(
+                    current_price=context.current_price,
+                    ai_decision="HOLD",  # AI 분석 전이므로 HOLD
+                )
 
             if should_exit:
                 print(f"\n[SHORT_ENGINE] 청산 신호: {exit_reason.value}")
