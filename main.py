@@ -342,9 +342,10 @@ def check_position_sync(
     position_manager: PositionManager,
     notifier: TelegramNotifier = None,
     dry_run: bool = False,
+    cycle_source: str = "",
 ) -> tuple:
     """
-    포지션/잔고 정합성 검사 (P0-102, P1-528-R01)
+    포지션/잔고 정합성 검사 (P0-102, P1-528-R01, P1-605)
 
     매 사이클 시작 시 내부 포지션 기록과 거래소 실제 잔고를 비교하여
     불일치 발생 시 거래를 중지합니다.
@@ -357,10 +358,15 @@ def check_position_sync(
         - 오직 "미추적 포지션" 케이스에서만 SYNC ERROR 억제에 사용
         - 즉, SHORT 없음 + 거래소 잔고 있음 + LONG 상태 있음 → SYNC OK
 
+    P1-605 Orphan 처리:
+        - cycle_source == "orphan_priority"이면 케이스 2(미추적 포지션) HALT 억제
+        - reconcile에서 ADOPTED 처리 후 TP/SL 평가로 진행되도록 통과
+
     SYNC ERROR 발생 조건:
         - internal_position == False (SHORT 없음)
         - AND exchange_position == True (거래소 잔고 있음)
         - AND LONG 상태도 없음
+        - AND cycle_source != "orphan_priority" (P1-605)
         → 이 경우에만 자동 매매 중지(HALT)
 
     Args:
@@ -369,6 +375,7 @@ def check_position_sync(
         position_manager: PositionManager 인스턴스
         notifier: TelegramNotifier 인스턴스 (선택)
         dry_run: Dry Run 모드 여부
+        cycle_source: 심볼 선택 소스 (P1-605: "orphan_priority" 시 미추적 HALT 억제)
 
     Returns:
         tuple: (is_synced: bool, reason: str)
@@ -457,6 +464,13 @@ def check_position_sync(
         if long_state_manager.has_position(symbol):
             print(f"[SYNC OK] LONG 상태 존재 - 거래소 잔고 인정 ({symbol})")
             return True, ""
+
+        # P1-605: orphan_priority로 선택된 심볼은 HALT 대신 통과 → reconcile이 ADOPTED 처리
+        if cycle_source == "orphan_priority":
+            print(f"[SYNC] ORPHAN_BYPASS symbol={symbol} qty={exchange_qty:.8f} value={exchange_value:,.0f}원")
+            print(f"[SYNC] orphan_priority 심볼 - HALT 억제, reconcile로 위임")
+            return True, ""
+
         reason = (
             f"미추적 포지션 감지: 거래소에 {symbol} 잔고가 있으나 "
             f"내부 기록이 없습니다 (실제: {exchange_qty:.8f}, 가치: {exchange_value:,.0f}원)"
@@ -788,6 +802,7 @@ def run_trading_cycle(
     notifier: TelegramNotifier = None,
     position_manager: PositionManager = None,
     trading_stats: TradingStats = None,
+    cycle_source: str = "",
 ):
     """
     매매 사이클 1회 실행
@@ -797,6 +812,9 @@ def run_trading_cycle(
     3. 시장 데이터 수집
     4. AI 분석 요청
     5. 매매 결정 실행
+
+    Args:
+        cycle_source: 심볼 선택 소스 (P1-605: orphan_priority 시 정합성 검사 HALT 억제)
     """
     global _error_context
 
@@ -868,6 +886,7 @@ def run_trading_cycle(
         position_manager=position_manager,
         notifier=notifier,
         dry_run=dry_run,
+        cycle_source=cycle_source,
     )
 
     if not is_synced:
@@ -2205,6 +2224,7 @@ def main():
                     notifier=notifier,
                     position_manager=position_manager,
                     trading_stats=trading_stats,
+                    cycle_source=cycle_source,
                 )
                 print(f"⏰ 다음 실행: {args.interval}분 후")
                 time.sleep(args.interval * 60)
@@ -2254,6 +2274,7 @@ def main():
             notifier=notifier,
             position_manager=position_manager,
             trading_stats=trading_stats,
+            cycle_source=cycle_source,
         )
 
 
