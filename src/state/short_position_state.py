@@ -4,6 +4,7 @@
 P1-553: SHORT 포지션 상태 관리
 P1-574: 스키마 버전 관리 및 마이그레이션
 P1-584: SSOT 정리 - 표준 로그 패턴
+P1-608: 포지션 라이프사이클 (OPEN → CLOSING → CLOSED + 히스토리)
 
 SHORT 엔진의 포지션 상태를 파일로 영속화하여 재시작 시 복구한다.
 
@@ -11,6 +12,9 @@ SHORT 엔진의 포지션 상태를 파일로 영속화하여 재시작 시 복�
   [SHORT_STATE] load ok|missing|invalid
   [SHORT_STATE] save symbol=... qty=... price=...
   [SHORT_STATE] clear reason=...
+  [SHORT_STATE] closing reason=...
+  [SHORT_STATE] closed reason=... → history
+  [SHORT_STATE] rollback reason=closing_failed
 """
 
 import json
@@ -53,6 +57,19 @@ def _backup_corrupt_file():
         print(f"[SHORT_STATE][WARN] corrupt file backed up to {backup_path}")
 
 
+def _save_raw(data: dict) -> bool:
+    """내부용: state 파일에 직접 쓰기"""
+    try:
+        _ensure_data_dir()
+        data["last_update_at"] = datetime.now().isoformat()
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        return True
+    except Exception as e:
+        print(f"[SHORT_STATE] _save_raw failed error={e}")
+        return False
+
+
 def load_position() -> Optional[dict]:
     """
     저장된 포지션 상태 로드 (P1-574: 버전 마이그레이션 지원)
@@ -60,21 +77,10 @@ def load_position() -> Optional[dict]:
     P1-584 R4: 표준 로그 출력
       [SHORT_STATE] load ok|missing|invalid
 
+    P1-608: status 필드 포함 (OPEN/CLOSING/CLOSED)
+
     Returns:
         dict: 포지션 정보 또는 None
-        {
-            "version": 2,
-            "symbol": "KRW-BTC",
-            "entry_price": 130000000,
-            "entry_time": "2026-01-24T10:30:00",
-            "quantity": 0.0001,
-            "highest_price": 131000000,
-            "trailing_active": false,
-            "opened_by": "rule",
-            "entry_reason": "...",
-            "exit_reason": null,
-            "last_update_at": "..."
-        }
     """
     try:
         if not os.path.exists(STATE_FILE):
@@ -98,8 +104,16 @@ def load_position() -> Optional[dict]:
             with open(STATE_FILE, "w", encoding="utf-8") as wf:
                 json.dump(data, wf, indent=2, ensure_ascii=False)
 
-        # P1-584 R4: 표준 로그
-        print(f"[SHORT_STATE] load ok symbol={data.get('symbol')} qty={data.get('quantity', 0):.8f} price={data.get('entry_price', 0):,.0f}")
+        # P1-608: status 필드 기본값 보장
+        data.setdefault("status", "OPEN")
+
+        # P1-608: CLOSING 상태 경고 로그
+        status = data.get("status", "OPEN")
+        if status == "CLOSING":
+            print(f"[SHORT_STATE] load ok status=CLOSING symbol={data.get('symbol')} (매도 시도 중 중단됨 — 복구 필요)")
+        else:
+            # P1-584 R4: 표준 로그
+            print(f"[SHORT_STATE] load ok symbol={data.get('symbol')} qty={data.get('quantity', 0):.8f} price={data.get('entry_price', 0):,.0f} status={status}")
         return data
 
     except json.JSONDecodeError as e:
@@ -171,29 +185,161 @@ def save_position(
         return False
 
 
-def clear_position(reason: str = "closed") -> bool:
-    """
-    포지션 상태 삭제 (청산 시)
+# ============================================
+# P1-608: 라이프사이클 함수
+# ============================================
 
-    P1-584 R4: 표준 로그 출력
-      [SHORT_STATE] clear reason=...
+def set_closing(reason: str = "") -> bool:
+    """
+    P1-608: 매도 주문 전송 전에 호출 — status를 CLOSING으로 변경
+
+    매도 주문 전에 의도를 기록하여, 컨테이너 다운 시 복구 근거를 남긴다.
 
     Args:
-        reason: 삭제 사유 (closed, reconcile, manual 등)
+        reason: 청산 사유 (stop_loss, take_profit 등)
 
     Returns:
         bool: 성공 여부
     """
     try:
+        data = load_position()
+        if not data:
+            print("[SHORT_STATE] set_closing failed reason=no_position")
+            return False
+
+        data["status"] = "CLOSING"
+        data["exit_reason"] = reason
+        result = _save_raw(data)
+        if result:
+            print(f"[SHORT_STATE] closing reason={reason} symbol={data.get('symbol')}")
+        return result
+    except Exception as e:
+        print(f"[SHORT_STATE] set_closing failed error={e}")
+        return False
+
+
+def close_position(
+    reason: str = "closed",
+    exit_price: float = 0,
+    exit_quantity: float = 0,
+) -> bool:
+    """
+    P1-608: 매도 체결 확인 후 호출 — CLOSED 처리 + 히스토리 기록
+
+    1. 현재 state를 읽어 히스토리 레코드 생성
+    2. position_history에 append
+    3. state 파일 삭제
+
+    Args:
+        reason: 청산 사유
+        exit_price: 청산가 (0이면 미기록)
+        exit_quantity: 청산 수량 (0이면 state 수량 사용)
+
+    Returns:
+        bool: 성공 여부
+    """
+    try:
+        # state 읽기 (히스토리 기록용)
+        data = None
+        if os.path.exists(STATE_FILE):
+            try:
+                with open(STATE_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except:
+                pass
+
+        # 히스토리 기록
+        if data and data.get("symbol"):
+            entry_price = data.get("entry_price", 0)
+            quantity = exit_quantity if exit_quantity > 0 else data.get("quantity", 0)
+            pnl_pct = ((exit_price - entry_price) / entry_price * 100) if entry_price > 0 and exit_price > 0 else 0
+
+            history_record = {
+                "track": "SHORT",
+                "symbol": data.get("symbol"),
+                "entry_price": entry_price,
+                "exit_price": exit_price,
+                "quantity": quantity,
+                "entry_time": data.get("entry_time", ""),
+                "exit_time": datetime.now().isoformat(),
+                "exit_reason": reason,
+                "pnl_pct": round(pnl_pct, 4),
+                "entry_reason": data.get("entry_reason", ""),
+            }
+
+            try:
+                from src.state.position_history import append_history
+                append_history(history_record)
+            except Exception as e:
+                print(f"[SHORT_STATE][WARN] history append failed error={e}")
+
+        # state 파일 삭제
         if os.path.exists(STATE_FILE):
             os.remove(STATE_FILE)
-            print(f"[SHORT_STATE] clear reason={reason}")
+            print(f"[SHORT_STATE] closed reason={reason}")
         else:
-            print(f"[SHORT_STATE] clear reason={reason} (already_empty)")
+            print(f"[SHORT_STATE] closed reason={reason} (already_empty)")
+
         return True
     except Exception as e:
-        print(f"[SHORT_STATE] clear failed reason=exception error={e}")
+        print(f"[SHORT_STATE] close_position failed error={e}")
         return False
+
+
+def rollback_closing() -> bool:
+    """
+    P1-608: 매도 실패 시 호출 — CLOSING → OPEN 복구
+
+    Returns:
+        bool: 성공 여부
+    """
+    try:
+        data = load_position()
+        if not data:
+            print("[SHORT_STATE] rollback failed reason=no_position")
+            return False
+
+        if data.get("status") != "CLOSING":
+            print(f"[SHORT_STATE] rollback skipped reason=not_closing status={data.get('status')}")
+            return False
+
+        data["status"] = "OPEN"
+        data["exit_reason"] = None
+        result = _save_raw(data)
+        if result:
+            print(f"[SHORT_STATE] rollback reason=closing_failed symbol={data.get('symbol')}")
+        return result
+    except Exception as e:
+        print(f"[SHORT_STATE] rollback failed error={e}")
+        return False
+
+
+def is_closing() -> bool:
+    """P1-608: 현재 CLOSING 상태인지 확인"""
+    try:
+        if not os.path.exists(STATE_FILE):
+            return False
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data.get("status") == "CLOSING"
+    except:
+        return False
+
+
+def clear_position(reason: str = "closed") -> bool:
+    """
+    포지션 상태 삭제 (하위 호환 wrapper)
+
+    P1-608: close_position()으로 위임하여 히스토리 기록 포함.
+    기존 호출부 호환을 위해 인터페이스 유지.
+
+    Args:
+        reason: 삭제 사유
+
+    Returns:
+        bool: 성공 여부
+    """
+    return close_position(reason=reason)
 
 
 def update_highest_price(new_high: float) -> bool:

@@ -53,6 +53,7 @@ from src.utils.news_block_tracker import get_news_block_tracker  # P1-509
 from src.strategies.long_track import get_long_strategy, LongAction, LongExitAction, LongExitReason  # P1-526, P1-596
 from src.state.long_state import get_long_state_manager  # P1-528
 from src.state import long_position_state  # P1-595
+from src.state import short_position_state  # P1-608
 from src.utils.sandbox import get_sandbox  # P1-536
 from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanner, ScanResult  # P1-540
 from src.state import short_scan_state  # P1-545
@@ -101,6 +102,63 @@ def get_short_engine() -> ShortEngine:
     if _short_engine is None:
         _short_engine = ShortEngine()
     return _short_engine
+
+
+def _recover_closing_state(dry_run: bool = True):
+    """
+    P1-608: 봇 시작 시 CLOSING 상태 복구
+
+    컨테이너 다운 등으로 CLOSING 상태에서 멈춘 경우:
+    - 거래소 잔고 확인 → 잔고 0이면 CLOSED 처리
+    - 잔고 있으면 OPEN 복구 (매도 실패로 간주)
+    """
+    # SHORT CLOSING 복구
+    if short_position_state.is_closing():
+        print("[P1-608] SHORT CLOSING 상태 감지 — 복구 시작")
+        try:
+            from src.trader import Trader
+            trader = Trader(dry_run=dry_run)
+            data = short_position_state.load_position()
+            if data:
+                symbol = data.get("symbol", "")
+                holdings = trader.get_holdings()
+                actual_qty = holdings.get(symbol, 0)
+                if actual_qty <= 0:
+                    # 잔고 없음 → 매도 성공으로 간주 → CLOSED
+                    print(f"[P1-608] SHORT {symbol} 잔고=0 → CLOSED 처리")
+                    short_position_state.close_position(
+                        reason=f"recovered_closing_{data.get('exit_reason', 'unknown')}",
+                    )
+                else:
+                    # 잔고 있음 → 매도 실패로 간주 → OPEN 복구
+                    print(f"[P1-608] SHORT {symbol} 잔고={actual_qty:.8f} → OPEN 복구")
+                    short_position_state.rollback_closing()
+        except Exception as e:
+            print(f"[P1-608][WARN] SHORT CLOSING 복구 실패: {e}")
+            short_position_state.rollback_closing()
+
+    # LONG CLOSING 복구
+    if long_position_state.is_closing():
+        print("[P1-608] LONG CLOSING 상태 감지 — 복구 시작")
+        try:
+            from src.trader import Trader
+            trader = Trader(dry_run=dry_run)
+            data = long_position_state.load_position()
+            if data:
+                symbol = data.get("symbol", "")
+                holdings = trader.get_holdings()
+                actual_qty = holdings.get(symbol, 0)
+                if actual_qty <= 0:
+                    print(f"[P1-608] LONG {symbol} 잔고=0 → CLOSED 처리")
+                    long_position_state.close_position(
+                        reason=f"recovered_closing_{data.get('exit_reason', 'unknown')}",
+                    )
+                else:
+                    print(f"[P1-608] LONG {symbol} 잔고={actual_qty:.8f} → OPEN 복구")
+                    long_position_state.rollback_closing()
+        except Exception as e:
+            print(f"[P1-608][WARN] LONG CLOSING 복구 실패: {e}")
+            long_position_state.rollback_closing()
 
 
 def get_4h_candle_key(timestamp: datetime = None) -> str:
@@ -1115,6 +1173,9 @@ def run_trading_cycle(
                         print(f"[LONG_EXIT] {exit_decision.reason_str}")
                         print(f"[LONG_EXIT] profit_pct={exit_decision.profit_pct*100:+.2f}% hold_min={exit_decision.hold_minutes}")
 
+                        # P1-608: CLOSING 상태 전환 (매도 주문 전)
+                        long_position_state.set_closing(reason=exit_reason_str)
+
                         # 청산 실행
                         result = trader.execute_sell(symbol, sell_all=True)
 
@@ -1124,8 +1185,12 @@ def run_trading_cycle(
 
                             print(f"[LONG_TRADE] side=SELL symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f}")
 
-                            # P1-595: state 정리
-                            long_position_state.clear_position(reason=exit_reason_str)
+                            # P1-608: CLOSED + 히스토리 기록
+                            long_position_state.close_position(
+                                reason=exit_reason_str,
+                                exit_price=result.price,
+                                exit_quantity=result.quantity,
+                            )
 
                             # PositionManager에서도 제거
                             pos = position_manager.get_position(symbol)
@@ -1165,6 +1230,8 @@ def run_trading_cycle(
                             return
                         else:
                             print(f"[LONG_EXIT][WARN] SELL failed: {result.message}, will retry next cycle")
+                            # P1-608: CLOSING → OPEN 롤백 (매도 실패)
+                            long_position_state.rollback_closing()
                     else:
                         print(f"[LONG_EXIT] decision=HOLD profit_pct={exit_decision.profit_pct*100:+.2f}%")
 
@@ -1371,6 +1438,10 @@ def run_trading_cycle(
                 sell_qty = position if position > 0 else (pos.quantity if pos else 0)
                 if pos and sell_qty > 0:
                     print(f"🔴 SHORT 엔진 청산 실행: {sell_qty:.8f}")
+
+                    # P1-608: CLOSING 상태 전환 (매도 주문 전)
+                    short_position_state.set_closing(reason=exit_reason.value)
+
                     # P1-576: 실제 잔고 없으면 엔진 포지션 수량으로 SELL 실행
                     if position > 0:
                         result = trader.execute_sell(symbol, sell_all=True)
@@ -1430,6 +1501,8 @@ def run_trading_cycle(
                     else:
                         # P1-567: 실패 로그
                         print(f"[SHORT_TRADE][ERR] side=SELL code=FAIL msg={result.message}")
+                        # P1-608: CLOSING → OPEN 롤백 (매도 실패)
+                        short_position_state.rollback_closing()
                         # P1-572: SELL 재시도 정책
                         retry_status = short_engine.mark_sell_failed()
                         retry_info = short_engine.get_sell_retry_info()
@@ -2106,6 +2179,9 @@ def main():
 
     # P1-539: 최소주문금액 설정 출력
     print(f"\n[MIN_ORDER] buy={get_min_buy_order_krw():,} sell={get_min_sell_order_krw():,}")
+
+    # P1-608: 봇 시작 시 CLOSING 상태 복구
+    _recover_closing_state(dry_run)
 
     # P1-540-R01 + P1-542: SHORT 멀티심볼 스캐너 초기화
     short_scanner = get_short_symbol_scanner()

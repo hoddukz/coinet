@@ -2,6 +2,7 @@
 # Path: /Users/hodduk/Documents/git/coinet/src/state/long_position_state.py
 """
 P1-595: LONG 포지션 상태 관리
+P1-608: 포지션 라이프사이클 (OPEN → CLOSING → CLOSED + 히스토리)
 
 LONG 엔진의 포지션 상태를 파일로 영속화하여 재시작 시 복구한다.
 SHORT와 동일한 구조이나, 파일 분리하여 서로 침범 없이 관리.
@@ -10,6 +11,9 @@ SHORT와 동일한 구조이나, 파일 분리하여 서로 침범 없이 관리
   [LONG_STATE] load ok|missing|invalid
   [LONG_STATE] save symbol=... qty=... price=...
   [LONG_STATE] clear reason=...
+  [LONG_STATE] closing reason=...
+  [LONG_STATE] closed reason=... → history
+  [LONG_STATE] rollback reason=closing_failed
 """
 
 import json
@@ -50,26 +54,33 @@ def _backup_corrupt_file() -> str:
     return ""
 
 
+def _save_raw(data: dict) -> bool:
+    """P1-608: 내부용 state 파일 직접 쓰기"""
+    try:
+        _ensure_data_dir()
+        data["last_update_at"] = datetime.now().isoformat()
+        # P1-603: 원자적 쓰기
+        try:
+            from src.utils.state_utils import atomic_write_json
+            if not atomic_write_json(STATE_FILE, data):
+                raise Exception("atomic_write_json failed")
+        except ImportError:
+            with open(STATE_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        return True
+    except Exception as e:
+        print(f"[LONG_STATE] _save_raw failed error={e}")
+        return False
+
+
 def load_position() -> Optional[dict]:
     """
     저장된 포지션 상태 로드
 
+    P1-608: status 필드 포함 (OPEN/CLOSING/CLOSED)
+
     Returns:
         dict: 포지션 정보 또는 None
-        {
-            "version": 1,
-            "status": "OPEN",
-            "symbol": "KRW-BTC",
-            "entry_price": 131070000.0,
-            "quantity": 0.00007626,
-            "opened_at": "2026-01-25T15:10:15",
-            "highest_price": 131070000.0,
-            "trailing_active": false,
-            "entry_reason": "RSI <= 35",
-            "exit_reason": null,
-            "last_update_at": "...",
-            "meta": {...}
-        }
     """
     try:
         if not os.path.exists(STATE_FILE):
@@ -84,8 +95,16 @@ def load_position() -> Optional[dict]:
             print("[LONG_STATE] load invalid reason=missing_symbol")
             return None
 
-        # 표준 로그
-        print(f"[LONG_STATE] load ok symbol={data.get('symbol')} qty={data.get('quantity', 0):.8f} price={data.get('entry_price', 0):,.0f}")
+        # P1-608: status 필드 기본값 보장
+        data.setdefault("status", "OPEN")
+
+        # P1-608: CLOSING 상태 경고 로그
+        status = data.get("status", "OPEN")
+        if status == "CLOSING":
+            print(f"[LONG_STATE] load ok status=CLOSING symbol={data.get('symbol')} (매도 시도 중 중단됨 — 복구 필요)")
+        else:
+            # 표준 로그
+            print(f"[LONG_STATE] load ok symbol={data.get('symbol')} qty={data.get('quantity', 0):.8f} price={data.get('entry_price', 0):,.0f} status={status}")
         return data
 
     except json.JSONDecodeError as e:
@@ -113,16 +132,6 @@ def save_position(
 ) -> bool:
     """
     포지션 상태 저장
-
-    Args:
-        symbol: 심볼
-        entry_price: 진입가
-        opened_at: 진입시각
-        quantity: 수량
-        highest_price: 트레일링용 고점
-        trailing_active: 트레일링 활성화 여부
-        entry_reason: 진입 사유
-        meta: 추가 메타데이터 (uuid_buy, fee_krw 등)
 
     Returns:
         bool: 성공 여부
@@ -153,8 +162,7 @@ def save_position(
             from src.utils.state_utils import atomic_write_json
             if not atomic_write_json(STATE_FILE, data):
                 raise Exception("atomic_write_json failed")
-        except:
-            # fallback: 직접 쓰기
+        except ImportError:
             with open(STATE_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
 
@@ -165,35 +173,158 @@ def save_position(
         return False
 
 
-def clear_position(reason: str = "closed") -> bool:
+# ============================================
+# P1-608: 라이프사이클 함수
+# ============================================
+
+def set_closing(reason: str = "") -> bool:
     """
-    포지션 상태 삭제 (청산 시)
+    P1-608: 매도 주문 전송 전에 호출 — status를 CLOSING으로 변경
 
     Args:
-        reason: 삭제 사유 (closed, reconcile, manual, tp, sl, trail, max_hold 등)
+        reason: 청산 사유
 
     Returns:
         bool: 성공 여부
     """
     try:
-        if os.path.exists(STATE_FILE):
-            os.remove(STATE_FILE)
-            print(f"[LONG_STATE] clear reason={reason}")
-        else:
-            print(f"[LONG_STATE] clear reason={reason} (already_empty)")
-        return True
+        data = load_position()
+        if not data:
+            print("[LONG_STATE] set_closing failed reason=no_position")
+            return False
+
+        data["status"] = "CLOSING"
+        data["exit_reason"] = reason
+        result = _save_raw(data)
+        if result:
+            print(f"[LONG_STATE] closing reason={reason} symbol={data.get('symbol')}")
+        return result
     except Exception as e:
-        print(f"[LONG_STATE] clear failed reason=exception error={e}")
+        print(f"[LONG_STATE] set_closing failed error={e}")
         return False
 
 
-def update_highest_price(new_high: float) -> bool:
+def close_position(
+    reason: str = "closed",
+    exit_price: float = 0,
+    exit_quantity: float = 0,
+) -> bool:
     """
-    트레일링용 고점 업데이트
+    P1-608: 매도 체결 확인 후 호출 — CLOSED 처리 + 히스토리 기록
+
+    Args:
+        reason: 청산 사유
+        exit_price: 청산가
+        exit_quantity: 청산 수량
 
     Returns:
         bool: 성공 여부
     """
+    try:
+        # state 읽기 (히스토리 기록용)
+        data = None
+        if os.path.exists(STATE_FILE):
+            try:
+                with open(STATE_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except:
+                pass
+
+        # 히스토리 기록
+        if data and data.get("symbol"):
+            entry_price = data.get("entry_price", 0)
+            quantity = exit_quantity if exit_quantity > 0 else data.get("quantity", 0)
+            pnl_pct = ((exit_price - entry_price) / entry_price * 100) if entry_price > 0 and exit_price > 0 else 0
+
+            history_record = {
+                "track": "LONG",
+                "symbol": data.get("symbol"),
+                "entry_price": entry_price,
+                "exit_price": exit_price,
+                "quantity": quantity,
+                "entry_time": data.get("opened_at", ""),
+                "exit_time": datetime.now().isoformat(),
+                "exit_reason": reason,
+                "pnl_pct": round(pnl_pct, 4),
+                "entry_reason": data.get("entry_reason", ""),
+            }
+
+            try:
+                from src.state.position_history import append_history
+                append_history(history_record)
+            except Exception as e:
+                print(f"[LONG_STATE][WARN] history append failed error={e}")
+
+        # state 파일 삭제
+        if os.path.exists(STATE_FILE):
+            os.remove(STATE_FILE)
+            print(f"[LONG_STATE] closed reason={reason}")
+        else:
+            print(f"[LONG_STATE] closed reason={reason} (already_empty)")
+
+        return True
+    except Exception as e:
+        print(f"[LONG_STATE] close_position failed error={e}")
+        return False
+
+
+def rollback_closing() -> bool:
+    """
+    P1-608: 매도 실패 시 호출 — CLOSING → OPEN 복구
+
+    Returns:
+        bool: 성공 여부
+    """
+    try:
+        data = load_position()
+        if not data:
+            print("[LONG_STATE] rollback failed reason=no_position")
+            return False
+
+        if data.get("status") != "CLOSING":
+            print(f"[LONG_STATE] rollback skipped reason=not_closing status={data.get('status')}")
+            return False
+
+        data["status"] = "OPEN"
+        data["exit_reason"] = None
+        result = _save_raw(data)
+        if result:
+            print(f"[LONG_STATE] rollback reason=closing_failed symbol={data.get('symbol')}")
+        return result
+    except Exception as e:
+        print(f"[LONG_STATE] rollback failed error={e}")
+        return False
+
+
+def is_closing() -> bool:
+    """P1-608: 현재 CLOSING 상태인지 확인"""
+    try:
+        if not os.path.exists(STATE_FILE):
+            return False
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data.get("status") == "CLOSING"
+    except:
+        return False
+
+
+def clear_position(reason: str = "closed") -> bool:
+    """
+    포지션 상태 삭제 (하위 호환 wrapper)
+
+    P1-608: close_position()으로 위임하여 히스토리 기록 포함.
+
+    Args:
+        reason: 삭제 사유
+
+    Returns:
+        bool: 성공 여부
+    """
+    return close_position(reason=reason)
+
+
+def update_highest_price(new_high: float) -> bool:
+    """트레일링용 고점 업데이트"""
     try:
         data = load_position()
         if data:
@@ -210,12 +341,7 @@ def update_highest_price(new_high: float) -> bool:
 
 
 def set_trailing_active(active: bool = True) -> bool:
-    """
-    트레일링 활성화 상태 업데이트
-
-    Returns:
-        bool: 성공 여부
-    """
+    """트레일링 활성화 상태 업데이트"""
     try:
         data = load_position()
         if data:
@@ -231,13 +357,7 @@ def set_trailing_active(active: bool = True) -> bool:
 
 
 def has_position() -> bool:
-    """
-    현재 LONG 포지션이 있는지 확인
-    (파일 존재 및 유효성 체크)
-
-    Returns:
-        bool: 포지션 존재 여부
-    """
+    """현재 LONG 포지션이 있는지 확인"""
     try:
         if not os.path.exists(STATE_FILE):
             return False
@@ -249,12 +369,7 @@ def has_position() -> bool:
 
 
 def get_position_symbol() -> Optional[str]:
-    """
-    현재 LONG 포지션의 심볼 반환
-
-    Returns:
-        str: 심볼 또는 None
-    """
+    """현재 LONG 포지션의 심볼 반환"""
     try:
         if not os.path.exists(STATE_FILE):
             return None
@@ -273,11 +388,11 @@ def get_position_symbol() -> Optional[str]:
 
 class ReconcileResult:
     """Reconcile 판정 결과"""
-    KEEP = "KEEP"           # state와 실제 잔고 일치
-    CLEARED = "CLEARED"     # state는 OPEN인데 실제 잔고가 0 → state clear
-    FIXED = "FIXED"         # qty mismatch → state 수량 조정
-    ADOPTED = "ADOPTED"     # P1-600: state 없음 + 잔고 있음 → 자동 이어받기
-    SKIPPED = "SKIPPED"     # reconcile 스킵 (DRY_RUN 등)
+    KEEP = "KEEP"
+    CLEARED = "CLEARED"
+    FIXED = "FIXED"
+    ADOPTED = "ADOPTED"
+    SKIPPED = "SKIPPED"
 
 
 def reconcile_position(
@@ -291,14 +406,6 @@ def reconcile_position(
     """
     LONG 포지션 정합성 체크 (거래소 잔고 vs state)
 
-    Args:
-        actual_qty: 실제 거래소 잔고 수량
-        actual_symbol: 실제 심볼 (잔고가 있는 경우)
-        actual_avg_price: 실제 평균 매수가 (FIXED 시 사용)
-        dry_run: DRY_RUN 모드 여부
-        tolerance_ratio: 수량 오차 허용 비율 (0.001 = 0.1%)
-        tolerance_abs: 수량 오차 허용 절대값
-
     Returns:
         tuple: (ReconcileResult, reason_str)
     """
@@ -310,7 +417,7 @@ def reconcile_position(
     # 허용 오차 계산
     tolerance = max(tolerance_abs, state_qty * tolerance_ratio) if state_qty > 0 else tolerance_abs
 
-    # Case 1: state 없음 + 잔고 없음 → KEEP (정상)
+    # Case 1: state 없음 + 잔고 없음 → KEEP
     if not state_exists and actual_qty <= tolerance_abs:
         print(f"[LONG_RECONCILE] result=KEEP reason=no_state_no_balance")
         return (ReconcileResult.KEEP, "no_state_no_balance")
@@ -322,7 +429,7 @@ def reconcile_position(
             clear_position(reason="reconcile_cleared")
         return (ReconcileResult.CLEARED, "state_open_but_no_balance")
 
-    # Case 3: state 없음 + 잔고 있음 → P1-600 ADOPTED (자동 이어받기)
+    # Case 3: state 없음 + 잔고 있음 → ADOPTED
     if not state_exists and actual_qty > tolerance_abs:
         print(f"[LONG_RECONCILE] result=ADOPTED reason=no_state_but_has_balance symbol={actual_symbol} qty={actual_qty:.8f} avg_price={actual_avg_price:,.0f}")
         if not dry_run and actual_symbol:
@@ -344,7 +451,6 @@ def reconcile_position(
         else:
             print(f"[LONG_RECONCILE] result=FIXED reason=qty_mismatch state={state_qty:.8f} actual={actual_qty:.8f} diff={qty_diff:.8f}")
             if not dry_run:
-                # 실제 잔고 기준으로 state 업데이트
                 state["quantity"] = actual_qty
                 state["last_update_at"] = datetime.now().isoformat()
                 with open(STATE_FILE, "w", encoding="utf-8") as f:
