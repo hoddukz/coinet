@@ -517,22 +517,49 @@ def select_trading_symbol(
     fallback_symbol: str = "KRW-BTC",
     position_manager: PositionManager = None,
     short_engine: ShortEngine = None,
+    holdings: Dict[str, float] = None,
 ) -> Tuple[str, str, int]:
     """
-    P1-540-R01 + P1-541 + P1-545 + P1-546 + P1-563: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + Stickiness
+    P1-540-R01 + P1-541 + P1-545 + P1-546 + P1-563 + P1-605: SHORT 스캐너 결과에서 트레이딩 심볼 선택 + Stickiness
 
     Args:
         scanner: ShortSymbolScanner 인스턴스
         fallback_symbol: 스캐너 비활성화 또는 결과 없을 때 사용할 기본 심볼
         position_manager: 포지션 매니저 (포지션 보유 시 심볼 교체 차단용)
         short_engine: SHORT 엔진 (P1-563: 포지션 보유 시 심볼 락)
+        holdings: 현재 보유 잔고 dict (P1-605: orphan 감지용)
 
     Returns:
         tuple: (selected_symbol, source, candidates_count)
         - selected_symbol: 선택된 심볼
-        - source: "scanner" | "priority" | "fallback" | "sticky_hold" | "position_lock"
+        - source: "scanner" | "priority" | "fallback" | "sticky_hold" | "position_lock" | "orphan_priority"
         - candidates_count: 후보 심볼 수
     """
+    # P1-605: 미관리 포지션(orphan) 우선 선택
+    if holdings and short_engine and short_engine.enabled:
+        # LONG 심볼 제외
+        long_symbols_str = os.getenv("LONG_SYMBOLS", "KRW-BTC")
+        long_symbols = {s.strip() for s in long_symbols_str.split(",") if s.strip()}
+
+        # SHORT state에서 관리 중인 심볼 확인
+        managed_symbols = set()
+        pos = short_engine.get_position()
+        if pos and pos.symbol:
+            managed_symbols.add(pos.symbol)
+
+        # orphan 감지: 잔고 있으나 LONG도 SHORT state도 아닌 심볼
+        for symbol, qty in holdings.items():
+            if symbol in long_symbols:
+                continue
+            if symbol in managed_symbols:
+                continue
+            # dust 필터: MIN_POSITION_VALUE(5000원) 이하 무시 - 현재가 조회 생략, qty만 확인
+            # (실제 가치는 run_trading_cycle에서 평가하므로 여기선 존재 여부만 체크)
+            if qty <= 0:
+                continue
+            print(f"[SHORT_SCAN] decision=ORPHAN_PRIORITY symbol={symbol} reason=unmanaged_holding qty={qty:.8f}")
+            return symbol, "orphan_priority", 0
+
     # P1-563 + P1-573: SHORT 엔진 스위치 차단 (최우선)
     if short_engine and short_engine.enabled:
         should_block, block_reason = short_engine.should_block_switch()
@@ -2162,8 +2189,10 @@ def main():
                     cycle_source = "multi"
                     cycle_candidates = 0
                 else:
-                    # P1-540/542/545/563: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락)
-                    trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine())
+                    # P1-605: orphan 감지를 위해 사이클 전 holdings 조회
+                    pre_holdings = Trader(dry_run=dry_run).get_holdings()
+                    # P1-540/542/545/563/605: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락 + Orphan)
+                    trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine(), pre_holdings)
 
                 # P1-542: [CYCLE] 로그 출력
                 print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
@@ -2209,8 +2238,10 @@ def main():
             cycle_source = "multi"
             cycle_candidates = 0
         else:
-            # P1-540/542/545/563: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락)
-            trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine())
+            # P1-605: orphan 감지를 위해 사이클 전 holdings 조회
+            pre_holdings = Trader(dry_run=dry_run).get_holdings()
+            # P1-540/542/545/563/605: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락 + Orphan)
+            trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine(), pre_holdings)
 
         # P1-542: [CYCLE] 로그 출력
         print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
