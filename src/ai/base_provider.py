@@ -163,6 +163,7 @@ class MarketContext:
     news: Optional[List[str]] = None  # 뉴스 헤드라인
     holdings: Optional[Dict[str, float]] = None  # 보유 현황
     balance: Optional[float] = None  # 원화 잔고
+    strategy: str = "SHORT"  # P1-606: "SHORT" | "LONG" 전략 구분
 
 
 class AIProvider(ABC):

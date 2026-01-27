@@ -1067,12 +1067,47 @@ def run_trading_cycle(
                 long_strategy.print_status(symbol, total_krw, long_exposure_krw)
 
                 # ========================================
-                # P1-598: LONG_EXIT 체크 (진입 전에 먼저 청산 판단)
+                # P1-606: LONG 전용 AI 분석
                 # ========================================
+                long_ai_decision = "HOLD"
+                long_ai_confidence = 0.0
                 current_price = analyzer.get_current_price()
 
+                if symbol in long_strategy.symbols:
+                    try:
+                        print(f"\n🧠 [LONG_AI] {ai.name} LONG 분석 요청 중...")
+                        context_long = analyzer.get_market_context(
+                            balance=balance,
+                            holdings=holdings,
+                            include_news=False,
+                        )
+                        context_long.strategy = "LONG"
+                        long_decision_ai: TradingDecision = ai.analyze(context_long)
+                        long_decision_ai = validate_decision(long_decision_ai, balance=balance, min_order_amount=get_min_buy_order_krw())
+                        long_ai_decision = long_decision_ai.action.value
+                        long_ai_confidence = long_decision_ai.confidence * 100  # 0~1 → 0~100
+
+                        print(f"[LONG_AI] result: action={long_ai_decision} confidence={long_ai_confidence:.0f}%")
+                        print(f"[LONG_AI] reason: {long_decision_ai.reason}")
+
+                    except Exception as e:
+                        print(f"[LONG_AI][WARN] AI 분석 실패 - HOLD 폴백: {e}")
+                        long_ai_decision = "HOLD"
+                        long_ai_confidence = 0.0
+                        logger.log_error("LONG AI 분석", e)
+                else:
+                    print(f"[LONG_AI] SKIP - {symbol} not in LONG symbols")
+
+                # ========================================
+                # P1-598: LONG_EXIT 체크 (진입 전에 먼저 청산 판단)
+                # ========================================
+
                 if long_state and long_state.get("symbol") == symbol:
-                    exit_decision = long_strategy.evaluate_exit(symbol, current_price)
+                    exit_decision = long_strategy.evaluate_exit(
+                        symbol, current_price,
+                        ai_decision=long_ai_decision,
+                        ai_confidence=long_ai_confidence,
+                    )
 
                     if exit_decision.action == LongExitAction.SELL:
                         exit_reason_str = exit_decision.reason.value if exit_decision.reason else "unknown"
@@ -1150,6 +1185,8 @@ def run_trading_cycle(
                             total_krw=total_krw,
                             long_exposure_krw=long_exposure_krw,
                             dry_run=dry_run,
+                            ai_decision=long_ai_decision,
+                            ai_confidence=long_ai_confidence,
                         )
                         long_decision_action = long_decision.action
                         long_decision_reason = long_decision.reason

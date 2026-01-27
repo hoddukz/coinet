@@ -54,12 +54,13 @@ class LongExitAction(Enum):
 
 
 class LongExitReason(Enum):
-    """LONG 청산 사유 (P1-596)"""
+    """LONG 청산 사유 (P1-596, P1-606)"""
     TP = "take_profit"
     SL = "stop_loss"
     TRAIL = "trailing_stop"
     MAX_HOLD = "max_hold_timeout"
     FORCE_EXIT = "force_exit_test"
+    SIGNAL = "ai_signal"  # P1-606: AI SELL 시그널
 
 
 @dataclass
@@ -134,6 +135,10 @@ class LongTrackStrategy:
             self.tp_pct = self._parse_float(legacy_tp, 0.20)
         self.take_profit_rate = self.tp_pct  # 호환성 유지
 
+        # P1-606: AI 확신도 기준
+        self.entry_min_ai_conf = self._parse_float(os.getenv("LONG_ENTRY_MIN_AI_CONF", "65"), 65)
+        self.exit_min_ai_conf = self._parse_float(os.getenv("LONG_EXIT_MIN_AI_CONF", "60"), 60)
+
         # P1-596: 테스트 플래그 (DRY_RUN에서만 허용)
         self.test_force_enter = self._parse_bool(os.getenv("LONG_TEST_FORCE_ENTER", "false"))
         self.test_force_exit = self._parse_bool(os.getenv("LONG_TEST_FORCE_EXIT", "false"))
@@ -182,6 +187,7 @@ class LongTrackStrategy:
         trail_str = f"on={self.trail_on_pct*100:.1f}%/off={self.trail_off_pct*100:.1f}%" if self.trail_on_pct and self.trail_off_pct else "OFF"
         max_hold_str = f"{self.max_hold_minutes}m" if self.max_hold_minutes else "OFF"
         print(f"[LONG_CONFIG] exit: TP={tp_str} SL={sl_str} Trail={trail_str} MaxHold={max_hold_str}")
+        print(f"[LONG_CONFIG] AI: entry_min_conf={self.entry_min_ai_conf} exit_min_conf={self.exit_min_ai_conf}")
 
         # P1-598-R01: dry_run_source 로그
         mode_str = "DRY" if self.dry_run else "LIVE"
@@ -311,15 +317,19 @@ class LongTrackStrategy:
         total_krw: float,
         long_exposure_krw: float = 0,
         dry_run: bool = True,
+        ai_decision: str = "HOLD",
+        ai_confidence: float = 0,
     ) -> LongDecision:
         """
-        LONG 트랙 매수 평가
+        LONG 트랙 매수 평가 (P1-606: AI 동시 충족)
 
         Args:
             symbol: 심볼
             total_krw: 총 자산
             long_exposure_krw: 현재 LONG 노출
             dry_run: DRY RUN 모드 여부
+            ai_decision: AI 판단 ("BUY"/"SELL"/"HOLD")
+            ai_confidence: AI 확신도 (0~100)
 
         Returns:
             LongDecision: 판단 결과
@@ -382,10 +392,29 @@ class LongTrackStrategy:
                 budget_available=available,
             )
 
-        # 7. 모든 조건 충족 → BUY
+        # 7. P1-606: AI BUY 동시 충족 체크
+        if ai_decision != "BUY":
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason=f"AI BUY 미충족 (RSI={rsi_1d:.1f}✓, AI={ai_decision}✗)",
+                symbol=symbol,
+                rsi_1d=rsi_1d,
+                budget_available=available,
+            )
+
+        if ai_confidence < self.entry_min_ai_conf:
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason=f"AI 확신도 부족 (RSI={rsi_1d:.1f}✓, AI={ai_decision} conf={ai_confidence:.0f}<{self.entry_min_ai_conf:.0f})",
+                symbol=symbol,
+                rsi_1d=rsi_1d,
+                budget_available=available,
+            )
+
+        # 8. 모든 조건 충족 → BUY (RSI + AI 동시)
         return LongDecision(
             action=LongAction.BUY,
-            reason=f"RSI 트리거 충족 (RSI={rsi_1d:.1f} <= {self.rsi_threshold})",
+            reason=f"RSI+AI 동시 충족 (RSI={rsi_1d:.1f}≤{self.rsi_threshold}, AI={ai_decision} conf={ai_confidence:.0f})",
             symbol=symbol,
             amount_krw=self.order_krw,
             rsi_1d=rsi_1d,
@@ -409,15 +438,19 @@ class LongTrackStrategy:
         self,
         symbol: str,
         current_price: float,
+        ai_decision: str = "HOLD",
+        ai_confidence: float = 0,
     ) -> LongExitDecision:
         """
-        P1-596: LONG 청산 조건 평가
+        P1-596 + P1-606: LONG 청산 조건 평가
 
-        우선순위: FORCE_EXIT > SL > MaxHold > Trail > TP
+        우선순위: FORCE_EXIT > SL > MaxHold > Trail > SIGNAL(AI) > TP
 
         Args:
             symbol: 심볼
             current_price: 현재가
+            ai_decision: AI 판단 ("BUY"/"SELL"/"HOLD")
+            ai_confidence: AI 확신도 (0~100)
 
         Returns:
             LongExitDecision: 청산 판단 결과
@@ -550,7 +583,22 @@ class LongTrackStrategy:
                         hold_minutes=hold_minutes,
                     )
 
-        # 5. TP (익절)
+        # 5. P1-606: AI SELL 시그널
+        if ai_decision == "SELL" and ai_confidence >= self.exit_min_ai_conf:
+            print(f"[LONG_EXIT] AI SIGNAL triggered: AI=SELL conf={ai_confidence:.0f} >= {self.exit_min_ai_conf:.0f}")
+            return LongExitDecision(
+                action=LongExitAction.SELL,
+                reason=LongExitReason.SIGNAL,
+                reason_str=f"ai_signal (AI=SELL conf={ai_confidence:.0f}%)",
+                symbol=symbol,
+                quantity=quantity,
+                entry_price=entry_price,
+                current_price=current_price,
+                profit_pct=profit_pct,
+                hold_minutes=hold_minutes,
+            )
+
+        # 6. TP (익절)
         if self.tp_pct and profit_pct >= self.tp_pct:
             print(f"[LONG_EXIT] TP triggered: {profit_pct*100:.2f}% >= {self.tp_pct*100:.1f}%")
             return LongExitDecision(
