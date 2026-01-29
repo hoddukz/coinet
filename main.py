@@ -527,6 +527,13 @@ def check_position_sync(
     # 케이스 2: 내부 포지션 없음 + 실제 잔고 있음 (미추적 포지션)
     # P1-528-R01: LONG 상태가 있으면 "미추적 포지션" 억제 (SYNC OK)
     if not has_internal_position and has_exchange_position:
+        # P1-611: LONG position_state 먼저 체크 (SHORT과 동일 패턴)
+        long_pos_state = long_position_state.load_position()
+        if long_pos_state and long_pos_state.get("symbol") == symbol and long_pos_state.get("status") in ("OPEN", "CLOSING"):
+            print(f"[SYNC OK] LONG position_state 존재 - 거래소 잔고 인정 ({symbol})")
+            return True, ""
+
+        # 기존 long_state_manager 체크 (쿨다운 기록 기반 - fallback)
         long_state_manager = get_long_state_manager()
         if long_state_manager.has_position(symbol):
             print(f"[SYNC OK] LONG 상태 존재 - 거래소 잔고 인정 ({symbol})")

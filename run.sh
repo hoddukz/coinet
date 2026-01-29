@@ -320,9 +320,11 @@ run_container_loop() {
   # P1-532: --env-file은 DRY_RUN 필터링된 임시 파일 사용
   # P1-533-R00-01: ALLOW_LONG_LIVE_EXEC는 커맨드 레벨에서만 주입 (exec 단발은 가드 발동)
   # P1-589: OPS_LAUNCHED=1로 main.py LIVE 가드 통과
+  # P1-611: TZ=Asia/Seoul로 KST 타임존 설정
   sudo docker run -d --name "$NAME" --restart unless-stopped \
     $user_args \
     --env-file "$tmp_env" \
+    -e "TZ=Asia/Seoul" \
     -e "INTERVAL_SEC=$INTERVAL_SEC" \
     -e "DRY_RUN=$dry_run_val" \
     -e "OPS_LAUNCHED=$ops_launched" \
