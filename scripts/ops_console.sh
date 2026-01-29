@@ -158,14 +158,24 @@ fn_exchange_balance() {
     docker exec "$CONTAINER_NAME" python3 -c "
 from src.trader import Trader
 t = Trader()
-holdings = t.get_holdings()
-print('\\n[보유 자산]')
-for h in holdings:
-    currency = h.get('currency', '')
-    balance = float(h.get('balance', 0))
-    avg_price = float(h.get('avg_buy_price', 0))
-    if balance > 0:
-        print(f\"  {currency}: {balance:.8f} (평단: {avg_price:,.0f})\" if avg_price > 0 else f\"  {currency}: {balance:.8f}\")
+# KRW 잔고
+krw = t.get_balance('KRW')
+print(f'\\n[원화 잔고]')
+print(f'  KRW: {krw:,.0f}원')
+# 코인 잔고 (상세)
+holdings = t.get_holdings_detail()
+print(f'\\n[보유 자산]')
+if not holdings:
+    print('  보유 코인 없음')
+else:
+    for symbol, info in holdings.items():
+        qty = info.get('qty', 0)
+        avg_price = info.get('avg_buy_price', 0)
+        value = qty * avg_price
+        if avg_price > 0:
+            print(f'  {symbol}: {qty:.8f} (평단: {avg_price:,.0f}, 가치: {value:,.0f}원)')
+        else:
+            print(f'  {symbol}: {qty:.8f}')
 " 2>/dev/null || echo "조회 실패 (컨테이너 실행 확인)"
     press_enter
 }
@@ -425,10 +435,12 @@ fn_trouble_check() {
     docker exec "$CONTAINER_NAME" python3 -c "
 from src.trader import Trader
 t = Trader()
-for h in t.get_holdings():
-    bal = float(h.get('balance', 0))
-    if bal > 0 and h.get('currency') != 'KRW':
-        print(f\"  KRW-{h.get('currency')}: {bal:.8f}\")
+holdings = t.get_holdings()
+if not holdings:
+    print('  보유 코인 없음')
+else:
+    for symbol, qty in holdings.items():
+        print(f'  {symbol}: {qty:.8f}')
 " 2>/dev/null || echo "  조회 실패"
 
     press_enter

@@ -532,6 +532,12 @@ def check_position_sync(
             print(f"[SYNC OK] LONG 상태 존재 - 거래소 잔고 인정 ({symbol})")
             return True, ""
 
+        # P1-609: SHORT 상태가 있으면 "미추적 포지션" 억제 (SYNC OK)
+        short_state = short_position_state.load_position()
+        if short_state and short_state.get("symbol") == symbol and short_state.get("status") in ("OPEN", "CLOSING"):
+            print(f"[SYNC OK] SHORT 상태 존재 - 거래소 잔고 인정 ({symbol})")
+            return True, ""
+
         # P1-605: orphan_priority로 선택된 심볼은 HALT 대신 통과 → reconcile이 ADOPTED 처리
         if cycle_source == "orphan_priority":
             print(f"[SYNC] ORPHAN_BYPASS symbol={symbol} qty={exchange_qty:.8f} value={exchange_value:,.0f}원")
