@@ -150,6 +150,15 @@ LONG_BUY_COOLDOWN_HOURS=24
 - 보류 항목: 로컬 LLM 전환, LLM 장애 시 리포트 표현 개선
 
 ### 현재 진행 중 (Active)
+- **P1-610: AI 자율 멀티 포지션 매매 시스템** - 🔄 진행 중
+  - Phase 1-4 (방식 2): ✅ main 브랜치 배포 완료
+    - N개 코인 동시 거래, AI가 배분 비율/타이밍 결정
+    - 예비자금 80% 확신도 이상 시 15%까지 사용
+  - Phase 5 (방식 3): ✅ 인프라 구현 완료 (`feature/p1-610-method3` 브랜치)
+    - 지정가 주문 (execute_limit_buy/sell)
+    - 미체결 주문 관리 (pending_orders.py)
+    - 조건부 주문 엔진 (conditional_engine.py)
+    - **다음**: main.py 통합 + 테스트 후 머지
 - **SHORT 엔진 SSOT 정리** - ✅ 완료 (P1-584)
   - 포지션 SSOT: `short_position_state.json` 단일화
   - PositionManager SHORT 가드 추가 (충돌 방지)
@@ -182,6 +191,60 @@ LONG_BUY_COOLDOWN_HOURS=24
 ## 날짜별 작업 내역
 
 ### 2026-01-29
+
+#### 세션 2: P1-610 Phase5 - 지정가/조건부 주문 인프라 (브랜치: feature/p1-610-method3)
+
+**P1-610 Phase5-1: 지정가 주문 인프라 (trader.py)**
+- `execute_limit_buy(symbol, price, amount/volume)` 추가
+- `execute_limit_sell(symbol, price, quantity)` 추가
+- `cancel_order(uuid)` 추가
+- `get_order_status(uuid)` 추가
+- `get_open_orders(symbol)` 추가
+- `LimitOrderResult`, `OrderStatusResult`, `OrderState` 데이터클래스 추가
+- 커밋: db68a5e
+- 상태: ✅ 완료
+
+**P1-610 Phase5-2: 미체결 주문 상태 관리 (src/orders/pending_orders.py)**
+- `PendingOrderManager` 클래스 신규 생성
+- 미체결 주문 추가/조회/갱신/삭제
+- 만료 주문 체크 (`get_expired_orders`)
+- 자동 정리 (`cleanup_old_orders`)
+- 상태 파일: `data/pending_orders.json`
+- 상태: ✅ 완료
+
+**P1-610 Phase5-3: AI 응답 스키마 확장 (base_provider.py)**
+- `TradingDecision`에 새 필드 추가:
+  - `price_type`: "market" | "limit"
+  - `target_price`: 지정가
+  - `expire_minutes`: 만료 시간
+  - `fallback`: "market" | "cancel"
+  - `planned_orders`: 미래 계획 주문 목록
+- `PlannedOrder` 데이터클래스 추가
+- 상태: ✅ 완료
+
+**P1-610 Phase5-4: 조건부 주문 엔진 (src/orders/conditional_engine.py)**
+- `ConditionalOrderEngine` 클래스 신규 생성
+- 조건 유형 지원:
+  - `price_drop_N%`: 기준가 대비 N% 하락 시
+  - `price_rise_N%`: 기준가 대비 N% 상승 시
+  - `price_below_N`: N원 이하 시
+  - `price_above_N`: N원 이상 시
+  - `time_after_Nm/Nh`: N분/시간 후
+- `evaluate_all()`: 매 사이클 조건 평가
+- 상태 파일: `data/conditional_orders.json`
+- 상태: ✅ 완료
+
+**새 파일:**
+- `src/orders/__init__.py`
+- `src/orders/pending_orders.py`
+- `src/orders/conditional_engine.py`
+- `docs/work_order/P1-610-phase5.md`
+
+**브랜치 현황:**
+- `feature/p1-610-method3` 브랜치에서 작업 (main 영향 없음)
+- 다음 스텝: main.py 통합 + 테스트 후 머지
+
+---
 
 #### 세션 1: 포지션 상태 라이프사이클 개선 (P1-607, P1-608)
 
@@ -847,6 +910,9 @@ RESERVE = 30%      # 현금
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
+| 2026-01-29 | P1-610-Phase5 | 지정가/조건부 주문 인프라 | db68a5e |
+| 2026-01-29 | P1-608 | 포지션 상태 라이프사이클 (OPEN→CLOSING→CLOSED) | a1f9ff1 |
+| 2026-01-29 | P1-607 | LONG/SHORT 동일 심볼 충돌 방지 | 12f3573 |
 | 2026-01-24 | P1-584 | SHORT 포지션 SSOT 정리 및 충돌 방지 | 1bc92ae |
 | 2026-01-24 | P1-583 | 일일 운영 리포트 생성 | e43eb41 |
 | 2026-01-21 | P1-546 | SHORT_SCAN/CYCLE source 라벨 정합성 | 8dd35f8 |
