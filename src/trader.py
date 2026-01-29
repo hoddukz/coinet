@@ -28,6 +28,14 @@ class TradeStatus:
     FAILED = "FAILED"       # 실패
 
 
+# P1-610 Phase5: 주문 상태 (지정가용)
+class OrderState:
+    WAIT = "wait"           # 체결 대기
+    WATCH = "watch"         # 예약주문 대기
+    DONE = "done"           # 전체 체결 완료
+    CANCEL = "cancel"       # 주문 취소
+
+
 @dataclass
 class TradeResult:
     """거래 결과"""
@@ -47,6 +55,59 @@ class TradeResult:
     def __str__(self):
         status = "[DRY RUN] " if self.is_dry_run else ""
         return f"{status}{self.order_type} {self.symbol}: {self.quantity:.8f} @ {self.price:,.0f}원"
+
+
+@dataclass
+class LimitOrderResult:
+    """P1-610 Phase5: 지정가 주문 결과"""
+    success: bool
+    order_type: str  # BUY, SELL
+    symbol: str
+    price: float          # 지정가
+    quantity: float       # 주문 수량
+    amount: float         # 총 금액 (price * quantity)
+    message: str
+    timestamp: datetime
+    is_dry_run: bool = False
+    uuid: Optional[str] = None  # 주문 UUID
+    state: str = OrderState.WAIT  # 주문 상태
+    executed_volume: float = 0  # 체결된 수량
+    remaining_volume: float = 0  # 미체결 수량
+
+    def __str__(self):
+        status = "[DRY RUN] " if self.is_dry_run else ""
+        state_str = f"[{self.state}]" if self.state else ""
+        return f"{status}{state_str} LIMIT_{self.order_type} {self.symbol}: {self.quantity:.8f} @ {self.price:,.0f}원"
+
+
+@dataclass
+class OrderStatusResult:
+    """P1-610 Phase5: 주문 상태 조회 결과"""
+    success: bool
+    uuid: str
+    symbol: str
+    side: str  # bid(매수) / ask(매도)
+    ord_type: str  # limit / price / market
+    price: float  # 주문 가격
+    state: str  # wait / watch / done / cancel
+    volume: float  # 주문 수량
+    remaining_volume: float  # 미체결 수량
+    executed_volume: float  # 체결 수량
+    avg_price: float  # 평균 체결가
+    created_at: Optional[datetime] = None
+    message: str = ""
+
+    @property
+    def is_filled(self) -> bool:
+        return self.state == OrderState.DONE
+
+    @property
+    def is_waiting(self) -> bool:
+        return self.state == OrderState.WAIT
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.state == OrderState.CANCEL
 
 
 class Trader:
@@ -855,6 +916,483 @@ class Trader:
                 status=TradeStatus.UNKNOWN,
             )
 
+    # ============================================
+    # P1-610 Phase5: 지정가 주문
+    # ============================================
+
+    def execute_limit_buy(
+        self,
+        symbol: str,
+        price: float,
+        amount: float = None,
+        volume: float = None,
+    ) -> LimitOrderResult:
+        """
+        P1-610 Phase5: 지정가 매수
+
+        Args:
+            symbol: 종목 (예: "KRW-BTC")
+            price: 지정가 (원화)
+            amount: 매수 금액 (원화) - volume 미지정 시 사용
+            volume: 매수 수량 - 직접 지정 시 사용
+
+        Note:
+            amount 또는 volume 중 하나만 지정. volume 우선.
+
+        Returns:
+            LimitOrderResult: 주문 결과
+        """
+        timestamp = datetime.now()
+
+        # 수량 계산
+        if volume is not None:
+            quantity = volume
+        elif amount is not None:
+            quantity = amount / price
+        else:
+            return LimitOrderResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=price,
+                quantity=0,
+                amount=0,
+                message="amount 또는 volume 중 하나는 필수입니다",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+                state=OrderState.CANCEL,
+            )
+
+        total_amount = price * quantity
+
+        # 최소 금액 체크
+        if total_amount < self.min_buy_amount:
+            return LimitOrderResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=f"최소 매수 금액 미달: {total_amount:,.0f}원 < {self.min_buy_amount:,}원",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+                state=OrderState.CANCEL,
+            )
+
+        # P1-590: 중복 주문 방지 가드
+        dup_msg = self._check_dup_guard("BUY", symbol)
+        if dup_msg:
+            return LimitOrderResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=dup_msg,
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+                state=OrderState.CANCEL,
+            )
+
+        # P1-536: 샌드박스 주문 차단
+        sandbox = get_sandbox()
+        if sandbox.should_block_order() and not self.dry_run:
+            print(f"[SANDBOX][BLOCK] LIMIT_BUY order blocked (LIVE + sandbox)")
+            return LimitOrderResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message="[SANDBOX] 샌드박스 모드에서 실주문 차단됨",
+                timestamp=timestamp,
+                is_dry_run=False,
+                state=OrderState.CANCEL,
+            )
+
+        if self.dry_run:
+            import uuid as uuid_module
+            mock_uuid = f"LIMIT-{uuid_module.uuid4().hex[:8]}"
+            print(f"[LIMIT_BUY] DRY_RUN symbol={symbol} price={price:,.0f} qty={quantity:.8f} uuid={mock_uuid}")
+            return LimitOrderResult(
+                success=True,
+                order_type="BUY",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=f"[DRY RUN] 지정가 매수 주문 제출 완료",
+                timestamp=timestamp,
+                is_dry_run=True,
+                uuid=mock_uuid,
+                state=OrderState.WAIT,
+                remaining_volume=quantity,
+            )
+
+        # 실제 지정가 주문
+        try:
+            self._record_order_time("BUY", symbol)
+            order = self.upbit.buy_limit_order(symbol, price, quantity)
+
+            if order and 'uuid' in order:
+                order_uuid = order['uuid']
+                print(f"[LIMIT_BUY] SUBMIT symbol={symbol} price={price:,.0f} qty={quantity:.8f} uuid={order_uuid}")
+
+                return LimitOrderResult(
+                    success=True,
+                    order_type="BUY",
+                    symbol=symbol,
+                    price=price,
+                    quantity=quantity,
+                    amount=total_amount,
+                    message=f"지정가 매수 주문 제출 완료 (uuid={order_uuid})",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    uuid=order_uuid,
+                    state=OrderState.WAIT,
+                    remaining_volume=quantity,
+                )
+            else:
+                print(f"[LIMIT_BUY][WARN] order returned no uuid: {order}")
+                return LimitOrderResult(
+                    success=False,
+                    order_type="BUY",
+                    symbol=symbol,
+                    price=price,
+                    quantity=quantity,
+                    amount=total_amount,
+                    message=f"지정가 매수 실패: {order}",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    state=OrderState.CANCEL,
+                )
+
+        except Exception as e:
+            print(f"[LIMIT_BUY][ERROR] {e}")
+            return LimitOrderResult(
+                success=False,
+                order_type="BUY",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=f"지정가 매수 오류: {str(e)}",
+                timestamp=timestamp,
+                is_dry_run=False,
+                state=OrderState.CANCEL,
+            )
+
+    def execute_limit_sell(
+        self,
+        symbol: str,
+        price: float,
+        quantity: float,
+    ) -> LimitOrderResult:
+        """
+        P1-610 Phase5: 지정가 매도
+
+        Args:
+            symbol: 종목 (예: "KRW-BTC")
+            price: 지정가 (원화)
+            quantity: 매도 수량
+
+        Returns:
+            LimitOrderResult: 주문 결과
+        """
+        timestamp = datetime.now()
+        total_amount = price * quantity
+
+        # 최소 금액 체크
+        if total_amount < self.min_sell_amount:
+            return LimitOrderResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=f"최소 매도 금액 미달: {total_amount:,.0f}원 < {self.min_sell_amount:,}원",
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+                state=OrderState.CANCEL,
+            )
+
+        # P1-590: 중복 주문 방지 가드
+        dup_msg = self._check_dup_guard("SELL", symbol)
+        if dup_msg:
+            return LimitOrderResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=dup_msg,
+                timestamp=timestamp,
+                is_dry_run=self.dry_run,
+                state=OrderState.CANCEL,
+            )
+
+        # P1-536: 샌드박스 주문 차단
+        sandbox = get_sandbox()
+        if sandbox.should_block_order() and not self.dry_run:
+            print(f"[SANDBOX][BLOCK] LIMIT_SELL order blocked (LIVE + sandbox)")
+            return LimitOrderResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message="[SANDBOX] 샌드박스 모드에서 실주문 차단됨",
+                timestamp=timestamp,
+                is_dry_run=False,
+                state=OrderState.CANCEL,
+            )
+
+        if self.dry_run:
+            import uuid as uuid_module
+            mock_uuid = f"LIMIT-{uuid_module.uuid4().hex[:8]}"
+            print(f"[LIMIT_SELL] DRY_RUN symbol={symbol} price={price:,.0f} qty={quantity:.8f} uuid={mock_uuid}")
+            return LimitOrderResult(
+                success=True,
+                order_type="SELL",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=f"[DRY RUN] 지정가 매도 주문 제출 완료",
+                timestamp=timestamp,
+                is_dry_run=True,
+                uuid=mock_uuid,
+                state=OrderState.WAIT,
+                remaining_volume=quantity,
+            )
+
+        # 실제 지정가 주문
+        try:
+            self._record_order_time("SELL", symbol)
+            order = self.upbit.sell_limit_order(symbol, price, quantity)
+
+            if order and 'uuid' in order:
+                order_uuid = order['uuid']
+                print(f"[LIMIT_SELL] SUBMIT symbol={symbol} price={price:,.0f} qty={quantity:.8f} uuid={order_uuid}")
+
+                return LimitOrderResult(
+                    success=True,
+                    order_type="SELL",
+                    symbol=symbol,
+                    price=price,
+                    quantity=quantity,
+                    amount=total_amount,
+                    message=f"지정가 매도 주문 제출 완료 (uuid={order_uuid})",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    uuid=order_uuid,
+                    state=OrderState.WAIT,
+                    remaining_volume=quantity,
+                )
+            else:
+                print(f"[LIMIT_SELL][WARN] order returned no uuid: {order}")
+                return LimitOrderResult(
+                    success=False,
+                    order_type="SELL",
+                    symbol=symbol,
+                    price=price,
+                    quantity=quantity,
+                    amount=total_amount,
+                    message=f"지정가 매도 실패: {order}",
+                    timestamp=timestamp,
+                    is_dry_run=False,
+                    state=OrderState.CANCEL,
+                )
+
+        except Exception as e:
+            print(f"[LIMIT_SELL][ERROR] {e}")
+            return LimitOrderResult(
+                success=False,
+                order_type="SELL",
+                symbol=symbol,
+                price=price,
+                quantity=quantity,
+                amount=total_amount,
+                message=f"지정가 매도 오류: {str(e)}",
+                timestamp=timestamp,
+                is_dry_run=False,
+                state=OrderState.CANCEL,
+            )
+
+    def cancel_order(self, uuid: str) -> Tuple[bool, str]:
+        """
+        P1-610 Phase5: 주문 취소
+
+        Args:
+            uuid: 주문 UUID
+
+        Returns:
+            (success, message)
+        """
+        if self.dry_run:
+            print(f"[ORDER_CANCEL] DRY_RUN uuid={uuid}")
+            return True, f"[DRY RUN] 주문 취소 완료 (uuid={uuid})"
+
+        try:
+            result = self.upbit.cancel_order(uuid)
+
+            if result and result.get('uuid') == uuid:
+                print(f"[ORDER_CANCEL] SUCCESS uuid={uuid}")
+                return True, f"주문 취소 완료 (uuid={uuid})"
+            else:
+                print(f"[ORDER_CANCEL][WARN] unexpected result: {result}")
+                return False, f"주문 취소 실패: {result}"
+
+        except Exception as e:
+            print(f"[ORDER_CANCEL][ERROR] uuid={uuid} error={e}")
+            return False, f"주문 취소 오류: {str(e)}"
+
+    def get_order_status(self, uuid: str) -> OrderStatusResult:
+        """
+        P1-610 Phase5: 주문 상태 조회
+
+        Args:
+            uuid: 주문 UUID
+
+        Returns:
+            OrderStatusResult: 주문 상태
+        """
+        if self.dry_run:
+            # DRY RUN에서는 모의 상태 반환
+            return OrderStatusResult(
+                success=True,
+                uuid=uuid,
+                symbol="",
+                side="bid",
+                ord_type="limit",
+                price=0,
+                state=OrderState.WAIT,
+                volume=0,
+                remaining_volume=0,
+                executed_volume=0,
+                avg_price=0,
+                message="[DRY RUN] 모의 상태",
+            )
+
+        try:
+            order = self.upbit.get_order(uuid)
+
+            if not order:
+                return OrderStatusResult(
+                    success=False,
+                    uuid=uuid,
+                    symbol="",
+                    side="",
+                    ord_type="",
+                    price=0,
+                    state="",
+                    volume=0,
+                    remaining_volume=0,
+                    executed_volume=0,
+                    avg_price=0,
+                    message=f"주문 조회 실패: uuid={uuid}",
+                )
+
+            # 평균 체결가 계산
+            executed_volume = float(order.get('executed_volume', 0))
+            trades = order.get('trades', [])
+            if trades and executed_volume > 0:
+                total_funds = sum(float(t.get('funds', 0)) for t in trades)
+                avg_price = total_funds / executed_volume
+            else:
+                avg_price = float(order.get('price', 0))
+
+            # 생성 시간 파싱
+            created_at = None
+            created_at_str = order.get('created_at', '')
+            if created_at_str:
+                try:
+                    created_at = datetime.fromisoformat(
+                        created_at_str.replace('Z', '+00:00').replace('+09:00', '')
+                    )
+                except:
+                    pass
+
+            return OrderStatusResult(
+                success=True,
+                uuid=uuid,
+                symbol=order.get('market', ''),
+                side=order.get('side', ''),  # bid / ask
+                ord_type=order.get('ord_type', ''),  # limit / price / market
+                price=float(order.get('price', 0)),
+                state=order.get('state', ''),  # wait / done / cancel
+                volume=float(order.get('volume', 0)),
+                remaining_volume=float(order.get('remaining_volume', 0)),
+                executed_volume=executed_volume,
+                avg_price=avg_price,
+                created_at=created_at,
+                message="조회 성공",
+            )
+
+        except Exception as e:
+            print(f"[ORDER_STATUS][ERROR] uuid={uuid} error={e}")
+            return OrderStatusResult(
+                success=False,
+                uuid=uuid,
+                symbol="",
+                side="",
+                ord_type="",
+                price=0,
+                state="",
+                volume=0,
+                remaining_volume=0,
+                executed_volume=0,
+                avg_price=0,
+                message=f"주문 상태 조회 오류: {str(e)}",
+            )
+
+    def get_open_orders(self, symbol: str = None) -> list:
+        """
+        P1-610 Phase5: 미체결 주문 목록 조회
+
+        Args:
+            symbol: 특정 종목만 조회 (None이면 전체)
+
+        Returns:
+            list[OrderStatusResult]: 미체결 주문 목록
+        """
+        if self.dry_run:
+            return []
+
+        try:
+            if symbol:
+                orders = self.upbit.get_order(symbol, state='wait')
+            else:
+                # 전체 미체결 주문 조회
+                orders = self.upbit.get_order(state='wait')
+
+            if not orders:
+                return []
+
+            # 리스트가 아닌 경우 (단일 주문 조회)
+            if isinstance(orders, dict):
+                orders = [orders]
+
+            result = []
+            for order in orders:
+                uuid = order.get('uuid', '')
+                if uuid:
+                    status = self.get_order_status(uuid)
+                    if status.success:
+                        result.append(status)
+
+            return result
+
+        except Exception as e:
+            print(f"[OPEN_ORDERS][ERROR] {e}")
+            return []
+
     def get_balance(self, currency: str = "KRW") -> float:
         """원화 잔고 조회"""
         if self.dry_run:
@@ -978,10 +1516,29 @@ if __name__ == "__main__":
     print(f"Dry Run 모드: {trader.dry_run}")
     print(f"잔고: {trader.get_balance():,}원")
 
-    # 매수 테스트
+    # 시장가 매수 테스트
     result = trader.execute_buy("KRW-BTC", 100000)
-    print(f"매수 결과: {result}")
+    print(f"시장가 매수 결과: {result}")
 
-    # 매도 테스트 (포지션 없어서 실패할 것)
+    # 시장가 매도 테스트 (포지션 없어서 실패할 것)
     result = trader.execute_sell("KRW-BTC")
-    print(f"매도 결과: {result}")
+    print(f"시장가 매도 결과: {result}")
+
+    # P1-610 Phase5: 지정가 주문 테스트
+    print("\n[P1-610 Phase5] 지정가 주문 테스트")
+
+    # 지정가 매수 (금액 기준)
+    limit_result = trader.execute_limit_buy("KRW-BTC", price=90000000, amount=100000)
+    print(f"지정가 매수 결과: {limit_result}")
+
+    # 지정가 매도
+    limit_result = trader.execute_limit_sell("KRW-BTC", price=100000000, quantity=0.001)
+    print(f"지정가 매도 결과: {limit_result}")
+
+    # 주문 상태 조회
+    status = trader.get_order_status("test-uuid-123")
+    print(f"주문 상태: state={status.state}, executed={status.executed_volume}")
+
+    # 주문 취소
+    success, msg = trader.cancel_order("test-uuid-123")
+    print(f"주문 취소: success={success}, msg={msg}")

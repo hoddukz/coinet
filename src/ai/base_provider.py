@@ -27,6 +27,17 @@ class Action(Enum):
 
 
 @dataclass
+class PlannedOrder:
+    """P1-610 Phase5: 미래 계획 주문"""
+    condition: str  # 조건: "price_drop_5%", "price_rise_10%", "time_after_1h" 등
+    action: str  # "BUY" | "SELL"
+    allocation: float  # 가용 예산 비율 (0.0 ~ 1.0)
+    price_type: str = "limit"  # "market" | "limit"
+    target_price: Optional[float] = None  # 지정가
+    reason: str = ""  # 주문 사유
+
+
+@dataclass
 class TradingDecision:
     """AI의 매매 판단 결과"""
     action: Action
@@ -42,10 +53,26 @@ class TradingDecision:
     allocation: float = 1.0  # 가용 예산 대비 투입 비율 (0.0 ~ 1.0)
     use_reserve: bool = False  # 예비자금 사용 여부
     reserve_allocation: float = 0.0  # 예비자금 투입 비율 (0.0 ~ 0.15)
+    # P1-610 Phase5: 지정가 주문 필드
+    price_type: str = "market"  # "market" | "limit"
+    target_price: Optional[float] = None  # limit일 때 목표가
+    expire_minutes: int = 60  # 미체결 시 만료 시간 (분)
+    fallback: str = "cancel"  # 만료 시 처리: "market" | "cancel"
+    # P1-610 Phase5: 미래 계획 주문
+    planned_orders: Optional[List[PlannedOrder]] = None
 
     def __str__(self):
         reserve_info = f", 예비자금 {self.reserve_allocation:.0%}" if self.use_reserve else ""
-        return f"[{self.action.value}] {self.symbol} (확신도: {self.confidence:.0%}, 배분: {self.allocation:.0%}{reserve_info}) - {self.reason}"
+        price_info = f", 지정가 {self.target_price:,.0f}" if self.price_type == "limit" and self.target_price else ""
+        return f"[{self.action.value}] {self.symbol} (확신도: {self.confidence:.0%}, 배분: {self.allocation:.0%}{reserve_info}{price_info}) - {self.reason}"
+
+    @property
+    def is_limit_order(self) -> bool:
+        return self.price_type == "limit" and self.target_price is not None
+
+    @property
+    def has_planned_orders(self) -> bool:
+        return self.planned_orders is not None and len(self.planned_orders) > 0
 
 
 def validate_decision(
@@ -281,6 +308,40 @@ class AIProvider(ABC):
         reserve_allocation = float(data.get("reserve_allocation", 0.0))
         reserve_allocation = max(0.0, min(0.15, reserve_allocation))  # 최대 15%
 
+        # P1-610 Phase5: 지정가 주문 필드
+        price_type = data.get("price_type", "market")
+        if price_type not in ("market", "limit"):
+            price_type = "market"
+
+        target_price = data.get("target_price")
+        if target_price is not None:
+            target_price = float(target_price)
+
+        expire_minutes = int(data.get("expire_minutes", 60))
+        expire_minutes = max(1, min(1440, expire_minutes))  # 1분 ~ 24시간
+
+        fallback = data.get("fallback", "cancel")
+        if fallback not in ("market", "cancel"):
+            fallback = "cancel"
+
+        # P1-610 Phase5: 미래 계획 주문
+        planned_orders = None
+        planned_data = data.get("planned_orders")
+        if planned_data and isinstance(planned_data, list):
+            planned_orders = []
+            for po in planned_data:
+                if isinstance(po, dict):
+                    po_allocation = float(po.get("allocation", 0.5))
+                    po_allocation = max(0.0, min(1.0, po_allocation))
+                    planned_orders.append(PlannedOrder(
+                        condition=po.get("condition", ""),
+                        action=po.get("action", "HOLD").upper(),
+                        allocation=po_allocation,
+                        price_type=po.get("price_type", "limit"),
+                        target_price=po.get("target_price"),
+                        reason=po.get("reason", ""),
+                    ))
+
         return TradingDecision(
             action=action,
             symbol=data.get("symbol", symbol),
@@ -294,4 +355,9 @@ class AIProvider(ABC):
             allocation=allocation,
             use_reserve=use_reserve,
             reserve_allocation=reserve_allocation,
+            price_type=price_type,
+            target_price=target_price,
+            expire_minutes=expire_minutes,
+            fallback=fallback,
+            planned_orders=planned_orders,
         )
