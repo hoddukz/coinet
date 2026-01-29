@@ -243,5 +243,115 @@ def get_min_sell_order_krw() -> int:
         return _MIN_ORDER_DEFAULT
 
 
+# ============================================================
+# P1-610: 멀티 포지션 설정
+# ============================================================
+
+_multi_position_warned = {'long': False, 'short': False, 'reserve': False}
+
+
+def get_long_max_positions() -> int:
+    """
+    LONG_MAX_POSITIONS 환경변수 파싱 (기본값 1)
+    """
+    global _multi_position_warned
+    raw = os.getenv("LONG_MAX_POSITIONS", "1")
+    try:
+        value = int(raw)
+        if value <= 0:
+            if not _multi_position_warned['long']:
+                print(f"[WARN] LONG_MAX_POSITIONS 값 비정상 ({value}) → 1 사용")
+                _multi_position_warned['long'] = True
+            return 1
+        return value
+    except ValueError:
+        if not _multi_position_warned['long']:
+            print(f"[WARN] LONG_MAX_POSITIONS 파싱 실패 ('{raw}') → 1 사용")
+            _multi_position_warned['long'] = True
+        return 1
+
+
+def get_short_max_positions() -> int:
+    """
+    SHORT_MAX_POSITIONS 환경변수 파싱 (기본값 1)
+    """
+    global _multi_position_warned
+    raw = os.getenv("SHORT_MAX_POSITIONS", "1")
+    try:
+        value = int(raw)
+        if value <= 0:
+            if not _multi_position_warned['short']:
+                print(f"[WARN] SHORT_MAX_POSITIONS 값 비정상 ({value}) → 1 사용")
+                _multi_position_warned['short'] = True
+            return 1
+        return value
+    except ValueError:
+        if not _multi_position_warned['short']:
+            print(f"[WARN] SHORT_MAX_POSITIONS 파싱 실패 ('{raw}') → 1 사용")
+            _multi_position_warned['short'] = True
+        return 1
+
+
+def get_reserve_ratio() -> float:
+    """
+    RESERVE_RATIO 환경변수 파싱 (기본값 0.30)
+    """
+    raw = os.getenv("RESERVE_RATIO", "0.30")
+    try:
+        value = float(raw)
+        if value < 0 or value > 1:
+            print(f"[WARN] RESERVE_RATIO 범위 초과 ({value}) → 0.30 사용")
+            return 0.30
+        return value
+    except ValueError:
+        print(f"[WARN] RESERVE_RATIO 파싱 실패 ('{raw}') → 0.30 사용")
+        return 0.30
+
+
+def get_reserve_max_use_per_track() -> float:
+    """
+    RESERVE_MAX_USE_PER_TRACK 환경변수 파싱 (기본값 0.15)
+    트랙당 예비자금 최대 사용 비율
+    """
+    raw = os.getenv("RESERVE_MAX_USE_PER_TRACK", "0.15")
+    try:
+        value = float(raw)
+        if value < 0 or value > 0.5:
+            print(f"[WARN] RESERVE_MAX_USE_PER_TRACK 범위 초과 ({value}) → 0.15 사용")
+            return 0.15
+        return value
+    except ValueError:
+        print(f"[WARN] RESERVE_MAX_USE_PER_TRACK 파싱 실패 ('{raw}') → 0.15 사용")
+        return 0.15
+
+
+def get_reserve_min_confidence() -> float:
+    """
+    RESERVE_USE_MIN_CONFIDENCE 환경변수 파싱 (기본값 0.8)
+    예비자금 사용에 필요한 최소 확신도
+    """
+    raw = os.getenv("RESERVE_USE_MIN_CONFIDENCE", "0.8")
+    try:
+        value = float(raw)
+        if value < 0 or value > 1:
+            print(f"[WARN] RESERVE_USE_MIN_CONFIDENCE 범위 초과 ({value}) → 0.8 사용")
+            return 0.8
+        return value
+    except ValueError:
+        print(f"[WARN] RESERVE_USE_MIN_CONFIDENCE 파싱 실패 ('{raw}') → 0.8 사용")
+        return 0.8
+
+
+def print_multi_position_config():
+    """멀티 포지션 설정 출력"""
+    print("\n📊 멀티 포지션 설정 (P1-610):")
+    print(f"  LONG 최대 포지션:  {get_long_max_positions()}개")
+    print(f"  SHORT 최대 포지션: {get_short_max_positions()}개")
+    print(f"  예비자금 비율:     {get_reserve_ratio()*100:.0f}%")
+    print(f"  트랙당 예비자금:   최대 {get_reserve_max_use_per_track()*100:.0f}%")
+    print(f"  예비자금 최소 확신도: {get_reserve_min_confidence()*100:.0f}%")
+
+
 if __name__ == '__main__':
     print_config()
+    print_multi_position_config()

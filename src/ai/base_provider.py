@@ -38,9 +38,14 @@ class TradingDecision:
     stop_loss: Optional[float] = None  # 손절가
     take_profit: Optional[float] = None  # 익절가
     analysis: Optional[str] = None  # 상세 분석 내용
+    # P1-610: AI 자율 배분 필드
+    allocation: float = 1.0  # 가용 예산 대비 투입 비율 (0.0 ~ 1.0)
+    use_reserve: bool = False  # 예비자금 사용 여부
+    reserve_allocation: float = 0.0  # 예비자금 투입 비율 (0.0 ~ 0.15)
 
     def __str__(self):
-        return f"[{self.action.value}] {self.symbol} (확신도: {self.confidence:.0%}) - {self.reason}"
+        reserve_info = f", 예비자금 {self.reserve_allocation:.0%}" if self.use_reserve else ""
+        return f"[{self.action.value}] {self.symbol} (확신도: {self.confidence:.0%}, 배분: {self.allocation:.0%}{reserve_info}) - {self.reason}"
 
 
 def validate_decision(
@@ -164,6 +169,12 @@ class MarketContext:
     holdings: Optional[Dict[str, float]] = None  # 보유 현황
     balance: Optional[float] = None  # 원화 잔고
     strategy: str = "SHORT"  # P1-606: "SHORT" | "LONG" 전략 구분
+    # P1-610: 멀티 포지션 컨텍스트
+    available_budget: Optional[float] = None  # 해당 트랙 가용 예산
+    reserve_fund: Optional[float] = None  # 전체 예비자금
+    max_reserve_use: float = 0.15  # 트랙당 예비자금 최대 사용 비율
+    current_positions: Optional[List[Dict]] = None  # 현재 보유 포지션 리스트
+    max_positions: int = 1  # 최대 동시 보유 종목 수
 
 
 class AIProvider(ABC):
@@ -261,6 +272,15 @@ class AIProvider(ABC):
         action_str = data.get("action", "HOLD").upper()
         action = Action[action_str] if action_str in Action.__members__ else Action.HOLD
 
+        # P1-610: allocation 파싱 (0~1 범위로 클램프)
+        allocation = float(data.get("allocation", 1.0))
+        allocation = max(0.0, min(1.0, allocation))
+
+        # P1-610: reserve 파싱
+        use_reserve = bool(data.get("use_reserve", False))
+        reserve_allocation = float(data.get("reserve_allocation", 0.0))
+        reserve_allocation = max(0.0, min(0.15, reserve_allocation))  # 최대 15%
+
         return TradingDecision(
             action=action,
             symbol=data.get("symbol", symbol),
@@ -271,4 +291,7 @@ class AIProvider(ABC):
             stop_loss=data.get("stop_loss"),
             take_profit=data.get("take_profit"),
             analysis=data.get("analysis"),
+            allocation=allocation,
+            use_reserve=use_reserve,
+            reserve_allocation=reserve_allocation,
         )

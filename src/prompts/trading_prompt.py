@@ -62,10 +62,34 @@ def _format_common_data(context: "MarketContext"):
     return price_history, indicators_text, holdings_text, news_text
 
 
+def _format_multi_position_context(context: "MarketContext") -> str:
+    """P1-610: 멀티 포지션 컨텍스트 포맷팅"""
+    if not hasattr(context, 'available_budget') or context.available_budget is None:
+        return ""
+
+    positions_text = "없음"
+    if context.current_positions:
+        positions_text = "\n"
+        for pos in context.current_positions:
+            positions_text += f"  - {pos.get('symbol', 'N/A')}: 진입가 {pos.get('entry_price', 0):,.0f}원, "
+            positions_text += f"수량 {pos.get('quantity', 0):.8f}\n"
+
+    return f"""
+--------------------------------------------------------------------------------
+💼 포트폴리오 상태 (멀티 포지션)
+--------------------------------------------------------------------------------
+  가용 예산: {context.available_budget:,.0f}원
+  예비자금: {context.reserve_fund:,.0f}원 (최대 {context.max_reserve_use*100:.0f}% 사용 가능)
+  현재 보유: {len(context.current_positions or [])}개 / 최대 {context.max_positions}개
+  보유 포지션: {positions_text}
+"""
+
+
 def _get_short_trading_prompt(context: "MarketContext") -> str:
-    """SHORT 전략 프롬프트 (기존 로직)"""
+    """SHORT 전략 프롬프트 (P1-610: 멀티 포지션 지원)"""
 
     price_history, indicators_text, holdings_text, news_text = _format_common_data(context)
+    multi_position_text = _format_multi_position_context(context)
 
     prompt = f"""
 당신은 암호화폐 트레이딩 전문가입니다. 아래 시장 데이터를 분석하고 매매 판단을 내려주세요.
@@ -77,6 +101,7 @@ def _get_short_trading_prompt(context: "MarketContext") -> str:
 💰 현재가: {context.current_price:,.0f}원
 💵 보유 원화: {context.balance:,.0f}원 (사용 가능)
 📦 보유 코인: {holdings_text}
+{multi_position_text}
 
 --------------------------------------------------------------------------------
 📈 가격 히스토리 (4시간봉, 최근 24개)
@@ -137,27 +162,35 @@ def _get_short_trading_prompt(context: "MarketContext") -> str:
     "action": "BUY" | "SELL" | "HOLD",
     "symbol": "{context.symbol}",
     "confidence": 0.0 ~ 1.0,
+    "allocation": 0.0 ~ 1.0,
+    "use_reserve": true | false,
+    "reserve_allocation": 0.0 ~ 0.15,
     "reason": "판단 이유 (한 문장)",
-    "amount": 매수 금액 (BUY일 때만, 원화),
-    "quantity": "all" 또는 매도 수량 (SELL일 때만),
     "stop_loss": 손절가 (선택),
     "take_profit": 익절가 (선택),
     "analysis": "상세 분석 내용"
 }}
 ```
 
+**필드 설명:**
+- action: "BUY", "SELL", "HOLD" 중 하나
+- allocation: 가용 예산의 몇 %를 투입할지 (0.0~1.0, 예: 0.5 = 50%)
+- use_reserve: 예비자금 사용 여부 (확신도 80% 이상일 때만 true)
+- reserve_allocation: 예비자금의 몇 %를 추가 투입할지 (최대 0.15 = 15%)
+
 **주의사항:**
-- action은 반드시 "BUY", "SELL", "HOLD" 중 하나
 - 확신이 없으면 HOLD를 선택하세요
-- amount는 보유 원화의 50% 이내로 설정 (리스크 관리)
+- allocation은 리스크에 비례하여 조절 (높은 확신 = 높은 allocation)
+- 예비자금은 80% 이상 확신일 때만 사용 가능
 """
     return prompt
 
 
 def _get_long_trading_prompt(context: "MarketContext") -> str:
-    """P1-606: LONG 전략 프롬프트 (장기 투자 관점)"""
+    """P1-606: LONG 전략 프롬프트 (P1-610: 멀티 포지션 지원)"""
 
     price_history, indicators_text, holdings_text, news_text = _format_common_data(context)
+    multi_position_text = _format_multi_position_context(context)
 
     prompt = f"""
 당신은 암호화폐 장기 투자 전문가입니다. LONG(매수 후 보유) 관점에서 아래 시장 데이터를 분석하고 매매 판단을 내려주세요.
@@ -169,6 +202,7 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
 💰 현재가: {context.current_price:,.0f}원
 💵 보유 원화: {context.balance:,.0f}원 (사용 가능)
 📦 보유 코인: {holdings_text}
+{multi_position_text}
 
 --------------------------------------------------------------------------------
 📈 가격 히스토리 (4시간봉, 최근 24개)
@@ -254,21 +288,28 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
     "action": "BUY" | "SELL" | "HOLD",
     "symbol": "{context.symbol}",
     "confidence": 0.0 ~ 1.0,
+    "allocation": 0.0 ~ 1.0,
+    "use_reserve": true | false,
+    "reserve_allocation": 0.0 ~ 0.15,
     "reason": "판단 이유 (한 문장)",
-    "amount": 매수 금액 (BUY일 때만, 원화),
-    "quantity": "all" 또는 매도 수량 (SELL일 때만),
     "stop_loss": 손절가 (선택),
     "take_profit": 익절가 (선택),
     "analysis": "상세 분석 내용"
 }}
 ```
 
+**필드 설명:**
+- action: "BUY", "SELL", "HOLD" 중 하나
+- allocation: 가용 예산의 몇 %를 투입할지 (0.0~1.0, 예: 0.5 = 50%)
+- use_reserve: 예비자금 사용 여부 (확신도 80% 이상일 때만 true)
+- reserve_allocation: 예비자금의 몇 %를 추가 투입할지 (최대 0.15 = 15%)
+
 **주의사항:**
-- action은 반드시 "BUY", "SELL", "HOLD" 중 하나
 - LONG 전략에서 BUY = 장기 보유 목적 매수
 - LONG 전략에서 SELL = 보유 포지션 청산 권고
 - 확신이 없으면 반드시 HOLD를 선택하세요
 - 장기 투자이므로 보수적으로 판단하세요
+- 높은 확신일수록 allocation을 높게, 낮은 확신이면 낮게 설정
 """
     return prompt
 
