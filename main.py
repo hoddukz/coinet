@@ -59,6 +59,15 @@ from src.short_symbol_scanner import get_short_symbol_scanner, ShortSymbolScanne
 from src.state import short_scan_state  # P1-545
 from src.strategies.short_track import ShortEngine, ExitReason as ShortExitReason  # P1-553
 from src.utils.alert_dedup import send_deduped_alert, send_recovery_alert  # P1-599
+# P1-610: 멀티 포지션 시스템
+from src.strategies.multi_position_helper import (
+    get_multi_position_context,
+    can_open_new_position,
+    calculate_buy_amount_from_decision,
+    record_position_opened,
+    print_multi_position_status,
+)
+from src.config import get_long_max_positions, get_short_max_positions
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -1140,12 +1149,24 @@ def run_trading_cycle(
                             include_news=False,
                         )
                         context_long.strategy = "LONG"
+
+                        # P1-610: 멀티 포지션 컨텍스트 추가
+                        multi_ctx = get_multi_position_context("LONG", total_krw)
+                        context_long.available_budget = multi_ctx["available_budget"]
+                        context_long.reserve_fund = multi_ctx["reserve_fund"]
+                        context_long.max_reserve_use = multi_ctx["max_reserve_use"]
+                        context_long.current_positions = multi_ctx["current_positions"]
+                        context_long.max_positions = multi_ctx["max_positions"]
+
                         long_decision_ai: TradingDecision = ai.analyze(context_long)
                         long_decision_ai = validate_decision(long_decision_ai, balance=balance, min_order_amount=get_min_buy_order_krw())
                         long_ai_decision = long_decision_ai.action.value
                         long_ai_confidence = long_decision_ai.confidence * 100  # 0~1 → 0~100
 
-                        print(f"[LONG_AI] result: action={long_ai_decision} confidence={long_ai_confidence:.0f}%")
+                        # P1-610: AI allocation 로그
+                        print(f"[LONG_AI] result: action={long_ai_decision} confidence={long_ai_confidence:.0f}% allocation={long_decision_ai.allocation:.0%}")
+                        if long_decision_ai.use_reserve:
+                            print(f"[LONG_AI] reserve: use={long_decision_ai.use_reserve} allocation={long_decision_ai.reserve_allocation:.0%}")
                         print(f"[LONG_AI] reason: {long_decision_ai.reason}")
 
                     except Exception as e:
@@ -1238,7 +1259,12 @@ def run_trading_cycle(
                 # ========================================
                 # P1-598: LONG_ENTRY 체크 (포지션 없을 때만)
                 # ========================================
-                if not long_state or long_state.get("symbol") != symbol:
+                # P1-610: 멀티 포지션 슬롯 체크
+                can_open_long, long_slot_reason = can_open_new_position("LONG", symbol)
+                if not can_open_long:
+                    print(f"[LONG_MULTI] 진입 불가: {long_slot_reason}")
+
+                if (not long_state or long_state.get("symbol") != symbol) and can_open_long:
                     # FORCE_ENTER 또는 일반 평가
                     if long_strategy.test_force_enter:
                         print(f"\n[LONG_ENTRY] FORCE_ENTER triggered (test flag)")
@@ -1303,6 +1329,24 @@ def run_trading_cycle(
                             except Exception as e:
                                 print(f"[LONG_ENTRY][WARN] PositionManager register failed: {e}")
 
+                            # P1-610: 멀티 포지션 매니저에도 기록
+                            try:
+                                alloc_pct = long_decision_ai.allocation if long_decision_ai else 1.0
+                                use_rsv = long_decision_ai.use_reserve if long_decision_ai else False
+                                rsv_pct = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
+                            except:
+                                alloc_pct, use_rsv, rsv_pct = 1.0, False, 0.0
+                            record_position_opened(
+                                track="LONG",
+                                symbol=symbol,
+                                entry_price=result.price,
+                                quantity=result.quantity,
+                                entry_reason=long_decision_reason,
+                                allocation_pct=alloc_pct,
+                                used_reserve=use_rsv,
+                                reserve_pct=rsv_pct,
+                            )
+
                             # 로그 기록
                             logger.log_trade_execution(
                                 "BUY", symbol, result.price, result.quantity,
@@ -1359,6 +1403,23 @@ def run_trading_cycle(
             holdings=holdings,
             include_news=False,  # 뉴스는 나중에 추가
         )
+
+        # P1-610: 멀티 포지션 컨텍스트 추가 (SHORT)
+        # total_krw 계산
+        short_holdings_value = 0
+        if holdings:
+            for sym, qty in holdings.items():
+                sym_price = pyupbit.get_current_price(sym) or 0
+                short_holdings_value += qty * sym_price
+        short_total_krw = balance + short_holdings_value
+
+        multi_ctx_short = get_multi_position_context("SHORT", short_total_krw)
+        context.available_budget = multi_ctx_short["available_budget"]
+        context.reserve_fund = multi_ctx_short["reserve_fund"]
+        context.max_reserve_use = multi_ctx_short["max_reserve_use"]
+        context.current_positions = multi_ctx_short["current_positions"]
+        context.max_positions = multi_ctx_short["max_positions"]
+
     except Exception as e:
         print(f"❌ 시장 데이터 수집 실패: {e}")
         logger.log_error("시장 데이터 수집", e)
@@ -1580,6 +1641,10 @@ def run_trading_cycle(
     print("-" * 60)
     print(f"  액션: {decision.action.value}")
     print(f"  확신도: {decision.confidence:.0%}")
+    # P1-610: allocation 정보 출력
+    print(f"  배분: {decision.allocation:.0%}")
+    if decision.use_reserve:
+        print(f"  예비자금: 사용 ({decision.reserve_allocation:.0%})")
     print(f"  이유: {decision.reason}")
     if decision.analysis and isinstance(decision.analysis, str):
         print(f"\n  [상세 분석]\n  {decision.analysis[:500]}...")
@@ -1588,8 +1653,13 @@ def run_trading_cycle(
     # ========================================
     # P1-556: SHORT 엔진 독립 진입 체크
     # ========================================
+    # P1-610: 멀티 포지션 슬롯 체크
+    can_open_short, short_slot_reason = can_open_new_position("SHORT", symbol)
+    if not can_open_short:
+        print(f"[SHORT_MULTI] 진입 불가: {short_slot_reason}")
+
     # SHORT 엔진이 활성화되어 있고 포지션이 없으면 진입 판단
-    if short_engine.enabled and not short_engine.has_position():
+    if short_engine.enabled and not short_engine.has_position() and can_open_short:
         # MA alignment 계산
         ma5 = indicators.get('MA5')
         ma20 = indicators.get('MA20')
@@ -1625,6 +1695,18 @@ def run_trading_cycle(
                 # P1-584: SHORT 포지션 기록 (SSOT는 short_engine만)
                 # position_manager는 SHORT 관리 안함
                 short_engine.open_position(symbol, result.price, result.quantity)
+
+                # P1-610: 멀티 포지션 매니저에도 기록
+                record_position_opened(
+                    track="SHORT",
+                    symbol=symbol,
+                    entry_price=result.price,
+                    quantity=result.quantity,
+                    entry_reason=entry_reason,
+                    allocation_pct=decision.allocation,
+                    used_reserve=decision.use_reserve,
+                    reserve_pct=decision.reserve_allocation,
+                )
 
                 # P1-575: SHORT 진입 기록
                 trading_stats.record_short_entry()
