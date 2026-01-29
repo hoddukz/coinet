@@ -1,220 +1,147 @@
-# coinet - AI 암호화폐 자동매매 봇
+# Coinet - 업비트 자동 매매 봇
 
-## 프로젝트 개요
-AI(Gemini/GPT)를 활용한 암호화폐 자동매매 봇. 소액 시드로 **자산 생존**을 최우선으로 합니다.
+## 개요
+Coinet은 업비트 거래소에서 LONG/SHORT 듀얼 트랙으로 자동 매매를 수행하는 트레이딩 봇입니다.
 
-**핵심 철학**: AI 분석 + 뉴스 필터로 방어적 트레이딩
+- **LONG 트랙**: 지정 심볼(BTC, ETH 등)에 대해 AI 기반 매수/매도 판단
+- **SHORT 트랙**: 자동 스캔된 알트코인에 대해 규칙 기반 단타 매매
 
 ## 주요 기능
-- ✅ AI 기반 매매 판단 (Gemini/OpenAI 선택 가능)
-- ✅ 기술적 지표 분석 (RSI, MA, 볼린저밴드)
-- ✅ 뉴스 필터 (뉴스 있으면 매수 차단)
-- ✅ 텔레그램 알림
-- ✅ 로그 저장 (일별 로테이션)
-- ✅ Dry Run 모드 (시뮬레이션)
 
----
+### 듀얼 트랙 매매 (P1-595+)
+- LONG/SHORT 트랙이 독립적으로 동작
+- P1-607: LONG 심볼은 SHORT에서 자동 제외 (충돌 방지)
+- P1-608: 포지션 상태 라이프사이클 (OPEN → CLOSING → CLOSED)
 
-## 빠른 시작
+### 포지션 상태 관리
+- `data/long_position_state.json` - LONG 포지션 상태
+- `data/short_position_state.json` - SHORT 포지션 상태
+- `data/position_history.json` - CLOSED 포지션 히스토리 (최근 500건)
 
-### 1. 환경 설정
+### 자동 심볼 스캐닝 (SHORT)
+- 거래량/변동성 기반 후보 선정
+- LONG 심볼 자동 제외
+- 제외 심볼 설정 지원
+
+## 환경 설정
+
+### 필수 환경변수 (.env)
 ```bash
-# 가상환경 생성 및 활성화
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-
-# 라이브러리 설치
-pip install -r requirements.txt
-
-# 환경변수 설정
-cp .env.example .env
-# .env 파일 편집 (API 키 입력)
-```
-
-### 2. 환경변수 설정 (.env)
-```bash
-# AI API 키 (필수 - 하나 이상)
-GEMINI_API_KEY_1=your_gemini_api_key
-GEMINI_API_KEY_2=your_backup_key  # 선택
-
-# 업비트 API 키 (실거래 시 필수)
+# 업비트 API
 UPBIT_ACCESS_KEY=your_access_key
 UPBIT_SECRET_KEY=your_secret_key
 
-# 텔레그램 알림 (선택)
+# LONG 트랙 설정
+LONG_SYMBOLS=KRW-BTC,KRW-ETH
+LONG_TRADE_AMOUNT=50000
+
+# SHORT 트랙 설정
+SHORT_TRADE_AMOUNT=50000
+SHORT_EXCLUDE_SYMBOLS=KRW-USDT
+
+# AI (Gemini)
+GEMINI_API_KEY=your_gemini_key
+
+# 알림 (Telegram)
 TELEGRAM_BOT_TOKEN=your_bot_token
 TELEGRAM_CHAT_ID=your_chat_id
-
-# 거래 설정
-TRADING_SYMBOL=KRW-BTC
-DRY_RUN=true
 ```
 
-### 3. 실행
+### Docker 실행
 ```bash
-# 1회 실행 (Dry Run)
-python main.py
+# 이미지 빌드
+docker build -t coinet .
 
-# 30분마다 반복 실행
-python main.py --loop
-
-# 다른 종목
-python main.py --symbol KRW-ETH
-
-# 실거래 모드 (주의!)
-python main.py --live
+# 컨테이너 실행
+docker run -d --name coinet \
+  --env-file .env \
+  -v $(pwd)/data:/app/data \
+  -v $(pwd)/logs:/app/logs \
+  coinet
 ```
 
----
+## 운영 명령어
+
+### 로그 확인
+```bash
+# 실시간 로그
+docker logs -f coinet
+
+# 최근 100줄
+docker logs --tail 100 coinet
+
+# 특정 패턴 검색
+docker logs coinet 2>&1 | grep "LONG_STATE"
+docker logs coinet 2>&1 | grep "SHORT_STATE"
+```
+
+### 컨테이너 관리
+```bash
+# 재시작
+docker restart coinet
+
+# 중지
+docker stop coinet
+
+# 삭제 후 재시작
+docker rm -f coinet && docker run -d --name coinet ...
+```
+
+### 상태 확인
+```bash
+# 현재 포지션 상태
+cat data/long_position_state.json
+cat data/short_position_state.json
+
+# 히스토리 확인
+cat data/position_history.json | jq '.records[-5:]'
+```
 
 ## 디렉토리 구조
-
 ```
 coinet/
-├── main.py                   # 메인 실행 파일
+├── main.py                 # 메인 엔트리포인트
 ├── src/
-│   ├── ai/                   # AI Provider
-│   │   ├── __init__.py
-│   │   ├── base_provider.py  # 추상 클래스
-│   │   ├── gemini_provider.py
-│   │   └── openai_provider.py
-│   │
-│   ├── prompts/              # AI 프롬프트
-│   │   └── trading_prompt.py
-│   │
-│   ├── utils/                # 유틸리티
-│   │   ├── telegram_bot.py   # 텔레그램 알림
-│   │   └── logger.py         # 로그 저장
-│   │
-│   ├── market_analyzer.py    # 시장 분석
-│   ├── news_filter.py        # 뉴스 필터
-│   ├── trader.py             # 매매 실행
-│   ├── database.py           # DB 관리
-│   └── collector.py          # 데이터 수집
-│
-├── data/                     # 데이터 저장
-│   └── coinet.db
-│
-├── logs/                     # 로그 파일
-│   ├── trading.log
-│   └── error.log
-│
-├── .env                      # 환경변수 (비공개)
-├── .env.example              # 환경변수 예시
-└── requirements.txt
+│   ├── state/              # 상태 관리
+│   │   ├── long_position_state.py
+│   │   ├── short_position_state.py
+│   │   └── position_history.py
+│   ├── strategies/         # 매매 전략
+│   │   ├── long_track.py
+│   │   └── short_track.py
+│   ├── short_symbol_scanner.py
+│   └── utils/
+├── data/                   # 상태 파일 (영속)
+├── logs/                   # 로그 파일
+├── tests/                  # 테스트
+└── docs/                   # 문서
+    └── work_order/         # 작업명세서
 ```
 
----
+## 최근 업데이트
 
-## AI 매매 로직
+### P1-608 (2026-01-29)
+- 포지션 상태 라이프사이클 개선 (OPEN → CLOSING → CLOSED)
+- 히스토리 분리 저장 (position_history.json)
+- 컨테이너 다운 시 CLOSING 상태 복구 로직
 
-### 분석 흐름
-1. 시장 데이터 수집 (가격, 거래량, 기술 지표)
-2. AI에게 분석 요청 (Gemini/GPT)
-3. AI 판단: BUY / SELL / HOLD
-4. 뉴스 필터 체크 (매수 시에만)
-5. 매매 실행 또는 관망
+### P1-607 (2026-01-29)
+- LONG/SHORT 동일 심볼 충돌 방지
+- 스캐너 + 엔진 2중 가드
 
-### 뉴스 필터 로직
-```
-호재 뉴스 → 매수 차단 (이미 늦음)
-악재 뉴스 → 매수 차단 (하락 위험)
-뉴스 없음 → AI 판단대로 진행
-```
+### P1-606 (2026-01-28)
+- LONG 전용 AI 프롬프트 기반 매매
 
-### 안전 조건
-- RSI > 70: 매수 금지 (과매수)
-- RSI < 30: 매도 금지 (과매도)
-- 뉴스 필터 발동: 매수 차단
-
----
-
-## 명령어 옵션
-
-```bash
-python main.py [옵션]
-
-옵션:
-  --symbol TEXT    거래 종목 (기본: KRW-BTC)
-  --ai TEXT        AI Provider (gemini, openai)
-  --loop           30분마다 반복 실행
-  --interval INT   반복 간격 (분, 기본: 30)
-  --dry-run        Dry Run 모드 강제 활성화
-  --live           실거래 모드 (주의!)
-```
-
----
-
-## 로그 확인
-
-```bash
-# 거래 로그
-tail -f logs/trading.log
-
-# 에러 로그
-tail -f logs/error.log
-```
-
----
-
-## 텔레그램 설정
-
-### 1. 봇 생성
-1. 텔레그램에서 @BotFather 검색
-2. `/newbot` 입력
-3. 봇 이름, username 설정
-4. 받은 토큰을 `.env`에 저장
-
-### 2. Chat ID 확인
-1. 텔레그램에서 @userinfobot 검색
-2. 아무 메시지 보내기
-3. 받은 Id를 `.env`에 저장
-
----
-
-## API 키 발급
-
-### Gemini API
-1. https://aistudio.google.com/app/apikey 접속
-2. Create API Key 클릭
-3. 무료: 분당 15회 (여러 키로 라운드 로빈 가능)
-
-### 업비트 API
-1. https://upbit.com/mypage/open_api_management 접속
-2. API 키 발급
-3. **중요: 출금 권한 절대 부여 금지!**
-
----
+## 문서
+- [운영 가이드](docs/SHORT_OPS_GUIDE.md)
+- [AI 프롬프트 참조](docs/LLM_PROMPTS.md)
+- [작업명세서](docs/work_order/)
 
 ## 주의사항
-
-### 리스크 관리
-- 반드시 Dry Run으로 먼저 테스트
-- 소액으로 시작 (잃어도 되는 금액)
-- 레버리지 절대 금지
-- 손실 한도 설정 권장
-
-### AI 분석의 한계
-- AI 분석은 참고용이며, 100% 정확하지 않습니다
-- 시장 상황에 따라 손실이 발생할 수 있습니다
 - 투자의 책임은 본인에게 있습니다
+- 반드시 소액으로 테스트 후 운영하세요
+- 업비트 API 키 발급 시 **출금 권한 절대 부여 금지**
 
 ---
-
-## 버전 히스토리
-
-### v0.2.0 (2024-12-30)
-- AI 기반 매매로 전환 (Gemini/OpenAI)
-- 뉴스 필터 구현
-- 텔레그램 알림 구현
-- 로그 저장 기능
-
-### v0.1.0 (2024-12-29)
-- MA 기울기 기반 전략 (백테스트용)
-- 데이터 수집기
-- 백테스터
-
----
-
 **라이센스**: MIT
 **개발자**: hodduk

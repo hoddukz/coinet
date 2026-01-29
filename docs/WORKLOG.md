@@ -181,6 +181,41 @@ LONG_BUY_COOLDOWN_HOURS=24
 
 ## 날짜별 작업 내역
 
+### 2026-01-29
+
+#### 세션 1: 포지션 상태 라이프사이클 개선 (P1-607, P1-608)
+
+**P1-607: LONG/SHORT 동일 심볼 충돌 방지**
+- 문제: LONG(KRW-BTC)과 SHORT이 같은 심볼 동시 매매 시 충돌
+  - SHORT 청산 시 `sell_all=True`로 LONG 물량까지 매도 위험
+- 해결: 2중 가드 도입
+  - `src/short_symbol_scanner.py`: `LONG_SYMBOLS` 자동 제외
+  - `src/strategies/short_track.py`: `should_enter()`에 LONG 심볼 가드
+- 커밋: 12f3573
+- 상태: ✅ 완료
+
+**P1-608: 포지션 상태 라이프사이클 개선 (OPEN → CLOSING → CLOSED)**
+- 문제: `clear_position()`이 상태 파일 삭제 → 컨테이너 다운 시 orphan 발생
+- 해결:
+  - 상태 라이프사이클 3단계: OPEN → CLOSING → CLOSED
+  - 히스토리 분리 저장: `data/position_history.json` (최근 500건 롤링)
+  - 컨테이너 다운 시 CLOSING 상태 감지 → 거래소 잔고 확인 후 복구
+- 수정 파일:
+  - `src/state/position_history.py` (신규)
+  - `src/state/short_position_state.py`: `set_closing()`, `close_position()`, `rollback_closing()` 추가
+  - `src/state/long_position_state.py`: 동일 패턴 적용
+  - `main.py`: 매도 플로우에 CLOSING 단계 삽입, 시작 시 복구 로직 추가
+- 테스트: `tests/test_p1_608_state_lifecycle.py` 8개 TC 전부 PASS
+- 커밋: a1f9ff1
+- 상태: ✅ 완료
+
+**운영 환경 반영**
+- NAS Docker 리빌드 및 배포
+- `.env` 수정: `LONG_SYMBOLS=KRW-BTC,KRW-ETH`, `SHORT_PRIORITY_SYMBOLS=` (클리어)
+- P1-607 정상 동작 확인: `[SHORT_SCANNER][P1-607] LONG 심볼 제외: ['KRW-BTC', 'KRW-ETH']`
+
+---
+
 ### 2026-01-25
 
 #### 세션 1: 알림 디듀프 확장 및 운영 안정화 (P1-601 ~ P1-604)
