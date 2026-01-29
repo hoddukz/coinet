@@ -525,35 +525,148 @@ fn_trouble_clear_all() {
 }
 
 # --- 설정 ---
-fn_config_env() {
-    print_submenu_header "현재 환경변수"
-    echo -e "${BOLD}[컨테이너 환경변수]${NC}"
-    sudo docker exec "$CONTAINER_NAME" env | grep -E "LONG|SHORT|DRY_RUN|UPBIT|TELEGRAM|GEMINI" | sort | while read line; do
-        # 민감정보 마스킹
-        if echo "$line" | grep -qE "KEY|TOKEN|SECRET"; then
-            key=$(echo "$line" | cut -d= -f1)
-            echo "  $key=********"
-        else
-            echo "  $line"
+
+# 대화형 설정 편집 함수
+# 사용법: fn_interactive_config "제목" "grep패턴" "설명"
+fn_interactive_config() {
+    local title="$1"
+    local pattern="$2"
+    local desc="$3"
+    local env_file="$PROJECT_DIR/.env"
+
+    if [[ ! -f "$env_file" ]]; then
+        echo -e "${RED}.env 파일이 없습니다: $env_file${NC}"
+        press_enter
+        return
+    fi
+
+    while true; do
+        print_submenu_header "$title"
+        echo -e "${CYAN}$desc${NC}"
+        echo ""
+
+        # 설정 목록 읽기 (주석 제외, 패턴 매칭)
+        local -a keys=()
+        local -a values=()
+        local idx=1
+
+        while IFS='=' read -r key value; do
+            # 빈 줄, 주석 제외
+            [[ -z "$key" ]] && continue
+            [[ "$key" =~ ^[[:space:]]*# ]] && continue
+
+            # 키 정리
+            key=$(echo "$key" | xargs)
+            value=$(echo "$value" | xargs)
+
+            keys+=("$key")
+            values+=("$value")
+
+            # 민감정보 마스킹 표시
+            local display_value="$value"
+            if echo "$key" | grep -qiE "KEY|TOKEN|SECRET|PASSWORD"; then
+                display_value="********"
+            fi
+
+            printf "  ${BOLD}[%2d]${NC} %-35s = %s\n" "$idx" "$key" "$display_value"
+            ((idx++))
+        done < <(grep -E "$pattern" "$env_file" 2>/dev/null | grep -v "^[[:space:]]*#")
+
+        if [[ ${#keys[@]} -eq 0 ]]; then
+            echo -e "  ${YELLOW}해당하는 설정이 없습니다${NC}"
+            press_enter
+            return
         fi
+
+        echo ""
+        print_divider
+        echo -e "  ${BOLD}[a]${NC} 새 설정 추가    ${BOLD}[9]${NC} 뒤로가기    ${BOLD}[0]${NC} 종료"
+        print_divider
+        echo ""
+        echo -ne "${GREEN}변경할 항목 번호 >> ${NC}"
+        read -r choice
+
+        case $choice in
+            9) return ;;
+            0) exit 0 ;;
+            a|A)
+                echo ""
+                echo -ne "새 설정 키 입력 (예: SHORT_NEW_OPTION) >> "
+                read -r new_key
+                if [[ -n "$new_key" ]]; then
+                    echo -ne "값 입력 >> "
+                    read -r new_value
+                    if [[ -n "$new_value" ]]; then
+                        echo "${new_key}=${new_value}" >> "$env_file"
+                        echo ""
+                        echo -e "${GREEN}✅ 추가됨: ${new_key}=${new_value}${NC}"
+                        echo -e "${YELLOW}⚠️  컨테이너 재시작 필요: sudo docker restart $CONTAINER_NAME${NC}"
+                        press_enter
+                    fi
+                fi
+                ;;
+            *)
+                if [[ "$choice" =~ ^[0-9]+$ ]] && [[ "$choice" -ge 1 ]] && [[ "$choice" -le ${#keys[@]} ]]; then
+                    local selected_key="${keys[$((choice-1))]}"
+                    local selected_value="${values[$((choice-1))]}"
+
+                    echo ""
+                    echo -e "${BOLD}선택: $selected_key${NC}"
+                    echo -e "현재값: $selected_value"
+                    echo ""
+                    echo -ne "새 값 입력 (취소: Enter) >> "
+                    read -r new_value
+
+                    if [[ -n "$new_value" ]]; then
+                        # sed로 .env 파일 업데이트
+                        # macOS와 Linux 호환
+                        if [[ "$(uname)" == "Darwin" ]]; then
+                            sed -i '' "s|^${selected_key}=.*|${selected_key}=${new_value}|" "$env_file"
+                        else
+                            sed -i "s|^${selected_key}=.*|${selected_key}=${new_value}|" "$env_file"
+                        fi
+
+                        echo ""
+                        echo -e "${GREEN}✅ 변경됨: ${selected_key}=${new_value}${NC}"
+                        echo -e "${YELLOW}⚠️  컨테이너 재시작 필요: sudo docker restart $CONTAINER_NAME${NC}"
+                        press_enter
+                    fi
+                fi
+                ;;
+        esac
     done
-    press_enter
+}
+
+fn_config_env() {
+    fn_interactive_config \
+        "전체 환경변수" \
+        "LONG|SHORT|DRY_RUN|UPBIT|TELEGRAM|GEMINI|TRADE|ENGINE" \
+        "주요 환경변수를 확인하고 편집합니다"
 }
 
 fn_config_long() {
-    print_submenu_header "LONG 설정"
-    sudo docker exec "$CONTAINER_NAME" env | grep -E "^LONG" | sort
-    press_enter
+    fn_interactive_config \
+        "LONG 설정" \
+        "^LONG" \
+        "LONG 트랙 관련 설정을 확인하고 편집합니다"
 }
 
 fn_config_short() {
-    print_submenu_header "SHORT 설정"
-    sudo docker exec "$CONTAINER_NAME" env | grep -E "^SHORT" | sort
-    press_enter
+    fn_interactive_config \
+        "SHORT 설정" \
+        "^SHORT" \
+        "SHORT 트랙 관련 설정을 확인하고 편집합니다"
+}
+
+fn_config_general() {
+    fn_interactive_config \
+        "일반 설정" \
+        "^DRY_RUN|^UPBIT|^TELEGRAM|^GEMINI" \
+        "API 키, 모드 등 일반 설정을 확인하고 편집합니다"
 }
 
 fn_config_edit() {
-    print_submenu_header ".env 파일 편집"
+    print_submenu_header ".env 파일 직접 편집"
     local env_file="$PROJECT_DIR/.env"
     if [[ -f "$env_file" ]]; then
         if command -v nano &>/dev/null; then
@@ -705,10 +818,11 @@ menu_trouble() {
 menu_config() {
     while true; do
         print_submenu_header "설정"
-        print_menu_item "1" "환경변수" "현재 적용된 환경변수 확인"
-        print_menu_item "2" "LONG 설정" "LONG 트랙 관련 설정만"
-        print_menu_item "3" "SHORT 설정" "SHORT 트랙 관련 설정만"
-        print_menu_item "4" ".env 편집" ".env 파일 직접 편집"
+        print_menu_item "1" "전체 설정" "주요 환경변수 확인 및 편집"
+        print_menu_item "2" "LONG 설정" "LONG 트랙 관련 설정 편집"
+        print_menu_item "3" "SHORT 설정" "SHORT 트랙 관련 설정 편집"
+        print_menu_item "4" "일반 설정" "API 키, 모드 등 일반 설정 편집"
+        print_menu_item "5" ".env 직접 편집" "편집기로 .env 파일 열기"
         print_nav
         prompt
         read -r choice
@@ -717,7 +831,8 @@ menu_config() {
             1) fn_config_env ;;
             2) fn_config_long ;;
             3) fn_config_short ;;
-            4) fn_config_edit ;;
+            4) fn_config_general ;;
+            5) fn_config_edit ;;
             9) return ;;
             0) exit 0 ;;
             *) ;;
