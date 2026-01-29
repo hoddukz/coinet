@@ -93,7 +93,7 @@ confirm_action() {
 fn_status_summary() {
     print_submenu_header "전체 요약"
     echo -e "${BOLD}[컨테이너]${NC}"
-    sudo docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" | grep -E "NAMES|$CONTAINER_NAME" || echo "컨테이너 없음"
+    docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" | grep -E "NAMES|$CONTAINER_NAME" || echo "컨테이너 없음"
 
     echo ""
     echo -e "${BOLD}[LONG 포지션]${NC}"
@@ -113,7 +113,7 @@ fn_status_summary() {
 
     echo ""
     echo -e "${BOLD}[최근 에러 (5건)]${NC}"
-    sudo docker logs --tail 200 "$CONTAINER_NAME" 2>&1 | grep -E "ERROR|FATAL" | tail -5 || echo "  에러 없음"
+    docker logs --tail 200 "$CONTAINER_NAME" 2>&1 | grep -E "ERROR|FATAL" | tail -5 || echo "  에러 없음"
 
     press_enter
 }
@@ -121,11 +121,11 @@ fn_status_summary() {
 fn_container_status() {
     print_submenu_header "컨테이너 상태"
     echo -e "${BOLD}[Docker 상태]${NC}"
-    sudo docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.CreatedAt}}" | grep -E "NAMES|$CONTAINER_NAME"
+    docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.CreatedAt}}" | grep -E "NAMES|$CONTAINER_NAME"
 
     echo ""
     echo -e "${BOLD}[리소스 사용량]${NC}"
-    sudo docker stats "$CONTAINER_NAME" --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}" 2>/dev/null || echo "컨테이너 실행 중이 아님"
+    docker stats "$CONTAINER_NAME" --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}" 2>/dev/null || echo "컨테이너 실행 중이 아님"
 
     press_enter
 }
@@ -155,7 +155,7 @@ fn_short_position() {
 fn_exchange_balance() {
     print_submenu_header "거래소 실제 잔고"
     echo "거래소 API 조회 중..."
-    sudo docker exec "$CONTAINER_NAME" python3 -c "
+    docker exec "$CONTAINER_NAME" python3 -c "
 from src.trader import Trader
 t = Trader()
 holdings = t.get_holdings()
@@ -175,34 +175,34 @@ fn_log_realtime() {
     print_submenu_header "실시간 로그"
     echo -e "${YELLOW}Ctrl+C를 누르면 종료됩니다${NC}"
     echo ""
-    sudo docker logs -f "$CONTAINER_NAME" 2>&1
+    docker logs -f "$CONTAINER_NAME" 2>&1
 }
 
 fn_log_errors() {
     print_submenu_header "최근 에러/경고"
     echo -e "${BOLD}[ERROR/WARN/FATAL - 최근 30건]${NC}"
-    sudo docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "ERROR|WARN|FATAL" | tail -30
+    docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "ERROR|WARN|FATAL" | tail -30
     press_enter
 }
 
 fn_log_long() {
     print_submenu_header "LONG 트랙 로그"
     echo -e "${BOLD}[LONG 관련 로그 - 최근 30건]${NC}"
-    sudo docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[LONG" | tail -30
+    docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[LONG" | tail -30
     press_enter
 }
 
 fn_log_short() {
     print_submenu_header "SHORT 트랙 로그"
     echo -e "${BOLD}[SHORT 관련 로그 - 최근 30건]${NC}"
-    sudo docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[SHORT" | tail -30
+    docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[SHORT" | tail -30
     press_enter
 }
 
 fn_log_trades() {
     print_submenu_header "매매 체결 로그"
     echo -e "${BOLD}[BUY/SELL/EXECUTED - 최근 30건]${NC}"
-    sudo docker logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -iE "BUY|SELL|EXECUTED|체결" | tail -30
+    docker logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -iE "BUY|SELL|EXECUTED|체결" | tail -30
     press_enter
 }
 
@@ -213,7 +213,7 @@ fn_log_search() {
     if [[ -n "$keyword" ]]; then
         echo ""
         echo -e "${BOLD}['$keyword' 검색 결과 - 최근 50건]${NC}"
-        sudo docker logs --tail 5000 "$CONTAINER_NAME" 2>&1 | grep -i "$keyword" | tail -50
+        docker logs --tail 5000 "$CONTAINER_NAME" 2>&1 | grep -i "$keyword" | tail -50
     fi
     press_enter
 }
@@ -355,7 +355,7 @@ fn_ops_stop() {
         if [[ -f "$SCRIPT_DIR/ops_stop.sh" ]]; then
             "$SCRIPT_DIR/ops_stop.sh"
         else
-            sudo docker stop "$CONTAINER_NAME"
+            docker stop "$CONTAINER_NAME"
         fi
     fi
     press_enter
@@ -367,7 +367,7 @@ fn_ops_force_stop() {
         if [[ -f "$SCRIPT_DIR/ops_stop.sh" ]]; then
             "$SCRIPT_DIR/ops_stop.sh" --force
         else
-            sudo docker kill "$CONTAINER_NAME"
+            docker kill "$CONTAINER_NAME"
         fi
     fi
     press_enter
@@ -377,7 +377,7 @@ fn_ops_restart() {
     print_submenu_header "봇 재시작"
     if confirm_action "봇을 재시작합니다"; then
         echo "재시작 중..."
-        sudo docker restart "$CONTAINER_NAME"
+        docker restart "$CONTAINER_NAME"
         echo "완료"
     fi
     press_enter
@@ -387,7 +387,7 @@ fn_ops_rebuild() {
     print_submenu_header "이미지 리빌드"
     if confirm_action "Docker 이미지를 리빌드합니다 (시간 소요)"; then
         echo "빌드 중..."
-        cd "$PROJECT_DIR" && sudo docker build --network=host -t coinet .
+        cd "$PROJECT_DIR" && docker build --network=host -t coinet .
         echo ""
         echo "리빌드 완료. 컨테이너 재시작이 필요합니다."
     fi
@@ -422,7 +422,7 @@ fn_trouble_check() {
 
     echo ""
     echo -e "${CYAN}[거래소 잔고]${NC}"
-    sudo docker exec "$CONTAINER_NAME" python3 -c "
+    docker exec "$CONTAINER_NAME" python3 -c "
 from src.trader import Trader
 t = Trader()
 for h in t.get_holdings():
@@ -449,7 +449,7 @@ fn_trouble_closing() {
 
     if [[ "$long_status" == "CLOSING" ]] || [[ "$short_status" == "CLOSING" ]]; then
         if confirm_action "CLOSING 상태가 감지되었습니다. 컨테이너를 재시작할까요?"; then
-            sudo docker restart "$CONTAINER_NAME"
+            docker restart "$CONTAINER_NAME"
             echo "재시작 완료"
         fi
     else
@@ -514,7 +514,7 @@ fn_trouble_clear_all() {
             rm -f "$DATA_DIR/short_position_state.json"
             rm -f "$DATA_DIR/long_position_state.json"
             echo "전체 상태 파일 삭제 완료"
-            sudo docker restart "$CONTAINER_NAME"
+            docker restart "$CONTAINER_NAME"
             echo "컨테이너 재시작 완료"
         else
             echo "취소됨"
@@ -600,7 +600,7 @@ fn_interactive_config() {
                         echo "${new_key}=${new_value}" >> "$env_file"
                         echo ""
                         echo -e "${GREEN}✅ 추가됨: ${new_key}=${new_value}${NC}"
-                        echo -e "${YELLOW}⚠️  컨테이너 재시작 필요: sudo docker restart $CONTAINER_NAME${NC}"
+                        echo -e "${YELLOW}⚠️  컨테이너 재시작 필요: docker restart $CONTAINER_NAME${NC}"
                         press_enter
                     fi
                 fi
@@ -628,7 +628,7 @@ fn_interactive_config() {
 
                         echo ""
                         echo -e "${GREEN}✅ 변경됨: ${selected_key}=${new_value}${NC}"
-                        echo -e "${YELLOW}⚠️  컨테이너 재시작 필요: sudo docker restart $CONTAINER_NAME${NC}"
+                        echo -e "${YELLOW}⚠️  컨테이너 재시작 필요: docker restart $CONTAINER_NAME${NC}"
                         press_enter
                     fi
                 fi
