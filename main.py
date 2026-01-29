@@ -1293,13 +1293,41 @@ def run_trading_cycle(
                         print(f"\n[LONG_ENTRY] 🟢 매수 트리거 충족!")
                         if long_decision_rsi > 0:
                             print(f"[LONG_ENTRY] RSI(1D): {long_decision_rsi:.1f}")
-                        print(f"[LONG_ENTRY] 주문 금액: {long_decision_amount:,.0f}원")
+
+                        # P1-610: AI allocation 기반 매수 금액 계산
+                        try:
+                            ai_alloc = long_decision_ai.allocation if long_decision_ai else 1.0
+                            ai_use_reserve = long_decision_ai.use_reserve if long_decision_ai else False
+                            ai_reserve_alloc = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
+                            ai_conf = long_decision_ai.confidence if long_decision_ai else 0.0
+                        except:
+                            ai_alloc, ai_use_reserve, ai_reserve_alloc, ai_conf = 1.0, False, 0.0, 0.0
+
+                        long_alloc_result = calculate_buy_amount_from_decision(
+                            track="LONG",
+                            total_krw=total_krw,
+                            allocation=ai_alloc,
+                            use_reserve=ai_use_reserve,
+                            reserve_allocation=ai_reserve_alloc,
+                            ai_confidence=ai_conf,
+                            min_order_krw=get_min_buy_order_krw(),
+                        )
+
+                        if long_alloc_result.can_buy:
+                            long_final_amount = long_alloc_result.total_amount
+                            print(f"[LONG_ALLOC] AI 배분={ai_alloc:.0%} base={long_alloc_result.base_amount:,.0f} reserve={long_alloc_result.reserve_amount:,.0f} total={long_final_amount:,.0f}")
+                        else:
+                            # AI allocation 불가 시 기본값 사용
+                            long_final_amount = long_decision_amount
+                            print(f"[LONG_ALLOC] fallback to default={long_final_amount:,.0f} reason={long_alloc_result.reason}")
+
+                        print(f"[LONG_ENTRY] 주문 금액: {long_final_amount:,.0f}원")
 
                         # LONG 매수 실행
-                        result = trader.execute_buy(symbol, long_decision_amount)
+                        result = trader.execute_buy(symbol, long_final_amount)
 
                         if result.success:
-                            print(f"[LONG_TRADE] side=BUY symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={long_decision_amount:,.0f}")
+                            print(f"[LONG_TRADE] side=BUY symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={long_final_amount:,.0f}")
 
                             # P1-595: long_position_state 저장
                             long_position_state.save_position(
@@ -1682,15 +1710,35 @@ def run_trading_cycle(
         )
 
         if should_enter:
-            print(f"\n🟢 SHORT 엔진 진입 실행: {engine_amount:,.0f}원")
-            result = trader.execute_buy(symbol, engine_amount)
+            # P1-610: AI allocation 기반 매수 금액 계산
+            alloc_result = calculate_buy_amount_from_decision(
+                track="SHORT",
+                total_krw=short_total_krw,
+                allocation=decision.allocation,
+                use_reserve=decision.use_reserve,
+                reserve_allocation=decision.reserve_allocation,
+                ai_confidence=decision.confidence,
+                min_order_krw=get_min_buy_order_krw(),
+            )
+
+            if alloc_result.can_buy:
+                final_amount = alloc_result.total_amount
+                print(f"\n🟢 SHORT 진입 (AI 배분 {decision.allocation:.0%})")
+                print(f"[SHORT_ALLOC] base={alloc_result.base_amount:,.0f} reserve={alloc_result.reserve_amount:,.0f} total={final_amount:,.0f}")
+            else:
+                # AI allocation으로 계산 불가 시 엔진 기본값 사용
+                final_amount = engine_amount
+                print(f"\n🟢 SHORT 엔진 진입 (기본): {final_amount:,.0f}원")
+                print(f"[SHORT_ALLOC] fallback reason={alloc_result.reason}")
+
+            result = trader.execute_buy(symbol, final_amount)
 
             if result.success:
                 print(f"✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
                 # P1-567: 표준 거래 로그
                 fee = getattr(result, 'fee', 0) or 0
                 order_id = getattr(result, 'order_id', 'N/A') or 'N/A'
-                print(f"[SHORT_TRADE] side=BUY symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={engine_amount:,.0f} fee={fee:.0f} order_id={order_id}")
+                print(f"[SHORT_TRADE] side=BUY symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={final_amount:,.0f} fee={fee:.0f} order_id={order_id}")
 
                 # P1-584: SHORT 포지션 기록 (SSOT는 short_engine만)
                 # position_manager는 SHORT 관리 안함
