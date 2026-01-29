@@ -378,3 +378,10 @@ case "$cmd" in
   ""|help|-h|--help) usage ;;
   *) usage; exit 1 ;;
 esac
+
+
+sudo docker logs --tail 200 coinet | grep -E '\[SHORT_CONFIG\]|\[LONG_CONFIG\]|\[CYCLE_SUMMARY\]' 
+sudo docker logs --tail 200 coinet | grep -E '\[LONG_EXIT\]|\[LONG_TRADE\]' 
+sudo docker logs --tail 100 coinet | grep -E '\[ERROR\]|Exception' 
+
+sudo docker logs --tail 200 coinet | grep -E '\[SHORT_CONFIG\]|\[LONG_CONFIG\]|\[LONG_EXIT\]|\[LONG_TRADE\]|\[CYCLE_SUMMARY\]|\[ERROR\]' 
