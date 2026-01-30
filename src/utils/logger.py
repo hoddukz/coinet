@@ -16,6 +16,8 @@ from datetime import datetime, timezone, timedelta
 from logging.handlers import TimedRotatingFileHandler
 from typing import Optional
 
+from src.paths import LOGS_DIR
+
 # KST 타임존 (UTC+9)
 KST = timezone(timedelta(hours=9))
 
@@ -42,9 +44,9 @@ class TradingLogger:
     - logs/error_YYYY-MM-DD.log: 에러 로그
     """
 
-    def __init__(self, log_dir: str = "logs"):
-        self.log_dir = log_dir
-        os.makedirs(log_dir, exist_ok=True)
+    def __init__(self, log_dir: str = None):
+        self.log_dir = log_dir or LOGS_DIR
+        os.makedirs(self.log_dir, exist_ok=True)
 
         # 거래 로거
         self.trading_logger = self._setup_logger(
