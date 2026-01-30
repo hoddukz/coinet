@@ -728,7 +728,9 @@ fn_ops_start() {
     # archive 디렉토리 구조 보장
     mkdir -p "$STATE_DIR" "$DB_DIR" "$LOGS_DIR" "$REPORTS_DIR" 2>/dev/null || true
 
-    echo "[INFO] Starting ${DRY_RUN_MODE:-DRY} container..."
+    local mode_str="DRY"
+    [[ "$dry_run_val" == "false" ]] && mode_str="LIVE"
+    echo "[INFO] Starting ${mode_str} container..."
     echo "       CONTAINER=$CONTAINER_NAME  SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"
     echo "       ARCHIVE=$ARCHIVE_DIR"
 
