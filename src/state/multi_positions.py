@@ -372,6 +372,67 @@ class MultiPositionManager:
         return False
 
     # ============================================
+    # P1-619: Reconcile (잔고 정합성 체크)
+    # ============================================
+
+    def reconcile_all(
+        self,
+        holdings: Dict[str, float],
+        get_recent_sell_price_func=None,
+        tolerance_pct: float = 0.01,
+    ) -> Dict[str, str]:
+        """
+        P1-619: 모든 포지션에 대해 잔고 정합성 체크
+
+        Args:
+            holdings: 실제 보유 잔고 {symbol: quantity}
+            get_recent_sell_price_func: 최근 매도가 조회 함수 (symbol, lookback_hours) -> float
+            tolerance_pct: 수량 오차 허용 범위
+
+        Returns:
+            dict: {position_id: result} - KEEP, CLEARED, FIXED
+        """
+        results = {}
+        positions = self.get_open_positions()
+
+        if not positions:
+            return results
+
+        for pos in positions:
+            symbol = pos.symbol
+            position_id = pos.id
+            state_qty = pos.quantity
+            actual_qty = holdings.get(symbol, 0)
+
+            # 오차 허용 범위 계산
+            tolerance_abs = state_qty * tolerance_pct
+
+            # Case 1: 잔고 있음 → KEEP
+            if actual_qty > tolerance_abs:
+                results[position_id] = "KEEP"
+                continue
+
+            # Case 2: 잔고 없음 → CLEARED (외부에서 매도됨)
+            # Upbit API로 최근 매도가 조회
+            exit_price = 0.0
+            if get_recent_sell_price_func:
+                try:
+                    exit_price = get_recent_sell_price_func(symbol, 24) or 0.0
+                except Exception as e:
+                    print(f"{self.log_prefix}[WARN] get_recent_sell_price failed: {e}")
+
+            # 포지션 청산 처리 (히스토리 기록 포함)
+            self.close_position(
+                position_id=position_id,
+                exit_price=exit_price,
+                reason="reconcile_cleared"
+            )
+            results[position_id] = "CLEARED"
+            print(f"{self.log_prefix} reconcile CLEARED id={position_id} symbol={symbol} exit_price={exit_price:,.0f}")
+
+        return results
+
+    # ============================================
     # 마이그레이션 헬퍼
     # ============================================
 

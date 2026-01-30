@@ -71,6 +71,7 @@ from src.strategies.multi_position_helper import (
     get_position_by_symbol,  # P1-614: 심볼로 포지션 조회
 )
 from src.config import get_long_max_positions, get_short_max_positions
+from src.state.multi_positions import get_short_manager, get_long_manager  # P1-619: 멀티포지션 reconcile
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -1181,6 +1182,17 @@ def run_trading_cycle(
                             context="qty_mismatch"
                         )
 
+                # P1-619: LONG 멀티포지션 reconcile
+                long_multi_manager = get_long_manager()
+                if long_multi_manager.get_open_positions():
+                    multi_results = long_multi_manager.reconcile_all(
+                        holdings=holdings,
+                        get_recent_sell_price_func=trader.get_recent_sell_price,
+                    )
+                    for pos_id, result in multi_results.items():
+                        if result == "CLEARED":
+                            print(f"[LONG_MULTI_RECONCILE] CLEARED id={pos_id}")
+
                 # 상태 출력
                 long_strategy.print_status(symbol, total_krw, long_exposure_krw)
 
@@ -1569,6 +1581,18 @@ def run_trading_cycle(
         # P1-600: ADOPTED 기록
         if reconcile_result == "ADOPTED":
             print(f"[SHORT_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
+
+        # P1-619: SHORT 멀티포지션 reconcile
+        short_multi_manager = get_short_manager()
+        if short_multi_manager.get_open_positions():
+            multi_results = short_multi_manager.reconcile_all(
+                holdings=holdings,
+                get_recent_sell_price_func=trader.get_recent_sell_price,
+            )
+            for pos_id, result in multi_results.items():
+                if result == "CLEARED":
+                    trading_stats.record_short_reconcile_clear()
+                    print(f"[SHORT_MULTI_RECONCILE] CLEARED id={pos_id}")
 
     # P1-568: 포지션 상태 업데이트
     if short_engine.has_position():
