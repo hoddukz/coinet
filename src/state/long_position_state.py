@@ -426,8 +426,12 @@ def reconcile_position(
         print(f"[LONG_RECONCILE] result=KEEP reason=no_state_no_balance")
         return (ReconcileResult.KEEP, "no_state_no_balance")
 
-    # Case 2: state OPEN + 잔고 0 → CLEARED
+    # Case 2: state OPEN + 잔고 0 → CLEARED (심볼 일치 시에만)
     if state_exists and actual_qty <= tolerance_abs:
+        # P1-621: 심볼 불일치면 스킵 (다른 심볼 루프에서 처리)
+        if actual_symbol and state_symbol and actual_symbol != state_symbol:
+            print(f"[LONG_RECONCILE] result=SKIPPED reason=symbol_mismatch state={state_symbol} check={actual_symbol}")
+            return (ReconcileResult.SKIPPED, "symbol_mismatch")
         # P1-619: 최근 매도가로 pnl 계산
         exit_price_info = f" exit_price={recent_sell_price:,.0f}" if recent_sell_price > 0 else " exit_price=unknown"
         print(f"[LONG_RECONCILE] result=CLEARED reason=state_open_but_no_balance symbol={state_symbol}{exit_price_info}")
@@ -456,8 +460,12 @@ def reconcile_position(
             )
         return (ReconcileResult.ADOPTED, "no_state_but_has_balance")
 
-    # Case 4: state와 잔고 모두 있음 → 수량 비교
+    # Case 4: state와 잔고 모두 있음 → 수량 비교 (심볼 일치 시에만)
     if state_exists and actual_qty > tolerance_abs:
+        # P1-621: 심볼 불일치면 스킵
+        if actual_symbol and state_symbol and actual_symbol != state_symbol:
+            print(f"[LONG_RECONCILE] result=SKIPPED reason=symbol_mismatch state={state_symbol} check={actual_symbol}")
+            return (ReconcileResult.SKIPPED, "symbol_mismatch")
         qty_diff = abs(state_qty - actual_qty)
         if qty_diff <= tolerance:
             print(f"[LONG_RECONCILE] result=KEEP reason=qty_match state={state_qty:.8f} actual={actual_qty:.8f}")
