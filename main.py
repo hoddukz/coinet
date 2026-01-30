@@ -1115,7 +1115,7 @@ def run_trading_cycle(
                 print(f"[LONG_CONFIG][BLOCKED] {live_guard_reason}")
                 print("[LONG_CONFIG] LONG 비활성화 → SHORT로 진행")
             else:
-                # 총 자산 계산
+                # 총 자산 계산 (심볼 루프 전에 1회)
                 holdings_value = 0
                 if holdings:
                     for sym, qty in holdings.items():
@@ -1123,90 +1123,102 @@ def run_trading_cycle(
                         holdings_value += qty * sym_price
                 total_krw = balance + holdings_value
 
-                # P1-595: LONG state 로드 및 노출 계산
-                long_state = long_position_state.load_position()
-                long_exposure_krw = 0
-                if long_state and long_state.get("symbol") == symbol:
-                    state_qty = long_state.get("quantity", 0)
-                    state_price = long_state.get("entry_price", 0)
-                    long_exposure_krw = state_qty * state_price
+                # P1-620: LONG 심볼별 독립 체크 (SHORT 스캐너와 무관)
+                print(f"[LONG_CONFIG] checking symbols: {long_strategy.symbols}")
 
-                # P1-595 + P1-600: LONG Reconcile (state vs 실제 잔고)
-                actual_long_qty = holdings.get(symbol, 0) if holdings else 0
-                # P1-600: 실제 평균 매수가 사용 (없으면 현재가로 fallback)
-                actual_avg_price = 0
-                if holdings_detail and symbol in holdings_detail:
-                    actual_avg_price = holdings_detail[symbol].get("avg_buy_price", 0)
-                if actual_avg_price == 0 and actual_long_qty > 0:
-                    actual_avg_price = analyzer.get_current_price()
+                for long_symbol in long_strategy.symbols:
+                    print(f"\n[LONG] ─────────── {long_symbol} ───────────")
 
-                # P1-619: 잔고 0인 경우 최근 매도가 조회 (reconcile_cleared 시 pnl 계산용)
-                recent_sell_price = 0.0
-                if actual_long_qty == 0 and long_state:
-                    recent_sell_price = trader.get_recent_sell_price(symbol, lookback_hours=24) or 0.0
+                    # LONG 심볼 전용 MarketAnalyzer 생성
+                    long_analyzer = MarketAnalyzer(symbol=long_symbol)
 
-                reconcile_result, reconcile_reason = long_position_state.reconcile_position(
-                    actual_qty=actual_long_qty,
-                    actual_symbol=symbol,
-                    actual_avg_price=actual_avg_price,
-                    dry_run=dry_run,
-                    recent_sell_price=recent_sell_price,
-                )
-                # reconcile 후 state 재로드
-                if reconcile_result != long_position_state.ReconcileResult.KEEP:
+                    # P1-595: LONG state 로드 및 노출 계산
                     long_state = long_position_state.load_position()
-                    if long_state:
-                        long_exposure_krw = long_state.get("quantity", 0) * long_state.get("entry_price", 0)
-                    else:
-                        long_exposure_krw = 0
-                    # P1-600: ADOPTED 로그
-                    if reconcile_result == long_position_state.ReconcileResult.ADOPTED:
-                        print(f"[LONG_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
-                    # P1-602: LONG reconcile 에러 알림 (dedup 적용)
-                    elif reconcile_result == long_position_state.ReconcileResult.CLEARED and notifier:
-                        send_deduped_alert(
-                            notifier,
-                            scope="LONG",
-                            symbol=symbol,
-                            case="GHOST_STATE",
-                            message=f"LONG 포지션 정합성 불일치\nstate=OPEN but actual=0\n자동 CLEARED 처리됨",
-                            context=reconcile_reason
-                        )
-                    elif reconcile_result == long_position_state.ReconcileResult.FIXED and notifier:
-                        send_deduped_alert(
-                            notifier,
-                            scope="LONG",
-                            symbol=symbol,
-                            case="QTY_DIFF",
-                            message=f"LONG 포지션 수량 불일치\nreason={reconcile_reason}\n자동 FIXED 처리됨",
-                            context="qty_mismatch"
-                        )
+                    long_exposure_krw = 0
+                    if long_state and long_state.get("symbol") == long_symbol:
+                        state_qty = long_state.get("quantity", 0)
+                        state_price = long_state.get("entry_price", 0)
+                        long_exposure_krw = state_qty * state_price
 
-                # P1-619: LONG 멀티포지션 reconcile
-                long_multi_manager = get_long_manager()
-                if long_multi_manager.get_open_positions():
-                    multi_results = long_multi_manager.reconcile_all(
-                        holdings=holdings,
-                        get_recent_sell_price_func=trader.get_recent_sell_price,
+                    # P1-595 + P1-600: LONG Reconcile (state vs 실제 잔고)
+                    actual_long_qty = holdings.get(long_symbol, 0) if holdings else 0
+                    # P1-600: 실제 평균 매수가 사용 (없으면 현재가로 fallback)
+                    actual_avg_price = 0
+                    if holdings_detail and long_symbol in holdings_detail:
+                        actual_avg_price = holdings_detail[long_symbol].get("avg_buy_price", 0)
+                    if actual_avg_price == 0 and actual_long_qty > 0:
+                        actual_avg_price = long_analyzer.get_current_price()
+
+                    # P1-619: 잔고 0인 경우 최근 매도가 조회 (reconcile_cleared 시 pnl 계산용)
+                    recent_sell_price = 0.0
+                    if actual_long_qty == 0 and long_state and long_state.get("symbol") == long_symbol:
+                        recent_sell_price = trader.get_recent_sell_price(long_symbol, lookback_hours=24) or 0.0
+
+                    reconcile_result, reconcile_reason = long_position_state.reconcile_position(
+                        actual_qty=actual_long_qty,
+                        actual_symbol=long_symbol,
+                        actual_avg_price=actual_avg_price,
+                        dry_run=dry_run,
+                        recent_sell_price=recent_sell_price,
                     )
-                    for pos_id, result in multi_results.items():
-                        if result == "CLEARED":
-                            print(f"[LONG_MULTI_RECONCILE] CLEARED id={pos_id}")
+                    # reconcile 후 state 재로드
+                    if reconcile_result != long_position_state.ReconcileResult.KEEP:
+                        long_state = long_position_state.load_position()
+                        if long_state:
+                            long_exposure_krw = long_state.get("quantity", 0) * long_state.get("entry_price", 0)
+                        else:
+                            long_exposure_krw = 0
+                        # P1-600: ADOPTED 로그
+                        if reconcile_result == long_position_state.ReconcileResult.ADOPTED:
+                            print(f"[LONG_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
+                        # P1-602: LONG reconcile 에러 알림 (dedup 적용)
+                        elif reconcile_result == long_position_state.ReconcileResult.CLEARED and notifier:
+                            send_deduped_alert(
+                                notifier,
+                                scope="LONG",
+                                symbol=long_symbol,
+                                case="GHOST_STATE",
+                                message=f"LONG 포지션 정합성 불일치\nstate=OPEN but actual=0\n자동 CLEARED 처리됨",
+                                context=reconcile_reason
+                            )
+                        elif reconcile_result == long_position_state.ReconcileResult.FIXED and notifier:
+                            send_deduped_alert(
+                                notifier,
+                                scope="LONG",
+                                symbol=long_symbol,
+                                case="QTY_DIFF",
+                                message=f"LONG 포지션 수량 불일치\nreason={reconcile_reason}\n자동 FIXED 처리됨",
+                                context="qty_mismatch"
+                            )
 
-                # 상태 출력
-                long_strategy.print_status(symbol, total_krw, long_exposure_krw)
+                    # P1-619: LONG 멀티포지션 reconcile (심볼 루프 밖에서 1회만)
+                    # Note: 멀티포지션은 전체를 한번에 처리하므로 첫 심볼에서만 실행
+                    if long_symbol == long_strategy.symbols[0]:
+                        long_multi_manager = get_long_manager()
+                        if long_multi_manager.get_open_positions():
+                            multi_results = long_multi_manager.reconcile_all(
+                                holdings=holdings,
+                                get_recent_sell_price_func=trader.get_recent_sell_price,
+                            )
+                            for pos_id, result in multi_results.items():
+                                if result == "CLEARED":
+                                    print(f"[LONG_MULTI_RECONCILE] CLEARED id={pos_id}")
 
-                # ========================================
-                # P1-606: LONG 전용 AI 분석
-                # ========================================
-                long_ai_decision = "HOLD"
-                long_ai_confidence = 0.0
-                current_price = analyzer.get_current_price()
+                    # 상태 출력
+                    long_strategy.print_status(long_symbol, total_krw, long_exposure_krw)
 
-                if symbol in long_strategy.symbols:
+                    # ========================================
+                    # P1-606: LONG 전용 AI 분석
+                    # ========================================
+                    long_ai_decision = "HOLD"
+                    long_ai_confidence = 0.0
+                    long_decision_ai = None  # P1-620: AI 결정 객체 초기화
+                    current_price = long_analyzer.get_current_price()
+
+                    # P1-620: 심볼 루프 내에서 각 LONG 심볼별 AI 분석
                     try:
-                        print(f"\n🧠 [LONG_AI] {ai.name} LONG 분석 요청 중...")
-                        context_long = analyzer.get_market_context(
+                        print(f"\n🧠 [LONG_AI] {ai.name} LONG 분석 요청 중... ({long_symbol})")
+                        context_long = long_analyzer.get_market_context(
                             balance=balance,
                             holdings=holdings,
                             include_news=False,
@@ -1237,254 +1249,256 @@ def run_trading_cycle(
                         long_ai_decision = "HOLD"
                         long_ai_confidence = 0.0
                         logger.log_error("LONG AI 분석", e)
-                else:
-                    print(f"[LONG_AI] SKIP - {symbol} not in LONG symbols")
 
-                # ========================================
-                # P1-598: LONG_EXIT 체크 (진입 전에 먼저 청산 판단)
-                # ========================================
+                    # ========================================
+                    # P1-598: LONG_EXIT 체크 (진입 전에 먼저 청산 판단)
+                    # ========================================
 
-                if long_state and long_state.get("symbol") == symbol:
-                    exit_decision = long_strategy.evaluate_exit(
-                        symbol, current_price,
-                        ai_decision=long_ai_decision,
-                        ai_confidence=long_ai_confidence,
-                    )
+                    if long_state and long_state.get("symbol") == long_symbol:
+                        exit_decision = long_strategy.evaluate_exit(
+                            long_symbol, current_price,
+                            ai_decision=long_ai_decision,
+                            ai_confidence=long_ai_confidence,
+                        )
 
-                    if exit_decision.action == LongExitAction.SELL:
-                        exit_reason_str = exit_decision.reason.value if exit_decision.reason else "unknown"
-                        print(f"\n[LONG_EXIT] decision=EXIT reason={exit_reason_str}")
-                        print(f"[LONG_EXIT] {exit_decision.reason_str}")
-                        print(f"[LONG_EXIT] profit_pct={exit_decision.profit_pct*100:+.2f}% hold_min={exit_decision.hold_minutes}")
+                        if exit_decision.action == LongExitAction.SELL:
+                            exit_reason_str = exit_decision.reason.value if exit_decision.reason else "unknown"
+                            print(f"\n[LONG_EXIT] decision=EXIT reason={exit_reason_str}")
+                            print(f"[LONG_EXIT] {exit_decision.reason_str}")
+                            print(f"[LONG_EXIT] profit_pct={exit_decision.profit_pct*100:+.2f}% hold_min={exit_decision.hold_minutes}")
 
-                        # P1-608: CLOSING 상태 전환 (매도 주문 전)
-                        long_position_state.set_closing(reason=exit_reason_str)
+                            # P1-608: CLOSING 상태 전환 (매도 주문 전)
+                            long_position_state.set_closing(reason=exit_reason_str)
 
-                        # 청산 실행
-                        result = trader.execute_sell(symbol, sell_all=True)
+                            # 청산 실행
+                            result = trader.execute_sell(long_symbol, sell_all=True)
 
-                        if result.success:
-                            pnl = (result.price - exit_decision.entry_price) * result.quantity
-                            pnl_pct = exit_decision.profit_pct * 100
+                            if result.success:
+                                pnl = (result.price - exit_decision.entry_price) * result.quantity
+                                pnl_pct = exit_decision.profit_pct * 100
 
-                            print(f"[LONG_TRADE] side=SELL symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f}")
+                                print(f"[LONG_TRADE] side=SELL symbol={long_symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f}")
 
-                            # P1-608: CLOSED + 히스토리 기록
-                            long_position_state.close_position(
-                                reason=exit_reason_str,
-                                exit_price=result.price,
-                                exit_quantity=result.quantity,
-                            )
-
-                            # PositionManager에서도 제거
-                            pos = position_manager.get_position(symbol)
-                            if pos and pos.is_long:
-                                position_manager.close_position(symbol, ExitReason.TAKE_PROFIT)
-
-                            # P1-614: 멀티 포지션 매니저에서도 포지션 정리
-                            multi_pos = get_position_by_symbol("LONG", symbol)
-                            if multi_pos:
-                                close_multi_position(
-                                    track="LONG",
-                                    position_id=multi_pos.id,
+                                # P1-608: CLOSED + 히스토리 기록
+                                long_position_state.close_position(
+                                    reason=exit_reason_str,
                                     exit_price=result.price,
                                     exit_quantity=result.quantity,
-                                    reason=exit_reason_str,
                                 )
-                                print(f"[LONG_MULTI] closed id={multi_pos.id} symbol={symbol}")
-                            else:
-                                print(f"[LONG_MULTI][WARN] position not found for {symbol}")
 
-                            # long_state 청산 기록
-                            long_strategy.state_manager.record_sell(
-                                symbol=symbol,
-                                price=result.price,
-                                reason=exit_decision.reason_str,
-                                pnl=pnl,
-                                pnl_pct=pnl_pct,
-                            )
+                                # PositionManager에서도 제거
+                                pos = position_manager.get_position(long_symbol)
+                                if pos and pos.is_long:
+                                    position_manager.close_position(long_symbol, ExitReason.TAKE_PROFIT)
 
-                            # 로그 기록
-                            logger.log_trade_execution(
-                                "SELL", symbol, result.price, result.quantity, result.amount, True,
-                                f"[LONG_EXIT] {exit_reason_str}"
-                            )
+                                # P1-614: 멀티 포지션 매니저에서도 포지션 정리
+                                multi_pos = get_position_by_symbol("LONG", long_symbol)
+                                if multi_pos:
+                                    close_multi_position(
+                                        track="LONG",
+                                        position_id=multi_pos.id,
+                                        exit_price=result.price,
+                                        exit_quantity=result.quantity,
+                                        reason=exit_reason_str,
+                                    )
+                                    print(f"[LONG_MULTI] closed id={multi_pos.id} symbol={long_symbol}")
+                                else:
+                                    print(f"[LONG_MULTI][WARN] position not found for {long_symbol}")
 
-                            # 텔레그램 알림
-                            if notifier:
-                                notifier.send_trade_alert(
-                                    action="SELL",
-                                    symbol=symbol,
+                                # long_state 청산 기록
+                                long_strategy.state_manager.record_sell(
+                                    symbol=long_symbol,
                                     price=result.price,
-                                    quantity=result.quantity,
-                                    amount=result.amount,
-                                    reason=f"[LONG] {exit_decision.reason_str}",
+                                    reason=exit_decision.reason_str,
                                     pnl=pnl,
                                     pnl_pct=pnl_pct,
                                 )
 
-                            print("\n[LONG_EXIT] 청산 완료 - 이번 사이클 종료")
-                            logger.log_cycle_end(f"LONG EXIT ({exit_reason_str})")
-                            return
+                                # 로그 기록
+                                logger.log_trade_execution(
+                                    "SELL", long_symbol, result.price, result.quantity, result.amount, True,
+                                    f"[LONG_EXIT] {exit_reason_str}"
+                                )
+
+                                # 텔레그램 알림
+                                if notifier:
+                                    notifier.send_trade_alert(
+                                        action="SELL",
+                                        symbol=long_symbol,
+                                        price=result.price,
+                                        quantity=result.quantity,
+                                        amount=result.amount,
+                                        reason=f"[LONG] {exit_decision.reason_str}",
+                                        pnl=pnl,
+                                        pnl_pct=pnl_pct,
+                                    )
+
+                                print("\n[LONG_EXIT] 청산 완료 - 이번 사이클 종료")
+                                logger.log_cycle_end(f"LONG EXIT ({exit_reason_str})")
+                                return
+                            else:
+                                print(f"[LONG_EXIT][WARN] SELL failed: {result.message}, will retry next cycle")
+                                # P1-608: CLOSING → OPEN 롤백 (매도 실패)
+                                long_position_state.rollback_closing()
                         else:
-                            print(f"[LONG_EXIT][WARN] SELL failed: {result.message}, will retry next cycle")
-                            # P1-608: CLOSING → OPEN 롤백 (매도 실패)
-                            long_position_state.rollback_closing()
-                    else:
-                        print(f"[LONG_EXIT] decision=HOLD profit_pct={exit_decision.profit_pct*100:+.2f}%")
+                            print(f"[LONG_EXIT] decision=HOLD profit_pct={exit_decision.profit_pct*100:+.2f}%")
 
-                # ========================================
-                # P1-598: LONG_ENTRY 체크 (포지션 없을 때만)
-                # ========================================
-                # P1-610: 멀티 포지션 슬롯 체크
-                can_open_long, long_slot_reason = can_open_new_position("LONG", symbol)
-                if not can_open_long:
-                    print(f"[LONG_MULTI] 진입 불가: {long_slot_reason}")
+                    # ========================================
+                    # P1-598: LONG_ENTRY 체크 (포지션 없을 때만)
+                    # ========================================
+                    # P1-610: 멀티 포지션 슬롯 체크
+                    can_open_long, long_slot_reason = can_open_new_position("LONG", long_symbol)
+                    if not can_open_long:
+                        print(f"[LONG_MULTI] 진입 불가: {long_slot_reason}")
 
-                if (not long_state or long_state.get("symbol") != symbol) and can_open_long:
-                    # FORCE_ENTER 또는 일반 평가
-                    if long_strategy.test_force_enter:
-                        print(f"\n[LONG_ENTRY] FORCE_ENTER triggered (test flag)")
-                        long_decision_action = LongAction.BUY
-                        long_decision_reason = "LONG_TEST_FORCE_ENTER=true"
-                        long_decision_amount = long_strategy.order_krw
-                        long_decision_rsi = 0
-                    else:
-                        long_decision = long_strategy.evaluate(
-                            symbol=symbol,
-                            total_krw=total_krw,
-                            long_exposure_krw=long_exposure_krw,
-                            dry_run=dry_run,
-                            ai_decision=long_ai_decision,
-                            ai_confidence=long_ai_confidence,
-                        )
-                        long_decision_action = long_decision.action
-                        long_decision_reason = long_decision.reason
-                        long_decision_amount = long_decision.amount_krw
-                        long_decision_rsi = long_decision.rsi_1d
-
-                    print(f"\n[LONG_ENTRY] decision={long_decision_action.value}")
-                    print(f"[LONG_ENTRY] reason={long_decision_reason}")
-
-                    if long_decision_action == LongAction.BUY:
-                        print(f"\n[LONG_ENTRY] 🟢 매수 트리거 충족!")
-                        if long_decision_rsi > 0:
-                            print(f"[LONG_ENTRY] RSI(1D): {long_decision_rsi:.1f}")
-
-                        # P1-610: AI allocation 기반 매수 금액 계산
-                        try:
-                            ai_alloc = long_decision_ai.allocation if long_decision_ai else 1.0
-                            ai_use_reserve = long_decision_ai.use_reserve if long_decision_ai else False
-                            ai_reserve_alloc = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
-                            ai_conf = long_decision_ai.confidence if long_decision_ai else 0.0
-                        except:
-                            ai_alloc, ai_use_reserve, ai_reserve_alloc, ai_conf = 1.0, False, 0.0, 0.0
-
-                        long_alloc_result = calculate_buy_amount_from_decision(
-                            track="LONG",
-                            total_krw=total_krw,
-                            allocation=ai_alloc,
-                            use_reserve=ai_use_reserve,
-                            reserve_allocation=ai_reserve_alloc,
-                            ai_confidence=ai_conf,
-                            min_order_krw=get_min_buy_order_krw(),
-                        )
-
-                        if long_alloc_result.can_buy:
-                            long_final_amount = long_alloc_result.total_amount
-                            print(f"[LONG_ALLOC] AI 배분={ai_alloc:.0%} base={long_alloc_result.base_amount:,.0f} reserve={long_alloc_result.reserve_amount:,.0f} total={long_final_amount:,.0f}")
+                    if (not long_state or long_state.get("symbol") != long_symbol) and can_open_long:
+                        # FORCE_ENTER 또는 일반 평가
+                        if long_strategy.test_force_enter:
+                            print(f"\n[LONG_ENTRY] FORCE_ENTER triggered (test flag)")
+                            long_decision_action = LongAction.BUY
+                            long_decision_reason = "LONG_TEST_FORCE_ENTER=true"
+                            long_decision_amount = long_strategy.order_krw
+                            long_decision_rsi = 0
                         else:
-                            # AI allocation 불가 시 기본값 사용
-                            long_final_amount = long_decision_amount
-                            print(f"[LONG_ALLOC] fallback to default={long_final_amount:,.0f} reason={long_alloc_result.reason}")
-
-                        print(f"[LONG_ENTRY] 주문 금액: {long_final_amount:,.0f}원")
-
-                        # LONG 매수 실행
-                        result = trader.execute_buy(symbol, long_final_amount)
-
-                        if result.success:
-                            print(f"[LONG_TRADE] side=BUY symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={long_final_amount:,.0f}")
-
-                            # P1-595: long_position_state 저장
-                            long_position_state.save_position(
-                                symbol=symbol,
-                                entry_price=result.price,
-                                opened_at=datetime.now(),
-                                quantity=result.quantity,
-                                entry_reason=long_decision_reason,
-                                meta={"uuid_buy": result.uuid or "", "source": "LONG_ENGINE"},
+                            long_decision = long_strategy.evaluate(
+                                symbol=long_symbol,
+                                total_krw=total_krw,
+                                long_exposure_krw=long_exposure_krw,
+                                dry_run=dry_run,
+                                ai_decision=long_ai_decision,
+                                ai_confidence=long_ai_confidence,
                             )
+                            long_decision_action = long_decision.action
+                            long_decision_reason = long_decision.reason
+                            long_decision_amount = long_decision.amount_krw
+                            long_decision_rsi = long_decision.rsi_1d
 
-                            # 상태 기록 (long_state.json - cooldown용)
-                            long_strategy.record_buy(
-                                symbol=symbol,
-                                price=result.price,
-                                reason=long_decision_reason,
-                            )
+                        print(f"\n[LONG_ENTRY] decision={long_decision_action.value}")
+                        print(f"[LONG_ENTRY] reason={long_decision_reason}")
 
-                            # PositionManager 등록
+                        if long_decision_action == LongAction.BUY:
+                            print(f"\n[LONG_ENTRY] 🟢 매수 트리거 충족!")
+                            if long_decision_rsi > 0:
+                                print(f"[LONG_ENTRY] RSI(1D): {long_decision_rsi:.1f}")
+
+                            # P1-610: AI allocation 기반 매수 금액 계산
                             try:
-                                position_manager.open_position(
-                                    symbol=symbol,
+                                ai_alloc = long_decision_ai.allocation if long_decision_ai else 1.0
+                                ai_use_reserve = long_decision_ai.use_reserve if long_decision_ai else False
+                                ai_reserve_alloc = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
+                                ai_conf = long_decision_ai.confidence if long_decision_ai else 0.0
+                            except:
+                                ai_alloc, ai_use_reserve, ai_reserve_alloc, ai_conf = 1.0, False, 0.0, 0.0
+
+                            long_alloc_result = calculate_buy_amount_from_decision(
+                                track="LONG",
+                                total_krw=total_krw,
+                                allocation=ai_alloc,
+                                use_reserve=ai_use_reserve,
+                                reserve_allocation=ai_reserve_alloc,
+                                ai_confidence=ai_conf,
+                                min_order_krw=get_min_buy_order_krw(),
+                            )
+
+                            if long_alloc_result.can_buy:
+                                long_final_amount = long_alloc_result.total_amount
+                                print(f"[LONG_ALLOC] AI 배분={ai_alloc:.0%} base={long_alloc_result.base_amount:,.0f} reserve={long_alloc_result.reserve_amount:,.0f} total={long_final_amount:,.0f}")
+                            else:
+                                # AI allocation 불가 시 기본값 사용
+                                long_final_amount = long_decision_amount
+                                print(f"[LONG_ALLOC] fallback to default={long_final_amount:,.0f} reason={long_alloc_result.reason}")
+
+                            print(f"[LONG_ENTRY] 주문 금액: {long_final_amount:,.0f}원")
+
+                            # LONG 매수 실행
+                            result = trader.execute_buy(long_symbol, long_final_amount)
+
+                            if result.success:
+                                print(f"[LONG_TRADE] side=BUY symbol={long_symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={long_final_amount:,.0f}")
+
+                                # P1-595: long_position_state 저장
+                                long_position_state.save_position(
+                                    symbol=long_symbol,
+                                    entry_price=result.price,
+                                    opened_at=datetime.now(),
+                                    quantity=result.quantity,
+                                    entry_reason=long_decision_reason,
+                                    meta={"uuid_buy": result.uuid or "", "source": "LONG_ENGINE"},
+                                )
+
+                                # 상태 기록 (long_state.json - cooldown용)
+                                long_strategy.record_buy(
+                                    symbol=long_symbol,
+                                    price=result.price,
+                                    reason=long_decision_reason,
+                                )
+
+                                # PositionManager 등록
+                                try:
+                                    position_manager.open_position(
+                                        symbol=long_symbol,
+                                        entry_price=result.price,
+                                        quantity=result.quantity,
+                                        position_type="LONG",
+                                    )
+                                except Exception as e:
+                                    print(f"[LONG_ENTRY][WARN] PositionManager register failed: {e}")
+
+                                # P1-610: 멀티 포지션 매니저에도 기록
+                                try:
+                                    alloc_pct = long_decision_ai.allocation if long_decision_ai else 1.0
+                                    use_rsv = long_decision_ai.use_reserve if long_decision_ai else False
+                                    rsv_pct = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
+                                except:
+                                    alloc_pct, use_rsv, rsv_pct = 1.0, False, 0.0
+                                record_position_opened(
+                                    track="LONG",
+                                    symbol=long_symbol,
                                     entry_price=result.price,
                                     quantity=result.quantity,
-                                    position_type="LONG",
-                                )
-                            except Exception as e:
-                                print(f"[LONG_ENTRY][WARN] PositionManager register failed: {e}")
-
-                            # P1-610: 멀티 포지션 매니저에도 기록
-                            try:
-                                alloc_pct = long_decision_ai.allocation if long_decision_ai else 1.0
-                                use_rsv = long_decision_ai.use_reserve if long_decision_ai else False
-                                rsv_pct = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
-                            except:
-                                alloc_pct, use_rsv, rsv_pct = 1.0, False, 0.0
-                            record_position_opened(
-                                track="LONG",
-                                symbol=symbol,
-                                entry_price=result.price,
-                                quantity=result.quantity,
-                                entry_reason=long_decision_reason,
-                                allocation_pct=alloc_pct,
-                                used_reserve=use_rsv,
-                                reserve_pct=rsv_pct,
-                            )
-
-                            # 로그 기록
-                            logger.log_trade_execution(
-                                "BUY", symbol, result.price, result.quantity,
-                                long_decision_amount, True,
-                                f"[LONG_ENTRY] {long_decision_reason}"
-                            )
-
-                            # 텔레그램 알림
-                            if notifier:
-                                notifier.send_trade_alert(
-                                    action="BUY",
-                                    symbol=symbol,
-                                    price=result.price,
-                                    quantity=result.quantity,
-                                    amount=long_decision_amount,
-                                    reason=f"[LONG] {long_decision_reason}",
+                                    entry_reason=long_decision_reason,
+                                    allocation_pct=alloc_pct,
+                                    used_reserve=use_rsv,
+                                    reserve_pct=rsv_pct,
                                 )
 
-                            print("\n[LONG_ENTRY] ✅ LONG 매수 완료 - 이번 사이클 종료")
-                            logger.log_cycle_end("LONG ENTRY 완료")
-                            return
+                                # 로그 기록
+                                logger.log_trade_execution(
+                                    "BUY", long_symbol, result.price, result.quantity,
+                                    long_decision_amount, True,
+                                    f"[LONG_ENTRY] {long_decision_reason}"
+                                )
+
+                                # 텔레그램 알림
+                                if notifier:
+                                    notifier.send_trade_alert(
+                                        action="BUY",
+                                        symbol=long_symbol,
+                                        price=result.price,
+                                        quantity=result.quantity,
+                                        amount=long_decision_amount,
+                                        reason=f"[LONG] {long_decision_reason}",
+                                    )
+
+                                print("\n[LONG_ENTRY] ✅ LONG 매수 완료 - 이번 사이클 종료")
+                                logger.log_cycle_end("LONG ENTRY 완료")
+                                return
+                            else:
+                                print(f"[LONG_ENTRY] ❌ 매수 실패: {result.message}")
+                                logger.log_trade_execution(
+                                    "BUY", long_symbol, 0, 0, long_decision_amount, False,
+                                    f"[LONG_ENTRY] {result.message}"
+                                )
+                        elif long_decision_action == LongAction.HOLD:
+                            print(f"[LONG_ENTRY] ⏸️ HOLD - 다음 심볼 체크")
                         else:
-                            print(f"[LONG_ENTRY] ❌ 매수 실패: {result.message}")
-                            logger.log_trade_execution(
-                                "BUY", symbol, 0, 0, long_decision_amount, False,
-                                f"[LONG_ENTRY] {result.message}"
-                            )
-                    elif long_decision_action == LongAction.HOLD:
-                        print(f"[LONG_ENTRY] ⏸️ HOLD - SHORT 로직으로 진행")
+                            print(f"[LONG_ENTRY] ⏭️ SKIP - 다음 심볼 체크")
                     else:
-                        print(f"[LONG_ENTRY] ⏭️ SKIP - SHORT 로직으로 진행")
-                else:
-                    print(f"[LONG_ENTRY] SKIP - 이미 포지션 보유 중 (symbol={long_state.get('symbol')})")
+                        if long_state and long_state.get("symbol") == long_symbol:
+                            print(f"[LONG_ENTRY] SKIP - 이미 포지션 보유 중 (symbol={long_symbol})")
+                        # P1-620: 다른 심볼 체크를 위해 continue (루프 계속)
+
+                # P1-620: for 루프 종료 (모든 LONG 심볼 체크 완료)
 
         except Exception as e:
             print(f"[LONG_CONFIG] ❌ 평가 실패: {e}")
