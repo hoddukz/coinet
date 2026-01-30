@@ -361,7 +361,7 @@ fn_log_short() {
 fn_log_trades() {
     print_submenu_header "매매 체결 로그"
     echo -e "${BOLD}[체결 로그 - 최근 30건]${NC}"
-    $DOCKER_CMD logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -E "\[SHORT_TRADE\]|\[LONG_TRADE\]|\[TRADE\]|EXECUTED|체결 완료|주문 체결" | tail -30
+    $DOCKER_CMD logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -E "\[TRADE_SUBMIT\]|\[TRADE_CONFIRM\]" | tail -30
     press_enter
 }
 
