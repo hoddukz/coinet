@@ -66,6 +66,8 @@ from src.strategies.multi_position_helper import (
     calculate_buy_amount_from_decision,
     record_position_opened,
     print_multi_position_status,
+    close_position as close_multi_position,  # P1-614: 멀티 포지션 청산
+    get_position_by_symbol,  # P1-614: 심볼로 포지션 조회
 )
 from src.config import get_long_max_positions, get_short_max_positions
 
@@ -1231,6 +1233,20 @@ def run_trading_cycle(
                             if pos and pos.is_long:
                                 position_manager.close_position(symbol, ExitReason.TAKE_PROFIT)
 
+                            # P1-614: 멀티 포지션 매니저에서도 포지션 정리
+                            multi_pos = get_position_by_symbol("LONG", symbol)
+                            if multi_pos:
+                                close_multi_position(
+                                    track="LONG",
+                                    position_id=multi_pos.id,
+                                    exit_price=result.price,
+                                    exit_quantity=result.quantity,
+                                    reason=exit_reason_str,
+                                )
+                                print(f"[LONG_MULTI] closed id={multi_pos.id} symbol={symbol}")
+                            else:
+                                print(f"[LONG_MULTI][WARN] position not found for {symbol}")
+
                             # long_state 청산 기록
                             long_strategy.state_manager.record_sell(
                                 symbol=symbol,
@@ -1563,8 +1579,19 @@ def run_trading_cycle(
                         # 엔진 포지션 정리 (P1-584: SHORT SSOT는 short_engine만)
                         short_engine.close_position(exit_reason)
 
-                        # P1-584: position_manager는 SHORT 관리 안함 (제거됨)
-                        # short_position_state.json이 SSOT
+                        # P1-614: 멀티 포지션 매니저에서도 포지션 정리
+                        multi_pos = get_position_by_symbol("SHORT", symbol)
+                        if multi_pos:
+                            close_multi_position(
+                                track="SHORT",
+                                position_id=multi_pos.id,
+                                exit_price=result.price,
+                                exit_quantity=result.quantity,
+                                reason=exit_reason.value,
+                            )
+                            print(f"[SHORT_MULTI] closed id={multi_pos.id} symbol={symbol}")
+                        else:
+                            print(f"[SHORT_MULTI][WARN] position not found for {symbol}")
 
                         # 거래 기록
                         trading_stats.record_trade(

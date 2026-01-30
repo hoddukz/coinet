@@ -11,6 +11,12 @@
 ## 완료된 작업
 
 ### 2026-01-30
+- [x] **P1-614: 멀티 포지션 청산 시 상태 동기화 버그 수정**
+  - 문제: SHORT/LONG 청산 시 multi_positions.json에서 포지션이 제거되지 않음
+    - 결과: AI가 "최대 포지션 2/2" 잘못 인식 → 신규 진입 불가
+  - 원인: `close_multi_position()` 호출 누락
+  - 수정: main.py에 LONG/SHORT 청산 시 multi_positions 정리 코드 추가
+  - 즉시 조치: NAS short_positions.json 수동 클린업 완료
 - [x] **P1-611: LONG 정합성 체크 강화 + KST 타임존**
   - main.py: LONG position_state 체크 추가 (SHORT과 동일 패턴)
   - logger.py: KSTFormatter 클래스 추가 (UTC→KST 변환)
