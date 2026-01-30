@@ -209,28 +209,38 @@ fn_quick_status_line() {
     echo -e "${CYAN}│${NC}  ${BOLD}SHORT${NC} $SHORT  │  ${BOLD}LONG${NC} $LONG  │  ${BOLD}프로파일${NC} $PROFILE"
     echo -e "${CYAN}│${NC}  ${BOLD}SHORT포지션${NC} $SHORT_POS  │  ${BOLD}LONG포지션${NC} $LONG_POS"
 
-    # 심볼 출력 (보유 중인 것만, 한 줄에 2개씩, S:/L: 접두사로 트랙 구분)
+    # 보유현황 출력 (한 줄에 3개씩)
+    echo -e "${CYAN}├─────────────────────────────────────────────────────┤${NC}"
+    echo -e "${CYAN}│${NC}  ${BOLD}보유현황${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────┤${NC}"
     if [[ ${#SYMBOLS[@]} -gt 0 ]]; then
         local idx=1
         local line=""
+        local count=0
         for sym in "${SYMBOLS[@]}"; do
-            # S:KRW-HBAR → [S] KRW-HBAR 형태로 변환
             local track="${sym%%:*}"
             local symbol="${sym#*:}"
             local track_color="${GREEN}"
             [[ "$track" == "L" ]] && track_color="${BLUE}"
 
-            if [[ -z "$line" ]]; then
-                line="${CYAN}│${NC}  ${BOLD}심볼$idx${NC} ${track_color}[$track]${NC} ${YELLOW}$symbol${NC}"
+            if [[ $count -eq 0 ]]; then
+                line="${CYAN}│${NC}  ${BOLD}$idx.${NC} ${track_color}[$track]${NC} ${YELLOW}$symbol${NC}"
             else
-                line="$line  │  ${BOLD}심볼$idx${NC} ${track_color}[$track]${NC} ${YELLOW}$symbol${NC}"
-                echo -e "$line"
-                line=""
+                line="$line  │  ${BOLD}$idx.${NC} ${track_color}[$track]${NC} ${YELLOW}$symbol${NC}"
             fi
             ((idx++))
+            ((count++))
+            # 3개마다 줄바꿈
+            if [[ $count -eq 3 ]]; then
+                echo -e "$line"
+                line=""
+                count=0
+            fi
         done
-        # 홀수개일 때 마지막 줄 출력
+        # 남은 항목 출력
         [[ -n "$line" ]] && echo -e "$line"
+    else
+        echo -e "${CYAN}│${NC}  ${YELLOW}(없음)${NC}"
     fi
 
     echo -e "${CYAN}└─────────────────────────────────────────────────────┘${NC}"
