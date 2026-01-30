@@ -159,33 +159,27 @@ fn_quick_status_line() {
         LONG_POS="${GREEN}OPEN${NC}"
     fi
 
-    # 보유 심볼 목록 수집
+    # 보유 심볼 목록 수집 (멀티포지션 파일 우선, 없으면 단일 파일)
     local -a SYMBOLS=()
 
-    # SHORT 단일 포지션
-    if [[ -f "$DATA_DIR/short_position_state.json" ]]; then
-        local sym=$(cat "$DATA_DIR/short_position_state.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
-        [[ -n "$sym" ]] && SYMBOLS+=("$sym")
-    fi
-
-    # LONG 단일 포지션
-    if [[ -f "$DATA_DIR/long_position_state.json" ]]; then
-        local sym=$(cat "$DATA_DIR/long_position_state.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
-        [[ -n "$sym" ]] && SYMBOLS+=("$sym")
-    fi
-
-    # SHORT 멀티포지션
+    # SHORT: 멀티포지션 파일 우선
     if [[ -f "$DATA_DIR/short_positions.json" ]]; then
         while IFS= read -r sym; do
-            [[ -n "$sym" ]] && SYMBOLS+=("$sym")
+            [[ -n "$sym" ]] && SYMBOLS+=("S:$sym")
         done < <(cat "$DATA_DIR/short_positions.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || true)
+    elif [[ -f "$DATA_DIR/short_position_state.json" ]]; then
+        local sym=$(cat "$DATA_DIR/short_position_state.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
+        [[ -n "$sym" ]] && SYMBOLS+=("S:$sym")
     fi
 
-    # LONG 멀티포지션
+    # LONG: 멀티포지션 파일 우선
     if [[ -f "$DATA_DIR/long_positions.json" ]]; then
         while IFS= read -r sym; do
-            [[ -n "$sym" ]] && SYMBOLS+=("$sym")
+            [[ -n "$sym" ]] && SYMBOLS+=("L:$sym")
         done < <(cat "$DATA_DIR/long_positions.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || true)
+    elif [[ -f "$DATA_DIR/long_position_state.json" ]]; then
+        local sym=$(cat "$DATA_DIR/long_position_state.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
+        [[ -n "$sym" ]] && SYMBOLS+=("L:$sym")
     fi
 
     # uptime
@@ -209,15 +203,21 @@ fn_quick_status_line() {
     echo -e "${CYAN}│${NC}  ${BOLD}SHORT${NC} $SHORT  │  ${BOLD}LONG${NC} $LONG  │  ${BOLD}프로파일${NC} $PROFILE"
     echo -e "${CYAN}│${NC}  ${BOLD}SHORT포지션${NC} $SHORT_POS  │  ${BOLD}LONG포지션${NC} $LONG_POS"
 
-    # 심볼 출력 (보유 중인 것만, 한 줄에 2개씩)
+    # 심볼 출력 (보유 중인 것만, 한 줄에 2개씩, S:/L: 접두사로 트랙 구분)
     if [[ ${#SYMBOLS[@]} -gt 0 ]]; then
         local idx=1
         local line=""
         for sym in "${SYMBOLS[@]}"; do
+            # S:KRW-HBAR → [S] KRW-HBAR 형태로 변환
+            local track="${sym%%:*}"
+            local symbol="${sym#*:}"
+            local track_color="${GREEN}"
+            [[ "$track" == "L" ]] && track_color="${BLUE}"
+
             if [[ -z "$line" ]]; then
-                line="${CYAN}│${NC}  ${BOLD}심볼$idx${NC} ${YELLOW}$sym${NC}"
+                line="${CYAN}│${NC}  ${BOLD}심볼$idx${NC} ${track_color}[$track]${NC} ${YELLOW}$symbol${NC}"
             else
-                line="$line  │  ${BOLD}심볼$idx${NC} ${YELLOW}$sym${NC}"
+                line="$line  │  ${BOLD}심볼$idx${NC} ${track_color}[$track]${NC} ${YELLOW}$symbol${NC}"
                 echo -e "$line"
                 line=""
             fi
