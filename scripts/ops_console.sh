@@ -149,27 +149,43 @@ fn_quick_status_line() {
     # profile
     local PROFILE=$(get_env_value "SHORT_PROFILE" "standard")
 
-    # symbol - 우선순위: state파일 > 로그 > 기본값
-    local SYMBOL=""
-    local STATE_FILE="$DATA_DIR/short_position_state.json"
-    if [[ -f "$STATE_FILE" ]]; then
-        SYMBOL=$(cat "$STATE_FILE" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
-    fi
-    if [[ -z "$SYMBOL" ]]; then
-        SYMBOL=$($DOCKER_CMD logs --tail 100 "$CONTAINER_NAME" 2>&1 | grep -oP '\[CYCLE\] symbol=\K[A-Z-]+' | tail -1 || echo "")
-    fi
-    if [[ -z "$SYMBOL" ]]; then
-        SYMBOL="N/A"
-    fi
-
-    # position
+    # position 상태
     local SHORT_POS="${CYAN}--${NC}"
     local LONG_POS="${CYAN}--${NC}"
-    if [[ -f "$STATE_FILE" ]]; then
+    if [[ -f "$DATA_DIR/short_position_state.json" ]]; then
         SHORT_POS="${GREEN}OPEN${NC}"
     fi
     if [[ -f "$DATA_DIR/long_position_state.json" ]]; then
         LONG_POS="${GREEN}OPEN${NC}"
+    fi
+
+    # 보유 심볼 목록 수집
+    local -a SYMBOLS=()
+
+    # SHORT 단일 포지션
+    if [[ -f "$DATA_DIR/short_position_state.json" ]]; then
+        local sym=$(cat "$DATA_DIR/short_position_state.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
+        [[ -n "$sym" ]] && SYMBOLS+=("$sym")
+    fi
+
+    # LONG 단일 포지션
+    if [[ -f "$DATA_DIR/long_position_state.json" ]]; then
+        local sym=$(cat "$DATA_DIR/long_position_state.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
+        [[ -n "$sym" ]] && SYMBOLS+=("$sym")
+    fi
+
+    # SHORT 멀티포지션
+    if [[ -f "$DATA_DIR/short_positions.json" ]]; then
+        while IFS= read -r sym; do
+            [[ -n "$sym" ]] && SYMBOLS+=("$sym")
+        done < <(cat "$DATA_DIR/short_positions.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || true)
+    fi
+
+    # LONG 멀티포지션
+    if [[ -f "$DATA_DIR/long_positions.json" ]]; then
+        while IFS= read -r sym; do
+            [[ -n "$sym" ]] && SYMBOLS+=("$sym")
+        done < <(cat "$DATA_DIR/long_positions.json" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || true)
     fi
 
     # uptime
@@ -188,9 +204,29 @@ fn_quick_status_line() {
 
     # 예쁘게 출력
     echo -e "${CYAN}┌─────────────────────────────────────────────────────┐${NC}"
-    echo -e "${CYAN}│${NC}  ${BOLD}가동시간${NC} $UPTIME_STR  │  ${BOLD}모드${NC} $MODE"
+    echo -e "${CYAN}│${NC}  ${BOLD}모드${NC} $MODE  │  ${BOLD}가동시간${NC} $UPTIME_STR"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────┤${NC}"
     echo -e "${CYAN}│${NC}  ${BOLD}SHORT${NC} $SHORT  │  ${BOLD}LONG${NC} $LONG  │  ${BOLD}프로파일${NC} $PROFILE"
-    echo -e "${CYAN}│${NC}  ${BOLD}심볼${NC} ${YELLOW}$SYMBOL${NC}  │  ${BOLD}SHORT포지션${NC} $SHORT_POS  │  ${BOLD}LONG포지션${NC} $LONG_POS"
+    echo -e "${CYAN}│${NC}  ${BOLD}SHORT포지션${NC} $SHORT_POS  │  ${BOLD}LONG포지션${NC} $LONG_POS"
+
+    # 심볼 출력 (보유 중인 것만, 한 줄에 2개씩)
+    if [[ ${#SYMBOLS[@]} -gt 0 ]]; then
+        local idx=1
+        local line=""
+        for sym in "${SYMBOLS[@]}"; do
+            if [[ -z "$line" ]]; then
+                line="${CYAN}│${NC}  ${BOLD}심볼$idx${NC} ${YELLOW}$sym${NC}"
+            else
+                line="$line  │  ${BOLD}심볼$idx${NC} ${YELLOW}$sym${NC}"
+                echo -e "$line"
+                line=""
+            fi
+            ((idx++))
+        done
+        # 홀수개일 때 마지막 줄 출력
+        [[ -n "$line" ]] && echo -e "$line"
+    fi
+
     echo -e "${CYAN}└─────────────────────────────────────────────────────┘${NC}"
 }
 
