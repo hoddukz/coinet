@@ -44,10 +44,10 @@ from typing import Optional, List, Dict, Any, Tuple, Callable
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timedelta
 
-# 상태 파일 경로
-DEFAULT_STATE_FILE = os.path.join(
-    os.path.dirname(__file__), "../../data/conditional_orders.json"
-)
+from src.config.paths import get_state_path
+
+# 상태 파일 경로 (archive/state/conditional_orders.json)
+DEFAULT_STATE_FILE = get_state_path("conditional_orders.json")
 
 
 @dataclass

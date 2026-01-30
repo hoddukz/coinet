@@ -24,18 +24,18 @@ from datetime import datetime
 from typing import Optional
 from dataclasses import asdict
 
-# 상태 파일 경로
-STATE_FILE = os.path.join(os.path.dirname(__file__), "../../data/short_position_state.json")
+from src.config.paths import get_state_path
+
+# 상태 파일 경로 (archive/state/short_position_state.json)
+STATE_FILE = get_state_path("short_position_state.json")
 
 # P1-574: 현재 스키마 버전
 SCHEMA_VERSION = 2
 
 
 def _ensure_data_dir():
-    """data 디렉토리 존재 확인"""
-    data_dir = os.path.dirname(STATE_FILE)
-    if not os.path.exists(data_dir):
-        os.makedirs(data_dir, exist_ok=True)
+    """state 디렉토리 존재 확인 (paths.py에서 자동 생성)"""
+    pass  # get_state_path()에서 디렉토리 생성됨
 
 
 def _migrate_v1_to_v2(data: dict) -> dict:

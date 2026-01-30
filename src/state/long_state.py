@@ -17,11 +17,13 @@ import json
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 
+from src.config.paths import get_state_path
+
 
 class LongStateManager:
     """LONG 트랙 상태 관리"""
 
-    DEFAULT_STATE_FILE = "data/long_state.json"
+    DEFAULT_STATE_FILE = get_state_path("long_state.json")
 
     def __init__(self, state_file: str = None):
         """

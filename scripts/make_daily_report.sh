@@ -17,7 +17,9 @@ DATE="${1:-$(date +%Y%m%d)}"
 MONTH="${DATE:0:6}"
 DATE_FMT="${DATE:0:4}-${DATE:4:2}-${DATE:6:2}"
 
-REPORT_DIR="logs/reports/${MONTH}"
+# archive 디렉토리 사용 (환경변수로 오버라이드 가능)
+ARCHIVE_DIR="${ARCHIVE_DIR:-archive}"
+REPORT_DIR="${ARCHIVE_DIR}/reports/${MONTH}"
 mkdir -p "$REPORT_DIR"
 
 REPORT_FILE="${REPORT_DIR}/daily_${DATE}.md"
@@ -61,7 +63,7 @@ TODAY_LOG=$(docker logs coinet 2>&1 | grep "${DATE_FMT}" || true)
   echo "## 2. 현재 포지션"
   echo ""
 
-  POSITION_FILE="data/short_position_state.json"
+  POSITION_FILE="${ARCHIVE_DIR}/state/short_position_state.json"
   if [[ -f "$POSITION_FILE" ]]; then
     echo '```json'
     cat "$POSITION_FILE"

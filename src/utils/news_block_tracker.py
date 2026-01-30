@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict
 
+from src.config.paths import DB_DIR
+
 
 @dataclass
 class NewsBlockEvent:
@@ -39,13 +41,13 @@ class NewsBlockTracker:
     """
     뉴스 필터 차단 이벤트 추적기
 
-    저장 위치: data/news_blocked_events.json
+    저장 위치: archive/db/news_blocked_events.json
     """
 
-    def __init__(self, data_dir: str = "data"):
-        self.data_dir = data_dir
-        self.events_file = os.path.join(data_dir, "news_blocked_events.json")
-        os.makedirs(data_dir, exist_ok=True)
+    def __init__(self, data_dir: str = None):
+        self.data_dir = data_dir or DB_DIR
+        self.events_file = os.path.join(self.data_dir, "news_blocked_events.json")
+        os.makedirs(self.data_dir, exist_ok=True)
 
     def record_block(
         self,

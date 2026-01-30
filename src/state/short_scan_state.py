@@ -14,8 +14,10 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 from dataclasses import dataclass, asdict
 
-# 상태 파일 경로
-STATE_FILE = "data/short_scan_state.json"
+from src.config.paths import get_state_path
+
+# 상태 파일 경로 (archive/state/short_scan_state.json)
+STATE_FILE = get_state_path("short_scan_state.json")
 STATE_VERSION = 1
 
 

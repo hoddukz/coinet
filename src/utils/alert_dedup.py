@@ -30,6 +30,8 @@ from typing import Optional, Dict, Tuple
 from datetime import datetime
 from pathlib import Path
 
+from src.config.paths import get_state_path
+
 
 class AlertDedup:
     """알림 디듀프 관리자"""
@@ -37,7 +39,7 @@ class AlertDedup:
     def __init__(self, state_file: str = None):
         """
         Args:
-            state_file: 상태 파일 경로 (기본: data/alert_dedup_state.json)
+            state_file: 상태 파일 경로 (기본: archive/state/alert_dedup_state.json)
         """
         # 환경변수 로드
         self.enabled = os.getenv("ALERT_DEDUP_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -50,9 +52,7 @@ class AlertDedup:
         if state_file:
             self.state_file = Path(state_file)
         else:
-            base_dir = Path(__file__).parent.parent.parent / "data"
-            base_dir.mkdir(parents=True, exist_ok=True)
-            self.state_file = base_dir / "alert_dedup_state.json"
+            self.state_file = Path(get_state_path("alert_dedup_state.json"))
 
         # 상태 로드
         self._state: Dict[str, Dict] = {}

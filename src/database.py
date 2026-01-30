@@ -13,12 +13,18 @@ import pandas as pd
 from datetime import datetime
 import os
 
+from src.config.paths import get_db_path
+
 
 class Database:
-    def __init__(self, db_path='data/coinet.db'):
+    def __init__(self, db_path=None):
         """데이터베이스 초기화"""
-        # 디렉토리 생성
-        os.makedirs(os.path.dirname(db_path) if os.path.dirname(db_path) else '.', exist_ok=True)
+        # 기본 경로: archive/db/coinet.db
+        if db_path is None:
+            db_path = get_db_path("coinet.db")
+        else:
+            # 디렉토리 생성 (커스텀 경로인 경우)
+            os.makedirs(os.path.dirname(db_path) if os.path.dirname(db_path) else '.', exist_ok=True)
 
         self.db_path = db_path
         self.conn = None

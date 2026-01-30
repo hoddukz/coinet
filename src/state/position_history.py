@@ -14,18 +14,18 @@ import os
 from datetime import datetime
 from typing import List, Optional
 
-# 히스토리 파일 경로
-HISTORY_FILE = os.path.join(os.path.dirname(__file__), "../../data/position_history.json")
+from src.config.paths import get_db_path
+
+# 히스토리 파일 경로 (archive/db/position_history.json)
+HISTORY_FILE = get_db_path("position_history.json")
 
 # 롤링 상한
 MAX_HISTORY = 500
 
 
 def _ensure_data_dir():
-    """data 디렉토리 존재 확인"""
-    data_dir = os.path.dirname(HISTORY_FILE)
-    if not os.path.exists(data_dir):
-        os.makedirs(data_dir, exist_ok=True)
+    """db 디렉토리 존재 확인 (paths.py에서 자동 생성)"""
+    pass  # get_db_path()에서 디렉토리 생성됨
 
 
 def load_history(limit: int = MAX_HISTORY) -> List[dict]:

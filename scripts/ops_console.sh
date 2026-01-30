@@ -12,7 +12,13 @@ set -uo pipefail
 # ============================================
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-DATA_DIR="$PROJECT_DIR/data"
+ARCHIVE_DIR="$PROJECT_DIR/archive"
+STATE_DIR="$ARCHIVE_DIR/state"
+DB_DIR="$ARCHIVE_DIR/db"
+LOGS_DIR="$ARCHIVE_DIR/logs"
+REPORTS_DIR="$ARCHIVE_DIR/reports"
+# 하위 호환 (기존 DATA_DIR 참조)
+DATA_DIR="$STATE_DIR"
 CONTAINER_NAME="coinet"
 
 # 색상
@@ -380,8 +386,8 @@ fn_log_search() {
 # --- 히스토리 ---
 fn_history_recent() {
     print_submenu_header "최근 거래 10건"
-    if [[ -f "$DATA_DIR/position_history.json" ]]; then
-        cat "$DATA_DIR/position_history.json" | python3 -c "
+    if [[ -f "$DB_DIR/position_history.json" ]]; then
+        cat "$DB_DIR/position_history.json" | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 records = data.get('records', [])[-10:]
@@ -402,8 +408,8 @@ else:
 fn_history_today() {
     print_submenu_header "오늘 거래 내역"
     local today=$(date +%Y-%m-%d)
-    if [[ -f "$DATA_DIR/position_history.json" ]]; then
-        cat "$DATA_DIR/position_history.json" | python3 -c "
+    if [[ -f "$DB_DIR/position_history.json" ]]; then
+        cat "$DB_DIR/position_history.json" | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 today = '$today'
@@ -427,8 +433,8 @@ else:
 
 fn_history_profit() {
     print_submenu_header "수익 거래"
-    if [[ -f "$DATA_DIR/position_history.json" ]]; then
-        cat "$DATA_DIR/position_history.json" | python3 -c "
+    if [[ -f "$DB_DIR/position_history.json" ]]; then
+        cat "$DB_DIR/position_history.json" | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 records = [r for r in data.get('records', []) if r.get('pnl_pct', 0) > 0][-20:]
@@ -448,8 +454,8 @@ else:
 
 fn_history_loss() {
     print_submenu_header "손실 거래"
-    if [[ -f "$DATA_DIR/position_history.json" ]]; then
-        cat "$DATA_DIR/position_history.json" | python3 -c "
+    if [[ -f "$DB_DIR/position_history.json" ]]; then
+        cat "$DB_DIR/position_history.json" | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 records = [r for r in data.get('records', []) if r.get('pnl_pct', 0) < 0][-20:]
@@ -469,8 +475,8 @@ else:
 
 fn_history_stats() {
     print_submenu_header "청산사유별 통계"
-    if [[ -f "$DATA_DIR/position_history.json" ]]; then
-        cat "$DATA_DIR/position_history.json" | python3 -c "
+    if [[ -f "$DB_DIR/position_history.json" ]]; then
+        cat "$DB_DIR/position_history.json" | python3 -c "
 import sys, json
 from collections import defaultdict
 data = json.load(sys.stdin)
@@ -654,23 +660,56 @@ fn_ops_start() {
         return
     fi
 
-    # 기동
+    # 기동 (run.sh 의존 없이 직접 실행)
     log_check "컨테이너 시작..."
-    export OPS_CONTEXT=DEV
 
-    if [[ -f "$PROJECT_DIR/run.sh" ]]; then
-        if [[ "$DRY_RUN" == "false" ]]; then
-            "$PROJECT_DIR/run.sh" live
-        else
-            "$PROJECT_DIR/run.sh" dry
-        fi
-    elif [[ -f "$PROJECT_DIR/docker-compose.yml" ]]; then
-        docker-compose -f "$PROJECT_DIR/docker-compose.yml" up -d
-    else
-        bad_check "run.sh 또는 docker-compose.yml이 없습니다"
-        press_enter
-        return
+    # 기존 컨테이너 제거
+    $DOCKER_CMD rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+    # 환경변수 로드
+    local INTERVAL_SEC=$(get_env_value "INTERVAL_SEC" "1800")
+    local SYMBOL=$(get_env_value "TRADING_SYMBOL" "KRW-BTC")
+
+    # DRY_RUN 값 설정
+    local dry_run_val="true"
+    local py_flag="--dry-run"
+    if [[ "$DRY_RUN" == "false" ]]; then
+        dry_run_val="false"
+        py_flag="--live"
     fi
+
+    # 임시 env 파일 생성 (DRY_RUN 제거하여 중복 방지)
+    local tmp_env="/tmp/coinet.env.$$"
+    grep -v '^DRY_RUN=' "$ENV_FILE" > "$tmp_env" || true
+
+    # UID/GID 가져오기
+    local uid=$(id -u)
+    local gid=$(id -g)
+
+    # archive 디렉토리 구조 보장
+    mkdir -p "$STATE_DIR" "$DB_DIR" "$LOGS_DIR" "$REPORTS_DIR" 2>/dev/null || true
+
+    echo "[INFO] Starting ${DRY_RUN_MODE:-DRY} container..."
+    echo "       CONTAINER=$CONTAINER_NAME  SYMBOL=$SYMBOL  INTERVAL_SEC=$INTERVAL_SEC"
+    echo "       ARCHIVE=$ARCHIVE_DIR"
+
+    # Docker run (archive 볼륨 마운트 + 로그 파일 저장)
+    $DOCKER_CMD run -d --name "$CONTAINER_NAME" --restart unless-stopped \
+        --user "${uid}:${gid}" \
+        --env-file "$tmp_env" \
+        -e "TZ=Asia/Seoul" \
+        -e "INTERVAL_SEC=$INTERVAL_SEC" \
+        -e "DRY_RUN=$dry_run_val" \
+        -e "OPS_LAUNCHED=1" \
+        -e "ARCHIVE_DIR=/app/archive" \
+        -v "$ARCHIVE_DIR":/app/archive \
+        -v "$PROJECT_DIR":/app:ro \
+        --network host \
+        coinet:latest \
+        bash -lc 'LOG_FILE="/app/archive/logs/coinet_$(date +%Y%m%d).log"; echo "=== Container started at $(date) ===" >> "$LOG_FILE"; while true; do ALLOW_LONG_LIVE_EXEC=yes python main.py '"${py_flag}"' --symbol '"'$SYMBOL'"' 2>&1 | tee -a "$LOG_FILE"; sleep ${INTERVAL_SEC}; done'
+
+    # 임시 파일 정리
+    rm -f "$tmp_env" 2>/dev/null || true
 
     # 시작 확인
     sleep 3

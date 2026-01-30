@@ -47,5 +47,6 @@ htmlcov/
 
 /data/
 /logs/
+/archive/
 __pycache__/
 *.pyc

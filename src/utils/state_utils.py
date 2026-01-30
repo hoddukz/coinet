@@ -25,6 +25,8 @@ from pathlib import Path
 from datetime import datetime
 from typing import Any, Optional
 
+from src.config.paths import ARCHIVE_DIR, STATE_DIR
+
 
 # 설정
 BACKUP_DIR_NAME = "backup"
@@ -33,14 +35,14 @@ FILE_MODE = 0o666  # rw-rw-rw-
 
 
 def get_data_dir() -> Path:
-    """data 디렉토리 경로 반환"""
-    return Path(__file__).parent.parent.parent / "data"
+    """state 디렉토리 경로 반환 (archive/state)"""
+    return Path(STATE_DIR)
 
 
 def get_backup_dir() -> Path:
     """월별 백업 디렉토리 경로 반환"""
     now = datetime.now()
-    month_dir = get_data_dir() / BACKUP_DIR_NAME / now.strftime("%Y-%m")
+    month_dir = Path(ARCHIVE_DIR) / BACKUP_DIR_NAME / now.strftime("%Y-%m")
     month_dir.mkdir(parents=True, exist_ok=True)
     return month_dir
 

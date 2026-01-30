@@ -21,6 +21,8 @@ from datetime import datetime
 from typing import Optional, List, Dict
 from dataclasses import dataclass, asdict, field
 
+from src.config.paths import get_state_path
+
 
 # ============================================
 # 데이터 클래스
@@ -105,18 +107,13 @@ class MultiPositionManager:
         self.track = track.upper()
         self.log_prefix = f"[{self.track}_MULTI]"
 
-        # 파일 경로 설정
-        base_dir = os.path.dirname(__file__)
+        # 파일 경로 설정 (archive/state/{track}_positions.json)
         filename = f"{track.lower()}_positions.json"
-        self.state_file = os.path.join(base_dir, "../../data", filename)
-
-        self._ensure_data_dir()
+        self.state_file = get_state_path(filename)
 
     def _ensure_data_dir(self):
-        """data 디렉토리 존재 확인"""
-        data_dir = os.path.dirname(self.state_file)
-        if not os.path.exists(data_dir):
-            os.makedirs(data_dir, exist_ok=True)
+        """state 디렉토리 존재 확인 (paths.py에서 자동 생성)"""
+        pass  # get_state_path()에서 디렉토리 생성됨
 
     def _load_state(self) -> dict:
         """상태 파일 로드"""

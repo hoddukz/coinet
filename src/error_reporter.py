@@ -18,9 +18,11 @@ import traceback
 from datetime import datetime
 from typing import Optional, Dict, Any
 
+from src.config.paths import LOGS_DIR
 
-# 환경변수로 오버라이드 가능 (컨테이너: /app/logs/errors)
-ERROR_REPORT_DIR = os.getenv("ERROR_REPORT_DIR", "logs/errors")
+
+# 환경변수로 오버라이드 가능 (기본: archive/logs/errors)
+ERROR_REPORT_DIR = os.getenv("ERROR_REPORT_DIR", os.path.join(LOGS_DIR, "errors"))
 
 # 컨텍스트 화이트리스트 (민감정보 방지)
 SAFE_CONTEXT_KEYS = {

@@ -22,18 +22,18 @@ import shutil
 from datetime import datetime
 from typing import Optional
 
-# 상태 파일 경로
-STATE_FILE = os.path.join(os.path.dirname(__file__), "../../data/long_position_state.json")
+from src.config.paths import get_state_path
+
+# 상태 파일 경로 (archive/state/long_position_state.json)
+STATE_FILE = get_state_path("long_position_state.json")
 
 # 스키마 버전
 SCHEMA_VERSION = 1
 
 
 def _ensure_data_dir():
-    """data 디렉토리 존재 확인"""
-    data_dir = os.path.dirname(STATE_FILE)
-    if not os.path.exists(data_dir):
-        os.makedirs(data_dir, exist_ok=True)
+    """state 디렉토리 존재 확인 (paths.py에서 자동 생성)"""
+    pass  # get_state_path()에서 디렉토리 생성됨
 
 
 def _backup_corrupt_file() -> str:
