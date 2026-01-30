@@ -345,9 +345,18 @@ class ShortEngine:
 
         # 케이스 2: state=NONE, 실제>0 → P1-600 ADOPTED (자동 이어받기) 또는 경고
         if not state_symbol and holdings:
+            # P1-621: LONG 심볼 목록 로드 (SHORT에서 제외)
+            long_symbols_raw = os.getenv("LONG_SYMBOLS", "").strip()
+            long_symbols = [s.strip().upper() for s in long_symbols_raw.split(",") if s.strip()]
+
             # SHORT 엔진용 심볼 중 잔고가 있는지 확인
             for symbol, qty in holdings.items():
                 if qty > 0:
+                    # P1-621: LONG 심볼은 SHORT에서 ADOPTED 금지
+                    if symbol.upper() in long_symbols:
+                        print(f"[SHORT_RECONCILE] decision=SKIPPED reason=long_symbol symbol={symbol}")
+                        continue
+
                     reason = f"state=NONE_but_actual={symbol}_qty={qty:.8f}"
 
                     # P1-600: holdings_detail에 평균매수가가 있으면 자동 이어받기

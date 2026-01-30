@@ -11,6 +11,39 @@
 ## 완료된 작업
 
 ### 2026-01-30
+
+#### 세션 2: LONG 독립 체크 + reconcile 버그 수정 + ops_console 개선
+
+**P1-620: LONG 심볼 독립 체크 (SHORT 스캐너 분리)**
+- 문제: LONG이 SHORT 선택 심볼에 종속되어 BTC/ETH 매매 안 함
+- 해결: 매 사이클마다 LONG 심볼(BTC/ETH)을 독립적으로 체크
+- 커밋: 1de194f
+- 상태: ✅ 완료
+
+**P1-621: LONG reconcile 심볼 불일치 버그 수정**
+- 문제: BTC 루프에서 ETH state가 CLEARED되는 버그
+  - state에 ETH가 있는데 BTC 잔고=0으로 체크 → ETH state 삭제됨
+- 해결: `actual_symbol != state_symbol`이면 SKIPPED 반환
+- 수정 파일: `src/state/long_position_state.py` (Case 2, Case 4)
+- 커밋: 4c63148
+- 상태: ✅ 완료, 리빌드 후 테스트 필요
+
+**ops_console 개선**
+- 보유현황 표시 형식 변경: "심볼1" → "1." 숫자만 표시, 헤더/구분선 추가
+- 컨테이너 시작 시 모드 표시 수정: DRY_RUN_MODE 변수 미사용 버그 → dry_run_val 기반으로 수정
+- 커밋: a957918, 58a494a
+- 상태: ✅ 완료
+
+**매수 내역 거래 히스토리 기록**
+- 문제: 청산(SELL)만 기록되고 매수(BUY)는 기록 안 됨
+- 해결:
+  - `src/state/position_history.py`: `record_entry()` 함수 추가
+  - `main.py`: LONG/SHORT 매수 시 `record_entry()` 호출 추가
+  - `scripts/ops_console.sh`: BUY/SELL 구분 표시
+- 커밋: 39dbe9d
+- 상태: ✅ 완료
+
+#### 세션 1: (오전)
 - [x] **P1-616: Sticky 로직 개선**
   - 포지션 없으면 항상 최고점수 심볼 선택 (sticky 무시)
   - 품질 추적: AI 확신도 < 30% 또는 가격 0원 시 low_quality_count 증가
@@ -950,6 +983,10 @@ RESERVE = 30%      # 현금
 
 | 날짜 | 작업번호 | 제목 | 커밋 |
 |------|----------|------|------|
+| 2026-01-30 | P1-621 | LONG reconcile 심볼 불일치 버그 수정 | 4c63148 |
+| 2026-01-30 | - | 매수 내역 거래 히스토리 기록 | 39dbe9d |
+| 2026-01-30 | - | ops_console 보유현황/모드 표시 개선 | a957918, 58a494a |
+| 2026-01-30 | P1-620 | LONG 심볼 독립 체크 | 1de194f |
 | 2026-01-29 | P1-610-Phase5 | 지정가/조건부 주문 인프라 | db68a5e |
 | 2026-01-29 | P1-608 | 포지션 상태 라이프사이클 (OPEN→CLOSING→CLOSED) | a1f9ff1 |
 | 2026-01-29 | P1-607 | LONG/SHORT 동일 심볼 충돌 방지 | 12f3573 |
