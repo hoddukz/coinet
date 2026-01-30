@@ -188,9 +188,9 @@ fn_quick_status_line() {
 
     # 예쁘게 출력
     echo -e "${CYAN}┌─────────────────────────────────────────────────────┐${NC}"
-    echo -e "${CYAN}│${NC}  ${BOLD}모드${NC} $MODE  │  ${BOLD}SHORT${NC} $SHORT  │  ${BOLD}LONG${NC} $LONG  │  ${BOLD}프로파일${NC} $PROFILE"
+    echo -e "${CYAN}│${NC}  ${BOLD}가동시간${NC} $UPTIME_STR  │  ${BOLD}모드${NC} $MODE"
+    echo -e "${CYAN}│${NC}  ${BOLD}SHORT${NC} $SHORT  │  ${BOLD}LONG${NC} $LONG  │  ${BOLD}프로파일${NC} $PROFILE"
     echo -e "${CYAN}│${NC}  ${BOLD}심볼${NC} ${YELLOW}$SYMBOL${NC}  │  ${BOLD}SHORT포지션${NC} $SHORT_POS  │  ${BOLD}LONG포지션${NC} $LONG_POS"
-    echo -e "${CYAN}│${NC}  ${BOLD}가동시간${NC} $UPTIME_STR"
     echo -e "${CYAN}└─────────────────────────────────────────────────────┘${NC}"
 }
 
