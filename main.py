@@ -772,6 +772,34 @@ def select_trading_symbol(
     current_symbol = current_state.symbol
     current_score = current_state.score
 
+    # P1-616: 포지션 없으면 항상 최고점수 선택 (sticky 무시)
+    has_short_position = short_engine and short_engine.get_position() is not None
+    if not has_short_position:
+        # 저품질 체크 또는 더 나은 심볼이 있으면 전환
+        if scanner_symbol != current_symbol:
+            short_scan_state.set_selected_symbol(
+                symbol=scanner_symbol,
+                source=result.source,
+                score=scanner_score,
+                candidates=len(valid_symbols),
+            )
+            print(f"[SHORT_SCAN] decision=SWITCH from={current_symbol} to={scanner_symbol} reason=no_position_best_pick")
+            _print_final_selection(result, scanner_symbol)
+            _print_scan_summary(scanner_symbol, result.source, "no_position_best_pick", False, len(valid_symbols))
+            return scanner_symbol, result.source, len(valid_symbols)
+        else:
+            # 같은 심볼이면 TTL 갱신
+            short_scan_state.set_selected_symbol(
+                symbol=scanner_symbol,
+                source=result.source,
+                score=scanner_score,
+                candidates=len(valid_symbols),
+            )
+            print(f"[SHORT_SCAN] decision=HOLD symbol={current_symbol} reason=no_position_same_best")
+            _print_final_selection(result, scanner_symbol)
+            _print_scan_summary(scanner_symbol, result.source, "no_position_same_best", False, len(valid_symbols))
+            return scanner_symbol, result.source, len(valid_symbols)
+
     # 조건 1: 포지션 보유 시 교체 차단
     if block_switch_when_position and position_manager:
         if position_manager.has_position(current_symbol):
@@ -1717,6 +1745,18 @@ def run_trading_cycle(
     if decision.analysis and isinstance(decision.analysis, str):
         print(f"\n  [상세 분석]\n  {decision.analysis[:500]}...")
     print("-" * 60 + "\n")
+
+    # P1-616: 품질 추적 (AI 확신도 기반)
+    ai_confidence_pct = decision.confidence * 100 if decision.confidence else 0
+    price_is_zero = context.current_price == 0 or context.current_price is None
+    if price_is_zero or ai_confidence_pct < 30:
+        short_scan_state.increment_low_quality()
+        if price_is_zero:
+            print(f"[SHORT_SCAN_QUALITY] low quality: price=0")
+        else:
+            print(f"[SHORT_SCAN_QUALITY] low quality: confidence={ai_confidence_pct:.0f}%")
+    else:
+        short_scan_state.reset_low_quality()
 
     # ========================================
     # P1-556: SHORT 엔진 독립 진입 체크

@@ -11,6 +11,10 @@
 ## 완료된 작업
 
 ### 2026-01-30
+- [x] **P1-616: Sticky 로직 개선**
+  - 포지션 없으면 항상 최고점수 심볼 선택 (sticky 무시)
+  - 품질 추적: AI 확신도 < 30% 또는 가격 0원 시 low_quality_count 증가
+  - SHORT_SCAN_SWITCH_MIN_IMPROVEMENT_PCT: 20%→10% 변경
 - [x] **P1-615: SHORT 진입 로직 수정 (SELL→BUY) + 확신도 상향**
   - 문제: AI가 "BUY"(반등 예상) 추천해도 진입 안 됨 (SELL 대기)
   - 수정: short_track.py에서 진입 조건 SELL→BUY로 변경

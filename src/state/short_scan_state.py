@@ -27,6 +27,7 @@ class ShortScanSelected:
     source: str  # "priority" | "scanner" | "fallback"
     score: float
     candidates: int
+    low_quality_count: int = 0  # P1-616: 연속 저품질 카운트
 
 
 @dataclass
@@ -69,6 +70,7 @@ def load_state() -> Optional[ShortScanState]:
                 source=selected_data.get("source", ""),
                 score=selected_data.get("score", 0.0),
                 candidates=selected_data.get("candidates", 0),
+                low_quality_count=selected_data.get("low_quality_count", 0),  # P1-616
             )
         else:
             selected = None
@@ -262,3 +264,66 @@ def parse_block_switch_when_position() -> bool:
     if val in ("false", "0", "no"):
         return False
     return True  # 기본값
+
+
+# ============================================
+# P1-616: 품질 추적 함수
+# ============================================
+
+def increment_low_quality() -> bool:
+    """
+    저품질 카운트 증가 (AI 확신도 < 30% 시 호출)
+
+    Returns:
+        True if success
+    """
+    state = load_state()
+    if not state or not state.selected:
+        return False
+
+    state.selected.low_quality_count += 1
+    print(f"[SHORT_SCAN_STATE] low_quality_count incremented to {state.selected.low_quality_count}")
+    return save_state(state)
+
+
+def reset_low_quality() -> bool:
+    """
+    저품질 카운트 초기화 (AI 확신도 >= 30% 시 호출)
+
+    Returns:
+        True if success
+    """
+    state = load_state()
+    if not state or not state.selected:
+        return False
+
+    if state.selected.low_quality_count > 0:
+        state.selected.low_quality_count = 0
+        print(f"[SHORT_SCAN_STATE] low_quality_count reset to 0")
+        return save_state(state)
+    return True
+
+
+def is_low_quality(threshold: int = 2) -> bool:
+    """
+    저품질 여부 확인 (연속 N회 이상 저확신)
+
+    Args:
+        threshold: 저품질 판단 기준 횟수 (기본 2)
+
+    Returns:
+        True if low quality
+    """
+    state = load_state()
+    if not state or not state.selected:
+        return False
+
+    return state.selected.low_quality_count >= threshold
+
+
+def get_low_quality_count() -> int:
+    """현재 저품질 카운트 반환"""
+    state = load_state()
+    if not state or not state.selected:
+        return 0
+    return state.selected.low_quality_count
