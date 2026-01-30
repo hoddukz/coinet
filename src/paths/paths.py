@@ -1,5 +1,5 @@
 # Tag: core
-# Path: /Users/hodduk/Documents/git/coinet/src/config/paths.py
+# Path: /Users/hodduk/Documents/git/coinet/src/paths/paths.py
 """
 아카이브 경로 설정
 

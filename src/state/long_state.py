@@ -17,7 +17,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 
-from src.config.paths import get_state_path
+from src.paths import get_state_path
 
 
 class LongStateManager:

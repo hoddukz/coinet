@@ -1,6 +1,6 @@
 # Tag: core
-# Path: /Users/hodduk/Documents/git/coinet/src/config/__init__.py
-"""Config 모듈"""
+# Path: /Users/hodduk/Documents/git/coinet/src/paths/__init__.py
+"""Paths 모듈 - 아카이브 경로 설정"""
 
 from .paths import (
     ARCHIVE_DIR,

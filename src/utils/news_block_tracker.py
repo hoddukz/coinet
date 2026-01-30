@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict
 
-from src.config.paths import DB_DIR
+from src.paths import DB_DIR
 
 
 @dataclass

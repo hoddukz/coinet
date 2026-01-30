@@ -14,7 +14,7 @@ import os
 from datetime import datetime
 from typing import List, Optional
 
-from src.config.paths import get_db_path
+from src.paths import get_db_path
 
 # 히스토리 파일 경로 (archive/db/position_history.json)
 HISTORY_FILE = get_db_path("position_history.json")

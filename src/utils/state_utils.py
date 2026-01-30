@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Any, Optional
 
-from src.config.paths import ARCHIVE_DIR, STATE_DIR
+from src.paths import ARCHIVE_DIR, STATE_DIR
 
 
 # 설정

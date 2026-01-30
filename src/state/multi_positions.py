@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Optional, List, Dict
 from dataclasses import dataclass, asdict, field
 
-from src.config.paths import get_state_path
+from src.paths import get_state_path
 
 
 # ============================================

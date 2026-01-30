@@ -22,7 +22,7 @@ import shutil
 from datetime import datetime
 from typing import Optional
 
-from src.config.paths import get_state_path
+from src.paths import get_state_path
 
 # 상태 파일 경로 (archive/state/long_position_state.json)
 STATE_FILE = get_state_path("long_position_state.json")

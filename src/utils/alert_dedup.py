@@ -30,7 +30,7 @@ from typing import Optional, Dict, Tuple
 from datetime import datetime
 from pathlib import Path
 
-from src.config.paths import get_state_path
+from src.paths import get_state_path
 
 
 class AlertDedup:

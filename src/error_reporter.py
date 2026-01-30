@@ -18,7 +18,7 @@ import traceback
 from datetime import datetime
 from typing import Optional, Dict, Any
 
-from src.config.paths import LOGS_DIR
+from src.paths import LOGS_DIR
 
 
 # 환경변수로 오버라이드 가능 (기본: archive/logs/errors)

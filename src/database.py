@@ -13,7 +13,7 @@ import pandas as pd
 from datetime import datetime
 import os
 
-from src.config.paths import get_db_path
+from src.paths import get_db_path
 
 
 class Database:

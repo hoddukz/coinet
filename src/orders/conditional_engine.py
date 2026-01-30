@@ -44,7 +44,7 @@ from typing import Optional, List, Dict, Any, Tuple, Callable
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timedelta
 
-from src.config.paths import get_state_path
+from src.paths import get_state_path
 
 # 상태 파일 경로 (archive/state/conditional_orders.json)
 DEFAULT_STATE_FILE = get_state_path("conditional_orders.json")
