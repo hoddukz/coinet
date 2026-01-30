@@ -18,6 +18,7 @@ import os
 from typing import Optional, Dict, Any, List
 from dataclasses import asdict
 
+from src.paths import get_state_path
 from src.config import (
     get_long_max_positions,
     get_short_max_positions,
@@ -321,20 +322,13 @@ def migrate_single_to_multi(track: str, dry_run: bool = True) -> str:
         str: 마이그레이션 결과 메시지
     """
     track = track.upper()
-    import os
 
     if track == "LONG":
         manager = get_long_manager()
-        old_file = os.path.join(
-            os.path.dirname(__file__), "../../data/long_position_state.json"
-        )
+        old_file = get_state_path("long_position_state.json")
     else:
         manager = get_short_manager()
-        old_file = os.path.join(
-            os.path.dirname(__file__), "../../data/short_position_state.json"
-        )
-
-    old_file = os.path.normpath(old_file)
+        old_file = get_state_path("short_position_state.json")
 
     if not os.path.exists(old_file):
         return f"[{track}_MIGRATE] no old file found at {old_file}"

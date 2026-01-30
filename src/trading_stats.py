@@ -15,6 +15,8 @@ from datetime import datetime, date, timedelta
 from dataclasses import dataclass, asdict, field
 from typing import List, Optional
 
+from src.paths import get_db_path
+
 
 @dataclass
 class ShortStats:
@@ -71,11 +73,11 @@ class TradingStats:
     def __init__(
         self,
         daily_loss_limit: float = 0.03,  # 일일 손실 한도 3%
-        data_file: str = "data/trading_stats.json",
+        data_file: str = None,
         initial_balance: float = None,
     ):
         self.daily_loss_limit = daily_loss_limit
-        self.data_file = data_file
+        self.data_file = data_file or get_db_path("trading_stats.json")
         self.initial_balance = initial_balance or float(os.getenv("INITIAL_BALANCE", 500000))
 
         # 데이터 로드

@@ -24,6 +24,7 @@ from typing import Optional, Dict
 from enum import Enum
 
 from src.config import RISK_PARAMS
+from src.paths import get_state_path
 
 
 def _is_short_engine_enabled() -> bool:
@@ -83,13 +84,13 @@ class PositionManager:
         stop_loss_pct: float = None,
         trailing_activation_pct: float = None,
         trailing_stop_pct: float = None,
-        data_file: str = "data/positions.json",
+        data_file: str = None,
     ):
         # P0-104: config.RISK_PARAMS를 SSOT로 사용 (인자 미지정 시)
         self.stop_loss_pct = stop_loss_pct if stop_loss_pct is not None else RISK_PARAMS['stop_loss_pct']
         self.trailing_activation_pct = trailing_activation_pct if trailing_activation_pct is not None else RISK_PARAMS['trailing_activation_pct']
         self.trailing_stop_pct = trailing_stop_pct if trailing_stop_pct is not None else RISK_PARAMS['trailing_stop_pct']
-        self.data_file = data_file
+        self.data_file = data_file or get_state_path("positions.json")
 
         # 포지션 로드
         self.positions: Dict[str, Position] = {}

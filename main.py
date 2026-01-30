@@ -43,6 +43,7 @@ from src.market_analyzer import MarketAnalyzer
 from src.trader import Trader
 from src.database import Database
 from src.config import LIVE_TEST_PARAMS, RISK_PARAMS, get_min_buy_order_krw, get_min_sell_order_krw
+from src.paths import get_state_path
 from src.utils.telegram_bot import TelegramNotifier
 from src.utils.logger import get_logger
 from src.position_manager import PositionManager, ExitReason
@@ -98,7 +99,7 @@ _halt_reason = ""
 MIN_POSITION_VALUE = 5000
 
 # P0-103: 진입 상태 파일 경로
-ENTRY_STATE_FILE = "data/entry_state.json"
+ENTRY_STATE_FILE = get_state_path("entry_state.json")
 
 # 4시간봉 기준 (초)
 CANDLE_4H_SECONDS = 4 * 60 * 60
