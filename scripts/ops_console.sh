@@ -794,9 +794,9 @@ fn_ops_restart() {
 
 fn_ops_rebuild() {
     print_submenu_header "이미지 리빌드"
-    if confirm_action "Docker 이미지를 리빌드합니다 (시간 소요)"; then
-        echo "빌드 중..."
-        cd "$PROJECT_DIR" && docker build --network=host -t coinet .
+    if confirm_action "Docker 이미지를 리빌드합니다 (캐시 미사용, 시간 소요)"; then
+        echo "빌드 중... (--no-cache --network=host)"
+        cd "$PROJECT_DIR" && $DOCKER_CMD build --no-cache --network=host -t coinet .
         echo ""
         echo "리빌드 완료. 컨테이너 재시작이 필요합니다."
     fi
