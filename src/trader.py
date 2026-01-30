@@ -1393,6 +1393,81 @@ class Trader:
             print(f"[OPEN_ORDERS][ERROR] {e}")
             return []
 
+    def get_recent_sell_price(self, symbol: str, lookback_hours: int = 24) -> Optional[float]:
+        """
+        P1-619: 특정 심볼의 최근 매도 평균 체결가 조회
+
+        reconcile 시 실제 청산가를 알기 위해 사용.
+        거래소의 완료된 매도 주문에서 가장 최근 체결가를 반환.
+
+        Args:
+            symbol: 심볼 (예: KRW-BTC)
+            lookback_hours: 조회 범위 (시간)
+
+        Returns:
+            평균 체결가 or None
+        """
+        if self.dry_run or not self.upbit:
+            return None
+
+        try:
+            # 완료된 주문 조회
+            orders = self.upbit.get_order(symbol, state="done")
+            if not orders:
+                return None
+
+            # 리스트가 아닌 경우
+            if isinstance(orders, dict):
+                orders = [orders]
+
+            # 최근 N시간 내의 매도 주문 찾기
+            now = datetime.now()
+            cutoff = now - timedelta(hours=lookback_hours)
+
+            for order in orders[:20]:  # 최근 20개 확인
+                # 매도(ask)만
+                if order.get("side") != "ask":
+                    continue
+
+                # 시간 확인
+                created_at = order.get("created_at", "")
+                if created_at:
+                    try:
+                        order_time = datetime.fromisoformat(
+                            created_at.replace("Z", "+00:00").replace("+09:00", "")
+                        )
+                        # timezone naive로 변환
+                        if order_time.tzinfo:
+                            order_time = order_time.replace(tzinfo=None)
+                        if order_time < cutoff:
+                            continue
+                    except:
+                        pass
+
+                # 체결 수량/금액
+                filled_qty = float(order.get("executed_volume", 0))
+                if filled_qty <= 0:
+                    continue
+
+                # 평균 체결가 계산
+                trades = order.get("trades", [])
+                if trades:
+                    total_funds = sum(float(t.get("funds", 0)) for t in trades)
+                    avg_price = total_funds / filled_qty if filled_qty > 0 else 0
+                else:
+                    exec_funds = float(order.get("executed_funds", 0))
+                    avg_price = exec_funds / filled_qty if exec_funds > 0 else 0
+
+                if avg_price > 0:
+                    print(f"[RECONCILE_PRICE] found recent sell: symbol={symbol} price={avg_price:,.0f} qty={filled_qty:.8f}")
+                    return avg_price
+
+            return None
+
+        except Exception as e:
+            print(f"[RECONCILE_PRICE][WARN] failed to get recent sell price: {e}")
+            return None
+
     def get_balance(self, currency: str = "KRW") -> float:
         """원화 잔고 조회"""
         if self.dry_run:

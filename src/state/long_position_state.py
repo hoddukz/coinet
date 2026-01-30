@@ -402,9 +402,13 @@ def reconcile_position(
     dry_run: bool = False,
     tolerance_ratio: float = 0.001,
     tolerance_abs: float = 1e-8,
+    recent_sell_price: float = 0.0,  # P1-619: 업비트에서 조회한 최근 매도가
 ) -> tuple:
     """
     LONG 포지션 정합성 체크 (거래소 잔고 vs state)
+
+    Args:
+        recent_sell_price: P1-619 - 업비트 최근 매도 체결가 (reconcile_cleared 시 pnl 계산용)
 
     Returns:
         tuple: (ReconcileResult, reason_str)
@@ -424,9 +428,11 @@ def reconcile_position(
 
     # Case 2: state OPEN + 잔고 0 → CLEARED
     if state_exists and actual_qty <= tolerance_abs:
-        print(f"[LONG_RECONCILE] result=CLEARED reason=state_open_but_no_balance symbol={state_symbol}")
+        # P1-619: 최근 매도가로 pnl 계산
+        exit_price_info = f" exit_price={recent_sell_price:,.0f}" if recent_sell_price > 0 else " exit_price=unknown"
+        print(f"[LONG_RECONCILE] result=CLEARED reason=state_open_but_no_balance symbol={state_symbol}{exit_price_info}")
         if not dry_run:
-            clear_position(reason="reconcile_cleared")
+            close_position(reason="reconcile_cleared", exit_price=recent_sell_price)
         return (ReconcileResult.CLEARED, "state_open_but_no_balance")
 
     # Case 3: state 없음 + 잔고 있음 → ADOPTED (LONG_SYMBOLS 체크)

@@ -284,19 +284,21 @@ class ShortEngine:
             print("[SHORT_TEST] force_open injected")
         print(f"[SHORT_TEST] symbol={self._position.symbol} entry_price={self._position.entry_price:,.0f}")
 
-    def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None, holdings_detail: dict = None) -> str:
+    def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None, holdings_detail: dict = None, recent_sell_price: float = 0.0) -> str:
         """
-        P1-566 + P1-576 + P1-584 + P1-600: 포지션 상태 정합성 체크 및 자가복구
+        P1-566 + P1-576 + P1-584 + P1-600 + P1-619: 포지션 상태 정합성 체크 및 자가복구
 
         P1-584 R3: reconcile 결과는 KEEP/CLEARED/FIXED/ADOPTED 중 하나
         P1-584 R4: 표준 로그 [SHORT_RECONCILE] decision=KEEP|CLEARED|FIXED|ADOPTED reason=...
         P1-600: state 없고 잔고 있으면 ADOPTED (자동 이어받기)
+        P1-619: recent_sell_price로 reconcile_cleared 시 pnl 계산
 
         Args:
             holdings: 실제 잔고 딕셔너리 {symbol: qty}
             dry_run: DRY_RUN 모드 여부
             notifier: TelegramNotifier (LIVE 알림용)
             holdings_detail: P1-600 상세 잔고 {symbol: {qty, avg_buy_price, ...}} (옵션)
+            recent_sell_price: P1-619 업비트 최근 매도 체결가
 
         Returns:
             str: "KEEP" | "CLEARED" | "FIXED" | "ADOPTED" | "SKIPPED"
@@ -315,16 +317,18 @@ class ShortEngine:
         # 케이스 1: state=OPEN, 실제=0 → state clear
         if state_symbol and state_qty > 0 and actual_qty == 0:
             reason = f"state={state_symbol}_qty={state_qty:.8f}_but_actual=0"
+            # P1-619: 청산가 로그
+            exit_price_info = f" exit_price={recent_sell_price:,.0f}" if recent_sell_price > 0 else ""
             if dry_run:
                 # DRY_RUN: 자동 정정
                 self._position = None
-                short_position_state.clear_position(reason="reconcile_cleared")
-                print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason}")
+                short_position_state.clear_position(reason="reconcile_cleared", exit_price=recent_sell_price)
+                print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason}{exit_price_info}")
                 return "CLEARED"
             else:
                 # LIVE: 경고 + 텔레그램 (수동 확인 필요하지만 일단 CLEARED 처리)
                 # P1-584: LIVE에서도 명확한 decision 반환
-                print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason} mode=LIVE_WARN")
+                print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason} mode=LIVE_WARN{exit_price_info}")
                 # P1-599: 디듀프 적용 알림
                 if notifier:
                     send_deduped_alert(
@@ -336,7 +340,7 @@ class ShortEngine:
                         context="SHORT_STATE_RECONCILE",
                     )
                 self._position = None
-                short_position_state.clear_position(reason="reconcile_live_cleared")
+                short_position_state.clear_position(reason="reconcile_live_cleared", exit_price=recent_sell_price)
                 return "CLEARED"
 
         # 케이스 2: state=NONE, 실제>0 → P1-600 ADOPTED (자동 이어받기) 또는 경고

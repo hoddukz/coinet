@@ -326,20 +326,21 @@ def is_closing() -> bool:
         return False
 
 
-def clear_position(reason: str = "closed") -> bool:
+def clear_position(reason: str = "closed", exit_price: float = 0) -> bool:
     """
     포지션 상태 삭제 (하위 호환 wrapper)
 
     P1-608: close_position()으로 위임하여 히스토리 기록 포함.
-    기존 호출부 호환을 위해 인터페이스 유지.
+    P1-619: exit_price 파라미터 추가 (reconcile 시 pnl 계산용)
 
     Args:
         reason: 삭제 사유
+        exit_price: 청산가 (P1-619)
 
     Returns:
         bool: 성공 여부
     """
-    return close_position(reason=reason)
+    return close_position(reason=reason, exit_price=exit_price)
 
 
 def update_highest_price(new_high: float) -> bool:

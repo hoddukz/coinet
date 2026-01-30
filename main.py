@@ -1137,11 +1137,18 @@ def run_trading_cycle(
                     actual_avg_price = holdings_detail[symbol].get("avg_buy_price", 0)
                 if actual_avg_price == 0 and actual_long_qty > 0:
                     actual_avg_price = analyzer.get_current_price()
+
+                # P1-619: 잔고 0인 경우 최근 매도가 조회 (reconcile_cleared 시 pnl 계산용)
+                recent_sell_price = 0.0
+                if actual_long_qty == 0 and long_state:
+                    recent_sell_price = trader.get_recent_sell_price(symbol, lookback_hours=24) or 0.0
+
                 reconcile_result, reconcile_reason = long_position_state.reconcile_position(
                     actual_qty=actual_long_qty,
                     actual_symbol=symbol,
                     actual_avg_price=actual_avg_price,
                     dry_run=dry_run,
+                    recent_sell_price=recent_sell_price,
                 )
                 # reconcile 후 state 재로드
                 if reconcile_result != long_position_state.ReconcileResult.KEEP:
@@ -1538,12 +1545,20 @@ def run_trading_cycle(
         sys.exit(1)
     short_engine.print_status_oneline()  # P1-559 + P1-579: 1줄 상태 출력
 
-    # P1-566 + P1-600: 포지션 정합성 체크
+    # P1-566 + P1-600 + P1-619: 포지션 정합성 체크
     if short_engine.enabled:
         holdings = trader.get_holdings()
         holdings_detail = trader.get_holdings_detail()  # P1-600: 평균매수가 포함
+
+        # P1-619: state가 있고 잔고가 0인 경우 최근 매도가 조회
+        recent_sell_price_short = 0.0
+        short_state_symbol = short_engine.get_position().symbol if short_engine.get_position() else None
+        if short_state_symbol and holdings.get(short_state_symbol, 0) == 0:
+            recent_sell_price_short = trader.get_recent_sell_price(short_state_symbol, lookback_hours=24) or 0.0
+
         reconcile_result = short_engine.reconcile_position(
-            holdings, dry_run=dry_run, notifier=notifier, holdings_detail=holdings_detail
+            holdings, dry_run=dry_run, notifier=notifier, holdings_detail=holdings_detail,
+            recent_sell_price=recent_sell_price_short
         )
         # P1-575: 정합성 clear 기록
         if reconcile_result == "CLEARED":
