@@ -429,8 +429,16 @@ def reconcile_position(
             clear_position(reason="reconcile_cleared")
         return (ReconcileResult.CLEARED, "state_open_but_no_balance")
 
-    # Case 3: state 없음 + 잔고 있음 → ADOPTED
+    # Case 3: state 없음 + 잔고 있음 → ADOPTED (LONG_SYMBOLS 체크)
     if not state_exists and actual_qty > tolerance_abs:
+        # P1-618: LONG_SYMBOLS에 있는 심볼만 이어받기 (SHORT 포지션 충돌 방지)
+        long_symbols_str = os.getenv("LONG_SYMBOLS", "KRW-BTC,KRW-ETH")
+        long_symbols = [s.strip() for s in long_symbols_str.split(",") if s.strip()]
+
+        if actual_symbol not in long_symbols:
+            print(f"[LONG_RECONCILE] result=SKIPPED reason=not_long_symbol symbol={actual_symbol} long_symbols={long_symbols}")
+            return (ReconcileResult.SKIPPED, "not_long_symbol")
+
         print(f"[LONG_RECONCILE] result=ADOPTED reason=no_state_but_has_balance symbol={actual_symbol} qty={actual_qty:.8f} avg_price={actual_avg_price:,.0f}")
         if not dry_run and actual_symbol:
             save_position(
