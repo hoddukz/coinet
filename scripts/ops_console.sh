@@ -25,15 +25,49 @@ NC='\033[0m' # No Color
 BOLD='\033[1m'
 
 # ============================================
+# Docker 명령어 결정 (sudo 필요 시)
+# ============================================
+DOCKER_CMD="docker"
+if ! docker ps &>/dev/null 2>&1; then
+    DOCKER_CMD="sudo docker"
+fi
+
+# ============================================
+# 공통 헬퍼 함수 (ops_start/stop/status 통합)
+# ============================================
+get_env_value() {
+    local key="$1"
+    local default="${2:-}"
+    local env_file="$PROJECT_DIR/.env"
+    if [[ -f "$env_file" ]]; then
+        local val=$(grep -E "^${key}=" "$env_file" 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'" || echo "")
+        if [[ -n "$val" ]]; then
+            echo "$val"
+            return
+        fi
+    fi
+    echo "$default"
+}
+
+# 프리플라이트 체크용
+log_check() { printf "\n[%s] %s\n" "$(date '+%F %T')" "$*"; }
+ok_check()  { echo -e "  ${GREEN}✅ $*${NC}"; }
+bad_check() { echo -e "  ${RED}❌ $*${NC}"; PREFLIGHT_FAIL=1; }
+warn_check() { echo -e "  ${YELLOW}⚠️  $*${NC}"; }
+
+# ============================================
 # 유틸리티 함수
 # ============================================
 print_header() {
     clear
     echo -e "${CYAN}"
     echo "═══════════════════════════════════════════════════════"
-    echo "          Coinet 운영 콘솔 v1.0"
+    echo "          Coinet 운영 콘솔 v2.0"
     echo "═══════════════════════════════════════════════════════"
     echo -e "${NC}"
+    # 빠른 상태 표시
+    fn_quick_status_line
+    echo ""
 }
 
 print_submenu_header() {
@@ -88,6 +122,80 @@ confirm_action() {
 # ============================================
 # 기능 함수
 # ============================================
+
+# --- 빠른 상태 (ops_status 통합) ---
+fn_quick_status_line() {
+    # 컨테이너 실행 여부
+    if ! $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
+        echo "[OPS_STATUS] container=STOPPED"
+        return
+    fi
+
+    # mode (DRY/LIVE)
+    local DRY_RUN=$(get_env_value "DRY_RUN" "true")
+    local MODE="DRY"
+    if [[ "$DRY_RUN" == "false" ]]; then MODE="LIVE"; fi
+
+    # short engine
+    local SHORT_ENABLED=$(get_env_value "SHORT_ENGINE_ENABLED" "false")
+    local SHORT="OFF"
+    if [[ "$SHORT_ENABLED" == "true" ]]; then SHORT="ON"; fi
+
+    # long engine
+    local LONG_ENABLED=$(get_env_value "LONG_TRACK_ENABLED" "false")
+    local LONG="OFF"
+    if [[ "$LONG_ENABLED" == "true" ]]; then LONG="ON"; fi
+
+    # profile
+    local PROFILE=$(get_env_value "SHORT_PROFILE" "standard")
+
+    # symbol - 우선순위: state파일 > 로그 > 기본값
+    local SYMBOL=""
+    local STATE_FILE="$DATA_DIR/short_position_state.json"
+    if [[ -f "$STATE_FILE" ]]; then
+        SYMBOL=$(cat "$STATE_FILE" 2>/dev/null | grep -oP '"symbol":\s*"\K[^"]+' || echo "")
+    fi
+    if [[ -z "$SYMBOL" ]]; then
+        SYMBOL=$($DOCKER_CMD logs --tail 100 "$CONTAINER_NAME" 2>&1 | grep -oP '\[CYCLE\] symbol=\K[A-Z-]+' | tail -1 || echo "")
+    fi
+    if [[ -z "$SYMBOL" ]]; then
+        SYMBOL="N/A"
+    fi
+
+    # position
+    local SHORT_POS="NONE"
+    local LONG_POS="NONE"
+    if [[ -f "$STATE_FILE" ]]; then
+        SHORT_POS="OPEN"
+    fi
+    if [[ -f "$DATA_DIR/long_position_state.json" ]]; then
+        LONG_POS="OPEN"
+    fi
+
+    # uptime
+    local UPTIME_STR="0h0m"
+    local UPTIME=$($DOCKER_CMD inspect --format='{{.State.StartedAt}}' "$CONTAINER_NAME" 2>/dev/null || echo "")
+    if [[ -n "$UPTIME" ]]; then
+        local START_TS=$(date -d "$UPTIME" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%S" "${UPTIME%%.*}" +%s 2>/dev/null || echo "0")
+        local NOW_TS=$(date +%s)
+        if [[ "$START_TS" != "0" ]]; then
+            local DIFF=$((NOW_TS - START_TS))
+            local HOURS=$((DIFF / 3600))
+            local MINS=$(((DIFF % 3600) / 60))
+            UPTIME_STR="${HOURS}h${MINS}m"
+        fi
+    fi
+
+    echo "[OPS_STATUS] mode=$MODE short=$SHORT long=$LONG profile=$PROFILE symbol=$SYMBOL short_pos=$SHORT_POS long_pos=$LONG_POS uptime=$UPTIME_STR"
+}
+
+fn_quick_status() {
+    print_submenu_header "빠른 상태"
+    echo ""
+    fn_quick_status_line
+    echo ""
+    press_enter
+}
 
 # --- 상태 확인 ---
 fn_status_summary() {
@@ -350,36 +458,286 @@ else:
 
 # --- 운영 ---
 fn_ops_start() {
-    print_submenu_header "봇 시작"
-    if [[ -f "$SCRIPT_DIR/ops_start.sh" ]]; then
-        "$SCRIPT_DIR/ops_start.sh"
-    else
-        echo "ops_start.sh 파일을 찾을 수 없습니다"
+    print_submenu_header "봇 시작 - 프리플라이트 체크"
+
+    local ENV_FILE="$PROJECT_DIR/.env"
+    local STATE_FILE="$DATA_DIR/short_position_state.json"
+    PREFLIGHT_FAIL=0
+
+    echo ""
+    echo "========================================"
+    echo "  프리플라이트 체크"
+    echo "========================================"
+
+    # STEP 0: .env 파일 확인
+    log_check "STEP 0: .env 파일 확인"
+    if [[ ! -f "$ENV_FILE" ]]; then
+        bad_check ".env 파일이 없습니다"
+        press_enter
+        return
     fi
+    ok_check ".env 파일 존재"
+
+    # STEP 1: 테스트 플래그 차단
+    log_check "STEP 1: 테스트 플래그 차단"
+    local TEST_FLAGS=("TEST_NO_GEMINI" "TEST_NO_TELEGRAM" "SHORT_TEST_FORCE_OPEN" "SHORT_TEST_FORCE_EXIT" "SHORT_TEST_SKIP_RECONCILE")
+    local flag_found=0
+    for flag in "${TEST_FLAGS[@]}"; do
+        if grep -qE "^${flag}=" "$ENV_FILE"; then
+            bad_check ".env에 ${flag} 설정됨 (LIVE 금지)"
+            flag_found=1
+        fi
+    done
+    if [[ $flag_found -eq 0 ]]; then
+        ok_check "테스트 플래그 없음"
+    fi
+
+    # STEP 2: LIVE 보호 가드
+    log_check "STEP 2: LIVE 보호 가드"
+    local SHORT_ENABLED=$(get_env_value "SHORT_ENGINE_ENABLED" "false")
+    local SHORT_LIVE_ALLOW=$(get_env_value "SHORT_LIVE_ALLOW" "")
+    local LONG_ENABLED=$(get_env_value "LONG_TRACK_ENABLED" "false")
+    local LONG_LIVE_ALLOW=$(get_env_value "LONG_LIVE_ALLOW" "")
+    local DRY_RUN=$(get_env_value "DRY_RUN" "true")
+
+    if [[ "$SHORT_ENABLED" == "true" ]]; then
+        ok_check "SHORT_ENGINE_ENABLED=true"
+    else
+        warn_check "SHORT_ENGINE_ENABLED=$SHORT_ENABLED (SHORT 비활성)"
+    fi
+
+    if [[ "$LONG_ENABLED" == "true" ]]; then
+        ok_check "LONG_TRACK_ENABLED=true"
+    else
+        warn_check "LONG_TRACK_ENABLED=$LONG_ENABLED (LONG 비활성)"
+    fi
+
+    if [[ "$DRY_RUN" == "false" ]]; then
+        warn_check "DRY_RUN=false (실거래 모드)"
+        if [[ "$SHORT_ENABLED" == "true" ]] && [[ "$SHORT_LIVE_ALLOW" != "YES" ]]; then
+            bad_check "SHORT_LIVE_ALLOW=YES 미설정 (LIVE + SHORT 조합 금지)"
+        fi
+        if [[ "$LONG_ENABLED" == "true" ]] && [[ "$LONG_LIVE_ALLOW" != "YES" ]]; then
+            bad_check "LONG_LIVE_ALLOW=YES 미설정 (LIVE + LONG 조합 금지)"
+        fi
+    else
+        ok_check "DRY_RUN=true (시뮬레이션)"
+    fi
+
+    # STEP 3: Upbit API 키 체크
+    log_check "STEP 3: Upbit API 키 확인"
+    local ACCESS_KEY=$(get_env_value "UPBIT_ACCESS_KEY" "")
+    local SECRET_KEY=$(get_env_value "UPBIT_SECRET_KEY" "")
+
+    if [[ -z "$ACCESS_KEY" ]] || [[ "$ACCESS_KEY" == "your_access_key_here" ]]; then
+        if [[ "$DRY_RUN" == "false" ]]; then
+            bad_check "UPBIT_ACCESS_KEY 미설정 (LIVE 금지)"
+        else
+            warn_check "UPBIT_ACCESS_KEY 미설정 (DRY_RUN이면 무관)"
+        fi
+    else
+        ok_check "UPBIT_ACCESS_KEY 설정됨"
+    fi
+
+    if [[ -z "$SECRET_KEY" ]] || [[ "$SECRET_KEY" == "your_secret_key_here" ]]; then
+        if [[ "$DRY_RUN" == "false" ]]; then
+            bad_check "UPBIT_SECRET_KEY 미설정 (LIVE 금지)"
+        else
+            warn_check "UPBIT_SECRET_KEY 미설정 (DRY_RUN이면 무관)"
+        fi
+    else
+        ok_check "UPBIT_SECRET_KEY 설정됨"
+    fi
+
+    # STEP 4: 상태 충돌 체크 (유령 포지션)
+    log_check "STEP 4: 상태 충돌 체크"
+    if [[ -f "$STATE_FILE" ]]; then
+        warn_check "short_position_state.json 존재"
+        echo "    파일 내용:"
+        cat "$STATE_FILE" | head -5
+        echo ""
+
+        # 실제 잔고 확인 (컨테이너가 실행 중일 때만)
+        if $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
+            local HOLDINGS=$($DOCKER_CMD exec "$CONTAINER_NAME" python -c "from src.trader import Trader; print(Trader().get_holdings())" 2>/dev/null || echo "{}")
+            if [[ "$HOLDINGS" == "{}" ]]; then
+                warn_check "실제 잔고=0, state 파일 존재 → 유령 포지션 가능성"
+                if confirm_action "state 파일을 삭제하시겠습니까?"; then
+                    rm -f "$STATE_FILE"
+                    ok_check "state 파일 삭제됨"
+                else
+                    bad_check "유령 포지션 상태로 시작 불가"
+                fi
+            else
+                ok_check "실제 잔고 존재 - 포지션 유효"
+            fi
+        else
+            warn_check "컨테이너 미실행 - 잔고 확인 불가"
+        fi
+    else
+        ok_check "short_position_state.json 없음 (정상)"
+    fi
+
+    # STEP 5: 최종 판정
+    log_check "STEP 5: 최종 판정"
+    if [[ $PREFLIGHT_FAIL -ne 0 ]]; then
+        echo ""
+        echo -e "${RED}[BLOCKED] 프리플라이트 체크 실패${NC}"
+        echo ""
+        echo "해결 방법:"
+        echo "  1. .env에서 TEST 플래그 제거"
+        echo "  2. SHORT_LIVE_ALLOW=YES / LONG_LIVE_ALLOW=YES 추가 (LIVE 시)"
+        echo "  3. Upbit API 키 설정 (LIVE 시)"
+        echo "  4. 유령 포지션 정리"
+        press_enter
+        return
+    fi
+
+    ok_check "ALL CHECKS PASSED"
+    echo ""
+
+    # 확인 프롬프트
+    echo "========================================"
+    if [[ "$DRY_RUN" == "false" ]]; then
+        echo -e "${RED}⚠️  LIVE 모드로 컨테이너를 시작합니다.${NC}"
+        echo -e "${RED}   실제 거래가 발생합니다!${NC}"
+    else
+        echo "DRY_RUN 모드로 컨테이너를 시작합니다."
+    fi
+    echo "========================================"
+    echo ""
+
+    if ! confirm_action "계속하시겠습니까?"; then
+        echo "취소되었습니다."
+        press_enter
+        return
+    fi
+
+    # 기동
+    log_check "컨테이너 시작..."
+    export OPS_CONTEXT=DEV
+
+    if [[ -f "$PROJECT_DIR/run.sh" ]]; then
+        if [[ "$DRY_RUN" == "false" ]]; then
+            "$PROJECT_DIR/run.sh" live
+        else
+            "$PROJECT_DIR/run.sh" dry
+        fi
+    elif [[ -f "$PROJECT_DIR/docker-compose.yml" ]]; then
+        docker-compose -f "$PROJECT_DIR/docker-compose.yml" up -d
+    else
+        bad_check "run.sh 또는 docker-compose.yml이 없습니다"
+        press_enter
+        return
+    fi
+
+    # 시작 확인
+    sleep 3
+    if $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
+        echo ""
+        echo -e "${GREEN}[OPS_START] 컨테이너 시작 완료${NC}"
+        fn_quick_status_line
+    else
+        echo -e "${YELLOW}[OPS_START][WARN] 컨테이너가 시작되지 않았습니다${NC}"
+    fi
+
     press_enter
 }
 
 fn_ops_stop() {
-    print_submenu_header "봇 중지"
-    if confirm_action "봇을 중지합니다"; then
-        if [[ -f "$SCRIPT_DIR/ops_stop.sh" ]]; then
-            "$SCRIPT_DIR/ops_stop.sh"
-        else
-            docker stop "$CONTAINER_NAME"
-        fi
-    fi
-    press_enter
+    fn_ops_stop_internal "graceful"
 }
 
 fn_ops_force_stop() {
-    print_submenu_header "봇 강제 중지"
-    if confirm_action "봇을 강제 중지합니다 (SIGKILL)"; then
-        if [[ -f "$SCRIPT_DIR/ops_stop.sh" ]]; then
-            "$SCRIPT_DIR/ops_stop.sh" --force
-        else
-            docker kill "$CONTAINER_NAME"
+    fn_ops_stop_internal "force"
+}
+
+fn_ops_stop_internal() {
+    local STOP_MODE="${1:-graceful}"
+    local STATE_FILE="$DATA_DIR/short_position_state.json"
+
+    if [[ "$STOP_MODE" == "force" ]]; then
+        print_submenu_header "봇 강제 중지"
+    else
+        print_submenu_header "봇 중지"
+    fi
+
+    # 컨테이너 실행 여부 확인
+    if ! $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
+        echo -e "${YELLOW}[OPS_STOP] container=STOPPED (이미 중지됨)${NC}"
+        press_enter
+        return
+    fi
+
+    # 현재 상태 출력
+    echo ""
+    fn_quick_status_line
+    echo ""
+
+    # 포지션 경고
+    if [[ -f "$STATE_FILE" ]]; then
+        echo "=========================================="
+        echo -e "${RED}⚠️  경고: 포지션 보유 중 종료합니다!${NC}"
+        echo "=========================================="
+        cat "$STATE_FILE" | head -10
+        echo ""
+        echo "종료 후 포지션 상태 파일은 유지됩니다."
+        echo "재시작 시 reconcile로 정합성 체크됩니다."
+        echo ""
+    fi
+
+    # 최근 CYCLE_SUMMARY 출력
+    echo "[OPS_STOP] 최근 사이클 요약:"
+    $DOCKER_CMD logs --tail 100 "$CONTAINER_NAME" 2>&1 | grep '\[CYCLE_SUMMARY\]' | tail -3 || echo "  (CYCLE_SUMMARY 없음)"
+    echo ""
+
+    # 최근 중요 로그
+    echo "[OPS_STOP] 최근 중요 로그:"
+    $DOCKER_CMD logs --tail 50 "$CONTAINER_NAME" 2>&1 | grep -E '\[SHORT_EXIT\]|\[SHORT_TRADE\]|\[LONG_EXIT\]|\[LONG_TRADE\]|\[ERROR\]|\[FATAL\]' | tail -5 || echo "  (관련 로그 없음)"
+    echo ""
+
+    # 확인
+    if [[ "$STOP_MODE" == "force" ]]; then
+        if ! confirm_action "봇을 강제 종료합니다 (SIGKILL)"; then
+            echo "취소되었습니다."
+            press_enter
+            return
+        fi
+    else
+        if ! confirm_action "봇을 중지합니다"; then
+            echo "취소되었습니다."
+            press_enter
+            return
         fi
     fi
+
+    # 종료 시그널 전송
+    echo "[$(date '+%F %T')] docker stop $CONTAINER_NAME (SIGTERM, timeout=10s)..."
+    $DOCKER_CMD stop "$CONTAINER_NAME" --time 10 >/dev/null 2>&1 || true
+
+    sleep 2
+
+    # 종료 확인
+    if $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
+        echo -e "${YELLOW}[OPS_STOP][WARN] SIGTERM 후에도 컨테이너 실행 중${NC}"
+
+        if [[ "$STOP_MODE" == "force" ]]; then
+            echo "[$(date '+%F %T')] docker kill $CONTAINER_NAME (SIGKILL)..."
+            $DOCKER_CMD kill "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            sleep 2
+
+            if $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
+                echo -e "${RED}[OPS_STOP][WARN] SIGKILL 후에도 컨테이너 실행 중${NC}"
+            else
+                echo -e "${GREEN}[OPS_STOP] 강제 종료 완료${NC}"
+            fi
+        else
+            echo "강제 종료가 필요하면 '강제 중지' 메뉴를 사용하세요."
+        fi
+    else
+        echo -e "${GREEN}[OPS_STOP] 정상 종료 완료${NC}"
+    fi
+
     press_enter
 }
 
@@ -703,21 +1061,23 @@ fn_config_edit() {
 menu_status() {
     while true; do
         print_submenu_header "상태 확인"
-        print_menu_item "1" "전체 요약" "컨테이너 + 포지션 + 최근 에러를 한눈에"
-        print_menu_item "2" "컨테이너 상태" "Docker 컨테이너 실행 상태 및 리소스"
-        print_menu_item "3" "LONG 포지션" "LONG 트랙 포지션 상세 정보"
-        print_menu_item "4" "SHORT 포지션" "SHORT 트랙 포지션 상세 정보"
-        print_menu_item "5" "거래소 잔고" "업비트 실제 보유 자산 조회"
+        print_menu_item "1" "빠른 상태" "1줄 상태 요약 (mode/short/long/symbol/pos/uptime)"
+        print_menu_item "2" "전체 요약" "컨테이너 + 포지션 + 최근 에러를 한눈에"
+        print_menu_item "3" "컨테이너 상태" "Docker 컨테이너 실행 상태 및 리소스"
+        print_menu_item "4" "LONG 포지션" "LONG 트랙 포지션 상세 정보"
+        print_menu_item "5" "SHORT 포지션" "SHORT 트랙 포지션 상세 정보"
+        print_menu_item "6" "거래소 잔고" "업비트 실제 보유 자산 조회"
         print_nav
         prompt
         read -r choice
 
         case $choice in
-            1) fn_status_summary ;;
-            2) fn_container_status ;;
-            3) fn_long_position ;;
-            4) fn_short_position ;;
-            5) fn_exchange_balance ;;
+            1) fn_quick_status ;;
+            2) fn_status_summary ;;
+            3) fn_container_status ;;
+            4) fn_long_position ;;
+            5) fn_short_position ;;
+            6) fn_exchange_balance ;;
             9) return ;;
             0) exit 0 ;;
             *) ;;
