@@ -1550,11 +1550,13 @@ def run_trading_cycle(
         holdings = trader.get_holdings()
         holdings_detail = trader.get_holdings_detail()  # P1-600: 평균매수가 포함
 
-        # P1-619: state가 있고 잔고가 0인 경우 최근 매도가 조회
+        # P1-619: state 파일에서 직접 심볼 조회 (short_engine 로드 전에도 동작)
         recent_sell_price_short = 0.0
-        short_state_symbol = short_engine.get_position().symbol if short_engine.get_position() else None
+        short_state = short_position_state.load_position()
+        short_state_symbol = short_state.get("symbol") if short_state else None
         if short_state_symbol and holdings.get(short_state_symbol, 0) == 0:
             recent_sell_price_short = trader.get_recent_sell_price(short_state_symbol, lookback_hours=24) or 0.0
+            print(f"[P1-619] short recent_sell_price lookup: symbol={short_state_symbol} price={recent_sell_price_short}")
 
         reconcile_result = short_engine.reconcile_position(
             holdings, dry_run=dry_run, notifier=notifier, holdings_detail=holdings_detail,
