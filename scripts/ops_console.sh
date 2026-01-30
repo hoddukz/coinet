@@ -127,24 +127,24 @@ confirm_action() {
 fn_quick_status_line() {
     # 컨테이너 실행 여부
     if ! $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
-        echo "[OPS_STATUS] container=STOPPED"
+        echo -e "${RED}  ⏹  컨테이너 중지됨${NC}"
         return
     fi
 
     # mode (DRY/LIVE)
     local DRY_RUN=$(get_env_value "DRY_RUN" "true")
-    local MODE="DRY"
-    if [[ "$DRY_RUN" == "false" ]]; then MODE="LIVE"; fi
+    local MODE="${GREEN}DRY${NC}"
+    if [[ "$DRY_RUN" == "false" ]]; then MODE="${RED}LIVE${NC}"; fi
 
     # short engine
     local SHORT_ENABLED=$(get_env_value "SHORT_ENGINE_ENABLED" "false")
-    local SHORT="OFF"
-    if [[ "$SHORT_ENABLED" == "true" ]]; then SHORT="ON"; fi
+    local SHORT="${YELLOW}OFF${NC}"
+    if [[ "$SHORT_ENABLED" == "true" ]]; then SHORT="${GREEN}ON${NC}"; fi
 
     # long engine
     local LONG_ENABLED=$(get_env_value "LONG_TRACK_ENABLED" "false")
-    local LONG="OFF"
-    if [[ "$LONG_ENABLED" == "true" ]]; then LONG="ON"; fi
+    local LONG="${YELLOW}OFF${NC}"
+    if [[ "$LONG_ENABLED" == "true" ]]; then LONG="${GREEN}ON${NC}"; fi
 
     # profile
     local PROFILE=$(get_env_value "SHORT_PROFILE" "standard")
@@ -163,13 +163,13 @@ fn_quick_status_line() {
     fi
 
     # position
-    local SHORT_POS="NONE"
-    local LONG_POS="NONE"
+    local SHORT_POS="${CYAN}--${NC}"
+    local LONG_POS="${CYAN}--${NC}"
     if [[ -f "$STATE_FILE" ]]; then
-        SHORT_POS="OPEN"
+        SHORT_POS="${GREEN}OPEN${NC}"
     fi
     if [[ -f "$DATA_DIR/long_position_state.json" ]]; then
-        LONG_POS="OPEN"
+        LONG_POS="${GREEN}OPEN${NC}"
     fi
 
     # uptime
@@ -186,7 +186,12 @@ fn_quick_status_line() {
         fi
     fi
 
-    echo "[OPS_STATUS] mode=$MODE short=$SHORT long=$LONG profile=$PROFILE symbol=$SYMBOL short_pos=$SHORT_POS long_pos=$LONG_POS uptime=$UPTIME_STR"
+    # 예쁘게 출력
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│${NC}  ${BOLD}모드${NC} $MODE  │  ${BOLD}SHORT${NC} $SHORT  │  ${BOLD}LONG${NC} $LONG  │  ${BOLD}프로파일${NC} $PROFILE"
+    echo -e "${CYAN}│${NC}  ${BOLD}심볼${NC} ${YELLOW}$SYMBOL${NC}  │  ${BOLD}SHORT포지션${NC} $SHORT_POS  │  ${BOLD}LONG포지션${NC} $LONG_POS"
+    echo -e "${CYAN}│${NC}  ${BOLD}가동시간${NC} $UPTIME_STR"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────┘${NC}"
 }
 
 fn_quick_status() {
