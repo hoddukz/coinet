@@ -6,13 +6,31 @@
 - 파일 로그 저장
 - 일별 로테이션
 - 거래 결정/실행 로그
+- P1-611: KST 타임존 지원
 """
 
 import os
 import logging
-from datetime import datetime
+import time
+from datetime import datetime, timezone, timedelta
 from logging.handlers import TimedRotatingFileHandler
 from typing import Optional
+
+# KST 타임존 (UTC+9)
+KST = timezone(timedelta(hours=9))
+
+
+class KSTFormatter(logging.Formatter):
+    """P1-611: KST 타임존으로 로그 시간 포맷"""
+
+    def formatTime(self, record, datefmt=None):
+        # record.created는 Unix timestamp (UTC)
+        ct = datetime.fromtimestamp(record.created, tz=KST)
+        if datefmt:
+            s = ct.strftime(datefmt)
+        else:
+            s = ct.strftime("%Y-%m-%d %H:%M:%S")
+        return s
 
 
 class TradingLogger:
@@ -72,8 +90,8 @@ class TradingLogger:
             encoding="utf-8",
         )
 
-        # 포맷 설정
-        formatter = logging.Formatter(
+        # 포맷 설정 (P1-611: KST 타임존 사용)
+        formatter = KSTFormatter(
             "%(asctime)s | %(levelname)s | %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S"
         )

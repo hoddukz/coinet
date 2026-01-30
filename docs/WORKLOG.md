@@ -8,7 +8,32 @@
 
 ---
 
+## 완료된 작업
+
+### 2026-01-30
+- [x] **P1-611: LONG 정합성 체크 강화 + KST 타임존**
+  - main.py: LONG position_state 체크 추가 (SHORT과 동일 패턴)
+  - logger.py: KSTFormatter 클래스 추가 (UTC→KST 변환)
+  - run.sh: Docker 컨테이너에 TZ=Asia/Seoul 환경변수 추가
+- [x] **SHORT_ENTRY_MODE=ai 변경** (NAS .env)
+  - 기존: rule 모드 (RSI 기반, AI 무시)
+  - 변경: ai 모드 (AI BUY 판단 시에만 진입)
+  - 배경: AI가 HOLD 판단했는데 rule 모드로 GLM 진입 → 손실
+
+---
+
 ## 오류/수정사항/해야할 작업
+
+### 근시일 작업 예정
+- [ ] **스크립트 의존성 정리** (P1-612 예정)
+  - 현재: `ops_console.sh` → `ops_start.sh` → `run.sh` → `docker run` 체인 의존
+  - 문제: 스크립트 하나 삭제/수정 시 연쇄 장애 가능
+  - 목표: 각 스크립트가 독립 실행 가능하도록 리팩토링
+
+- [ ] **SHORT Stagnation Exit (정체 청산)** (P1-613 예정)
+  - 배경: 가격이 횡보/정체 시 MaxHold(4시간)까지 자금 묶임
+  - 제안: 일정 시간(예: 60분) 동안 가격 변동률 < 0.5% 면 조기 청산
+  - 기대효과: 자금 회전율 개선, 기회비용 절감
 
 ### 확인 필요
 - [ ] 뉴스 차단 원장 개수 vs daily_report 24h 집계 비교
