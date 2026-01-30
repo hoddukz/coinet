@@ -395,19 +395,29 @@ fn_log_search() {
 
 # --- 히스토리 ---
 fn_history_recent() {
-    print_submenu_header "최근 거래 10건"
+    print_submenu_header "최근 매매 10건"
     if [[ -f "$DB_DIR/position_history.json" ]]; then
         cat "$DB_DIR/position_history.json" | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 records = data.get('records', [])[-10:]
 if not records:
-    print('거래 내역 없음')
+    print('매매 내역 없음')
 else:
     for r in records:
-        pnl = r.get('pnl_pct', 0)
-        pnl_str = f'+{pnl:.2f}%' if pnl >= 0 else f'{pnl:.2f}%'
-        print(f\"[{r.get('track','?')}] {r.get('symbol','?')} | {r.get('exit_reason','?')} | {pnl_str} | {r.get('exit_time','?')[:16]}\")
+        action = r.get('action', 'SELL')
+        track = r.get('track', '?')
+        symbol = r.get('symbol', '?')
+        if action == 'BUY':
+            time_str = r.get('entry_time', '?')[:16]
+            reason = r.get('entry_reason', '')[:20] or 'entry'
+            print(f'[{track}] {symbol} | BUY | {reason} | {time_str}')
+        else:
+            pnl = r.get('pnl_pct', 0)
+            pnl_str = f'+{pnl:.2f}%' if pnl >= 0 else f'{pnl:.2f}%'
+            time_str = r.get('exit_time', '?')[:16]
+            reason = r.get('exit_reason', '?')
+            print(f'[{track}] {symbol} | SELL | {reason} | {pnl_str} | {time_str}')
 " 2>/dev/null || echo "파싱 오류"
     else
         echo "히스토리 파일 없음"
@@ -416,24 +426,43 @@ else:
 }
 
 fn_history_today() {
-    print_submenu_header "오늘 거래 내역"
+    print_submenu_header "오늘 매매 내역"
     local today=$(date +%Y-%m-%d)
     if [[ -f "$DB_DIR/position_history.json" ]]; then
         cat "$DB_DIR/position_history.json" | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 today = '$today'
-records = [r for r in data.get('records', []) if r.get('exit_time', '').startswith(today)]
+# BUY는 entry_time, SELL은 exit_time으로 필터링
+records = []
+for r in data.get('records', []):
+    action = r.get('action', 'SELL')
+    if action == 'BUY' and r.get('entry_time', '').startswith(today):
+        records.append(r)
+    elif action != 'BUY' and r.get('exit_time', '').startswith(today):
+        records.append(r)
 if not records:
-    print('오늘 거래 내역 없음')
+    print('오늘 매매 내역 없음')
 else:
     total_pnl = 0
+    buy_count = 0
+    sell_count = 0
     for r in records:
-        pnl = r.get('pnl_pct', 0)
-        total_pnl += pnl
-        pnl_str = f'+{pnl:.2f}%' if pnl >= 0 else f'{pnl:.2f}%'
-        print(f\"[{r.get('track','?')}] {r.get('symbol','?')} | {r.get('exit_reason','?')} | {pnl_str}\")
-    print(f'\\n총 {len(records)}건, 합계 손익: {total_pnl:+.2f}%')
+        action = r.get('action', 'SELL')
+        track = r.get('track', '?')
+        symbol = r.get('symbol', '?')
+        if action == 'BUY':
+            buy_count += 1
+            reason = r.get('entry_reason', '')[:20] or 'entry'
+            print(f'[{track}] {symbol} | BUY | {reason}')
+        else:
+            sell_count += 1
+            pnl = r.get('pnl_pct', 0)
+            total_pnl += pnl
+            pnl_str = f'+{pnl:.2f}%' if pnl >= 0 else f'{pnl:.2f}%'
+            reason = r.get('exit_reason', '?')
+            print(f'[{track}] {symbol} | SELL | {reason} | {pnl_str}')
+    print(f'\\n총 {len(records)}건 (BUY {buy_count}, SELL {sell_count}), 청산 손익: {total_pnl:+.2f}%')
 " 2>/dev/null || echo "파싱 오류"
     else
         echo "히스토리 파일 없음"

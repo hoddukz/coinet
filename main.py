@@ -1462,6 +1462,16 @@ def run_trading_cycle(
                                     reserve_pct=rsv_pct,
                                 )
 
+                                # 매수 히스토리 기록 (ops_console 표시용)
+                                from src.state.position_history import record_entry
+                                record_entry(
+                                    track="LONG",
+                                    symbol=long_symbol,
+                                    entry_price=result.price,
+                                    quantity=result.quantity,
+                                    entry_reason=long_decision_reason,
+                                )
+
                                 # 로그 기록
                                 logger.log_trade_execution(
                                     "BUY", long_symbol, result.price, result.quantity,
@@ -1890,6 +1900,16 @@ def run_trading_cycle(
                     allocation_pct=decision.allocation,
                     used_reserve=decision.use_reserve,
                     reserve_pct=decision.reserve_allocation,
+                )
+
+                # 매수 히스토리 기록 (ops_console 표시용)
+                from src.state.position_history import record_entry
+                record_entry(
+                    track="SHORT",
+                    symbol=symbol,
+                    entry_price=result.price,
+                    quantity=result.quantity,
+                    entry_reason=entry_reason,
                 )
 
                 # P1-575: SHORT 진입 기록
