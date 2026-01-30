@@ -334,34 +334,34 @@ fn_log_realtime() {
     print_submenu_header "실시간 로그"
     echo -e "${YELLOW}Ctrl+C를 누르면 종료됩니다${NC}"
     echo ""
-    docker logs -f "$CONTAINER_NAME" 2>&1
+    $DOCKER_CMD logs -f "$CONTAINER_NAME" 2>&1
 }
 
 fn_log_errors() {
     print_submenu_header "최근 에러/경고"
     echo -e "${BOLD}[ERROR/WARN/FATAL - 최근 30건]${NC}"
-    docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "ERROR|WARN|FATAL" | tail -30
+    $DOCKER_CMD logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "ERROR|WARN|FATAL" | tail -30
     press_enter
 }
 
 fn_log_long() {
     print_submenu_header "LONG 트랙 로그"
     echo -e "${BOLD}[LONG 관련 로그 - 최근 30건]${NC}"
-    docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[LONG" | tail -30
+    $DOCKER_CMD logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[LONG_" | tail -30
     press_enter
 }
 
 fn_log_short() {
     print_submenu_header "SHORT 트랙 로그"
     echo -e "${BOLD}[SHORT 관련 로그 - 최근 30건]${NC}"
-    docker logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[SHORT" | tail -30
+    $DOCKER_CMD logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "\[SHORT_" | tail -30
     press_enter
 }
 
 fn_log_trades() {
     print_submenu_header "매매 체결 로그"
     echo -e "${BOLD}[BUY/SELL/EXECUTED - 최근 30건]${NC}"
-    docker logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -iE "BUY|SELL|EXECUTED|체결" | tail -30
+    $DOCKER_CMD logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -iE "BUY|SELL|EXECUTED|체결" | tail -30
     press_enter
 }
 
@@ -372,7 +372,7 @@ fn_log_search() {
     if [[ -n "$keyword" ]]; then
         echo ""
         echo -e "${BOLD}['$keyword' 검색 결과 - 최근 50건]${NC}"
-        docker logs --tail 5000 "$CONTAINER_NAME" 2>&1 | grep -i "$keyword" | tail -50
+        $DOCKER_CMD logs --tail 5000 "$CONTAINER_NAME" 2>&1 | grep -i "$keyword" | tail -50
     fi
     press_enter
 }
