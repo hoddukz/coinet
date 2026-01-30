@@ -1,0 +1,40 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Virtual env
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Git
+.git/
+.gitignore
+
+# Data (볼륨 마운트로 처리)
+data/
+logs/
+archive/
+
+# macOS
+.DS_Store
+
+# Test/Debug
+*.log
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Docs
+docs/
+*.md
+!requirements.txt
