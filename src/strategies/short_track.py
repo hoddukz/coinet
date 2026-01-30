@@ -687,18 +687,19 @@ class ShortEngine:
             print(f"[SHORT_ENTRY][AI] checking conditions...")
             print(f"[SHORT_ENTRY][AI] decision={ai_decision} confidence={ai_confidence:.0f}%")
 
-            # AI가 SELL 판단 + 최소 확신도 충족 시 SHORT 진입
-            if ai_decision.upper() == "SELL":
+            # P1-615: AI가 BUY 판단 + 최소 확신도 충족 시 SHORT 진입
+            # (BUY = 반등 예상 = SHORT 전략과 일치)
+            if ai_decision.upper() == "BUY":
                 if ai_confidence >= self.entry_min_ai_conf:
                     should_buy = True
                     reason = f"ai_entry: decision={ai_decision} confidence={ai_confidence:.0f}%"
-                    print(f"[SHORT_ENTRY] decision=ENTER reason=ai_sell_confirmed")
+                    print(f"[SHORT_ENTRY] decision=ENTER reason=ai_buy_confirmed")
                 else:
                     print(f"[SHORT_ENTRY] decision=SKIP reason=confidence_below_min")
                     return False, 0, f"ai_reject: confidence={ai_confidence:.0f}% < {self.entry_min_ai_conf}%"
             else:
-                print(f"[SHORT_ENTRY] decision=SKIP reason=ai_not_sell")
-                return False, 0, f"ai_reject: decision={ai_decision} (require SELL)"
+                print(f"[SHORT_ENTRY] decision=SKIP reason=ai_not_buy")
+                return False, 0, f"ai_reject: decision={ai_decision} (require BUY)"
         else:
             return False, 0, f"unknown_entry_mode_{self.entry_mode}"
 
