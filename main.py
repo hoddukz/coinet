@@ -2221,14 +2221,14 @@ def run_trading_cycle(
                     print(f"[LONG_MULTI] AI 매도로 포지션 닫힘 id={long_pos_data.get('id')}")
 
             # P1-622: SHORT 포지션 처리 추가 (AI SELL 시 state 닫기)
-            short_state = short_position_state.load()
+            short_state = short_position_state.load_position()
             if short_state and short_state.get("status") == "OPEN" and short_state.get("symbol") == symbol:
                 entry_price = short_state.get("entry_price", 0)
                 if entry_price > 0 and pnl is None:  # LONG에서 계산 안 됐으면
                     pnl = (result.price - entry_price) * result.quantity
                     pnl_pct = (result.price - entry_price) / entry_price * 100
                     print(f"💵 SHORT 손익: {pnl:+,.0f}원 ({pnl_pct:+.2f}%)")
-                short_position_state.close("ai_sell")
+                short_position_state.close_position(reason="ai_sell", exit_price=result.price)
                 print(f"[SHORT_STATE] AI 매도로 state 닫힘")
                 # SHORT 멀티포지션도 닫기
                 short_mgr = get_short_manager()
