@@ -2190,6 +2190,8 @@ def run_trading_cycle(
             # 손익 계산 (포지션 데이터 있을 경우)
             pnl = None
             pnl_pct = None
+
+            # LONG 포지션 처리
             if position_manager.has_position(symbol):
                 pos = position_manager.close_position(symbol, ExitReason.AI_SIGNAL)
                 if pos:
@@ -2205,6 +2207,35 @@ def run_trading_cycle(
                         quantity=result.quantity,
                         exit_reason=ExitReason.AI_SIGNAL.value,
                     )
+
+            # P1-622: LONG position_state도 닫기
+            long_state = long_position_state.load_position()
+            if long_state and long_state.get("status") == "OPEN" and long_state.get("symbol") == symbol:
+                long_position_state.close_position(reason="ai_sell", exit_price=result.price)
+                print(f"[LONG_STATE] AI 매도로 state 닫힘")
+                # LONG 멀티포지션도 닫기
+                long_mgr = get_long_manager()
+                long_pos_data = long_mgr.get_position_by_symbol(symbol)
+                if long_pos_data:
+                    long_mgr.close_position(long_pos_data.get("id"), "ai_sell", result.price)
+                    print(f"[LONG_MULTI] AI 매도로 포지션 닫힘 id={long_pos_data.get('id')}")
+
+            # P1-622: SHORT 포지션 처리 추가 (AI SELL 시 state 닫기)
+            short_state = short_position_state.load()
+            if short_state and short_state.get("status") == "OPEN" and short_state.get("symbol") == symbol:
+                entry_price = short_state.get("entry_price", 0)
+                if entry_price > 0 and pnl is None:  # LONG에서 계산 안 됐으면
+                    pnl = (result.price - entry_price) * result.quantity
+                    pnl_pct = (result.price - entry_price) / entry_price * 100
+                    print(f"💵 SHORT 손익: {pnl:+,.0f}원 ({pnl_pct:+.2f}%)")
+                short_position_state.close("ai_sell")
+                print(f"[SHORT_STATE] AI 매도로 state 닫힘")
+                # SHORT 멀티포지션도 닫기
+                short_mgr = get_short_manager()
+                pos_data = short_mgr.get_position_by_symbol(symbol)
+                if pos_data:
+                    short_mgr.close_position(pos_data.get("id"), "ai_sell", result.price)
+                    print(f"[SHORT_MULTI] AI 매도로 포지션 닫힘 id={pos_data.get('id')}")
 
             logger.log_trade_execution("SELL", symbol, result.price, result.quantity, result.amount, True)
             # 텔레그램 알림

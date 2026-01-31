@@ -26,8 +26,8 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 from matplotlib import font_manager
 
-from trading_stats import TradingStats
-from position_manager import PositionManager
+from src.trading_stats import TradingStats
+from src.position_manager import PositionManager
 
 # 한글 폰트 설정 (macOS)
 plt.rcParams['font.family'] = 'AppleGothic'

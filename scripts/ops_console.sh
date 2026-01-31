@@ -747,7 +747,7 @@ fn_ops_start() {
         -v "$PROJECT_DIR":/app:ro \
         --network host \
         coinet:latest \
-        bash -lc 'LOG_FILE="/app/archive/logs/coinet_$(date +%Y%m%d).log"; echo "=== Container started at $(date) ===" >> "$LOG_FILE"; while true; do ALLOW_LONG_LIVE_EXEC=yes python main.py '"${py_flag}"' --symbol '"'$SYMBOL'"' 2>&1 | tee -a "$LOG_FILE"; sleep ${INTERVAL_SEC}; done'
+        bash -lc 'python src/telegram_command_bot.py >> /app/archive/logs/telegram_bot.log 2>&1 & LOG_FILE="/app/archive/logs/coinet_$(date +%Y%m%d).log"; echo "=== Container started at $(date) ===" >> "$LOG_FILE"; while true; do ALLOW_LONG_LIVE_EXEC=yes python main.py '"${py_flag}"' --symbol '"'$SYMBOL'"' 2>&1 | tee -a "$LOG_FILE"; sleep ${INTERVAL_SEC}; done'
 
     # 임시 파일 정리
     rm -f "$tmp_env" 2>/dev/null || true
