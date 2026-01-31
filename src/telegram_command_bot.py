@@ -79,12 +79,12 @@ class TelegramCommandBot:
         return []
 
     def send_message(self, chat_id: str, text: str) -> bool:
-        """메시지 전송 (P1-531: plain text 모드)"""
+        """메시지 전송"""
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
         payload = {
             "chat_id": chat_id,
             "text": text,
-            # P1-531: parse_mode 제거 (HTML 파싱 오류 방지)
+            "parse_mode": "HTML",
         }
 
         try:
@@ -119,7 +119,7 @@ class TelegramCommandBot:
         payload = {
             "chat_id": chat_id,
             "text": text,
-            # P1-531: parse_mode 제거 (HTML 파싱 오류 방지)
+            "parse_mode": "HTML",
             "reply_markup": keyboard,
         }
 
@@ -143,6 +143,8 @@ class TelegramCommandBot:
 
     def handle_command(self, command: str, chat_id: str):
         """명령어 처리"""
+        # 매번 최신 데이터 로드
+        self.stats._load_data()
         command = command.lower().strip()
 
         if command == "/start" or command == "/help":
@@ -176,6 +178,8 @@ class TelegramCommandBot:
     def handle_callback(self, callback_id: str, data: str, chat_id: str):
         """콜백 쿼리 처리 (버튼 클릭)"""
         self.answer_callback(callback_id)
+        # 매번 최신 데이터 로드
+        self.stats._load_data()
 
         if data == "report_daily":
             self.cmd_daily(chat_id)
