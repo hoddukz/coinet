@@ -356,7 +356,11 @@ fn_log_realtime() {
 fn_log_errors() {
     print_submenu_header "최근 에러/경고"
     echo -e "${BOLD}[ERROR/WARN/FATAL/RECONCILE 문제 - 최근 30건]${NC}"
-    $DOCKER_CMD logs --tail 1000 "$CONTAINER_NAME" 2>&1 | grep -E "ERROR|WARN|FATAL|RECONCILE.*CLEARED|SYNC ERROR" | tail -30
+    # 파일 로그 + docker logs 모두 검색
+    {
+        cat "$LOGS_DIR/trading.log" 2>/dev/null
+        $DOCKER_CMD logs --tail 1000 "$CONTAINER_NAME" 2>&1
+    } | grep -E "ERROR|WARN|FATAL|RECONCILE.*CLEARED|SYNC ERROR" | tail -30
     press_enter
 }
 
@@ -377,7 +381,11 @@ fn_log_short() {
 fn_log_trades() {
     print_submenu_header "매매 체결 로그"
     echo -e "${BOLD}[체결 로그 - 최근 30건]${NC}"
-    $DOCKER_CMD logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -E "\[TRADE_SUBMIT\]|\[TRADE_CONFIRM\]|\[LONG_TRADE\]|\[SHORT_TRADE\]" | tail -30
+    # 파일 로그 (거래 성공) + docker logs (TRADE 태그) 모두 검색
+    {
+        cat "$LOGS_DIR/trading.log" 2>/dev/null | grep -E "거래 성공|거래 실패"
+        $DOCKER_CMD logs --tail 2000 "$CONTAINER_NAME" 2>&1 | grep -E "\[TRADE_SUBMIT\]|\[TRADE_CONFIRM\]|\[LONG_TRADE\]|\[SHORT_TRADE\]"
+    } | tail -30
     press_enter
 }
 
