@@ -14,11 +14,15 @@
 """
 
 import os
+import sys
 import io
 import time
 import requests
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
+
+# /app 디렉토리에서 실행 시 src 패키지 인식되도록
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import matplotlib
 matplotlib.use('Agg')  # GUI 없이 사용
