@@ -235,6 +235,8 @@ def close_position(
             entry_price = data.get("entry_price", 0)
             quantity = exit_quantity if exit_quantity > 0 else data.get("quantity", 0)
             pnl_pct = ((exit_price - entry_price) / entry_price * 100) if entry_price > 0 and exit_price > 0 else 0
+            # P1-619: pnl 절대금액 계산 (원화)
+            pnl = (exit_price - entry_price) * quantity if entry_price > 0 and exit_price > 0 else 0
 
             history_record = {
                 "track": "LONG",
@@ -246,6 +248,7 @@ def close_position(
                 "exit_time": datetime.now().isoformat(),
                 "exit_reason": reason,
                 "pnl_pct": round(pnl_pct, 4),
+                "pnl": round(pnl, 0),  # P1-619: 절대금액
                 "entry_reason": data.get("entry_reason", ""),
             }
 
@@ -308,19 +311,21 @@ def is_closing() -> bool:
         return False
 
 
-def clear_position(reason: str = "closed") -> bool:
+def clear_position(reason: str = "closed", exit_price: float = 0) -> bool:
     """
     포지션 상태 삭제 (하위 호환 wrapper)
 
     P1-608: close_position()으로 위임하여 히스토리 기록 포함.
+    P1-619: exit_price 파라미터 추가 (reconcile 시 pnl 계산용)
 
     Args:
         reason: 삭제 사유
+        exit_price: 청산가 (P1-619)
 
     Returns:
         bool: 성공 여부
     """
-    return close_position(reason=reason)
+    return close_position(reason=reason, exit_price=exit_price)
 
 
 def update_highest_price(new_high: float) -> bool:

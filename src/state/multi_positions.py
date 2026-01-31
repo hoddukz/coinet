@@ -326,6 +326,8 @@ class MultiPositionManager:
         entry_price = position_data.get("entry_price", 0)
         quantity = exit_quantity if exit_quantity > 0 else position_data.get("quantity", 0)
         pnl_pct = ((exit_price - entry_price) / entry_price * 100) if entry_price > 0 and exit_price > 0 else 0
+        # P1-619: pnl 절대금액 계산 (원화)
+        pnl = (exit_price - entry_price) * quantity if entry_price > 0 and exit_price > 0 else 0
 
         history_record = {
             "track": self.track,
@@ -337,6 +339,7 @@ class MultiPositionManager:
             "exit_time": datetime.now().isoformat(),
             "exit_reason": reason,
             "pnl_pct": round(pnl_pct, 4),
+            "pnl": round(pnl, 0),  # P1-619: 절대금액
             "entry_reason": position_data.get("entry_reason", ""),
             "allocation_pct": position_data.get("allocation_pct", 1.0),
             "used_reserve": position_data.get("used_reserve", False),
