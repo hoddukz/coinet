@@ -2,24 +2,23 @@
 # Path: /Users/hodduk/Documents/git/coinet/src/telegram_command_bot.py
 
 """
-텔레그램 명령어 봇
-- /stats: 전체 기간별 통계
-- /daily: 오늘 통계
-- /weekly: 이번 주 통계
-- /monthly: 이번 달 통계
-- /yearly: 올해 통계
+텔레그램 명령어 봇 (P1-622: position_history 기반 통계)
+- /stats: 현재 보유 현황
+- /report: 기간별 리포트 메뉴
+- /chart: 차트 메뉴
 - /status: 봇 상태
-- /chart: 수익률 차트
 - /help: 명령어 목록
 """
 
 import os
 import sys
 import io
+import json
 import time
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from dotenv import load_dotenv
+from typing import List, Dict, Optional
 
 # /app 디렉토리에서 실행 시 src 패키지 인식되도록
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,13 +27,14 @@ import matplotlib
 matplotlib.use('Agg')  # GUI 없이 사용
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-from matplotlib import font_manager
 
-from src.trading_stats import TradingStats
-from src.position_manager import PositionManager
+from src.paths import get_db_path, get_state_path
 
-# 한글 폰트 설정 (macOS)
-plt.rcParams['font.family'] = 'AppleGothic'
+# 한글 폰트 설정
+try:
+    plt.rcParams['font.family'] = 'AppleGothic'
+except:
+    plt.rcParams['font.family'] = 'DejaVu Sans'
 plt.rcParams['axes.unicode_minus'] = False
 
 
@@ -50,23 +50,109 @@ class TelegramCommandBot:
         ]
         self.last_update_id = 0
 
-        # 통계 및 포지션 매니저
-        self.stats = TradingStats()
-        self.position_manager = PositionManager()
-
         if not self.bot_token:
             raise ValueError("TELEGRAM_BOT_TOKEN이 설정되지 않았습니다.")
 
         print(f"[CommandBot] 시작됨. 허용된 사용자: {len(self.allowed_chat_ids)}명")
 
+    # ========================================
+    # 데이터 로드 함수
+    # ========================================
+    def _load_position_history(self) -> List[dict]:
+        """position_history.json에서 히스토리 로드"""
+        history_file = get_db_path("position_history.json")
+        try:
+            if not os.path.exists(history_file):
+                return []
+            with open(history_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data.get("records", [])
+        except Exception as e:
+            print(f"[CommandBot] 히스토리 로드 실패: {e}")
+            return []
+
+    def _load_short_position(self) -> Optional[dict]:
+        """short_position_state.json 로드"""
+        state_file = get_state_path("short_position_state.json")
+        try:
+            if not os.path.exists(state_file):
+                return None
+            with open(state_file, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except:
+            return None
+
+    def _load_long_position(self) -> Optional[dict]:
+        """long_position_state.json 로드"""
+        state_file = get_state_path("long_position_state.json")
+        try:
+            if not os.path.exists(state_file):
+                return None
+            with open(state_file, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except:
+            return None
+
+    def _get_closed_trades(self, records: List[dict]) -> List[dict]:
+        """청산 완료된 거래만 필터 (exit_price > 0)"""
+        return [r for r in records if r.get("exit_price", 0) > 0 and r.get("exit_time")]
+
+    def _filter_by_date_range(self, trades: List[dict], start_date: date, end_date: date) -> List[dict]:
+        """날짜 범위로 필터"""
+        result = []
+        for t in trades:
+            exit_time = t.get("exit_time", "")
+            if not exit_time:
+                continue
+            try:
+                trade_date = datetime.fromisoformat(exit_time).date()
+                if start_date <= trade_date <= end_date:
+                    result.append(t)
+            except:
+                pass
+        return result
+
+    def _calculate_stats(self, trades: List[dict]) -> dict:
+        """거래 리스트에서 통계 계산"""
+        if not trades:
+            return {
+                "total_trades": 0,
+                "wins": 0,
+                "losses": 0,
+                "win_rate": 0,
+                "total_pnl": 0,
+                "avg_win": 0,
+                "avg_loss": 0,
+                "profit_factor": 0,
+            }
+
+        wins = [t for t in trades if t.get("pnl", 0) > 0]
+        losses = [t for t in trades if t.get("pnl", 0) < 0]
+
+        total_win = sum(t.get("pnl", 0) for t in wins)
+        total_loss = abs(sum(t.get("pnl", 0) for t in losses))
+
+        return {
+            "total_trades": len(trades),
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate": len(wins) / len(trades) if trades else 0,
+            "total_pnl": sum(t.get("pnl", 0) for t in trades),
+            "avg_win": total_win / len(wins) if wins else 0,
+            "avg_loss": -total_loss / len(losses) if losses else 0,
+            "profit_factor": total_win / total_loss if total_loss > 0 else 0,
+        }
+
+    # ========================================
+    # 텔레그램 API
+    # ========================================
     def get_updates(self) -> list:
         """새 메시지 가져오기"""
         url = f"https://api.telegram.org/bot{self.bot_token}/getUpdates"
         params = {
             "offset": self.last_update_id + 1,
-            "timeout": 30,  # Long polling
+            "timeout": 30,
         }
-
         try:
             response = requests.get(url, params=params, timeout=35)
             if response.status_code == 200:
@@ -75,7 +161,6 @@ class TelegramCommandBot:
                     return data.get("result", [])
         except Exception as e:
             print(f"[CommandBot] 업데이트 가져오기 실패: {e}")
-
         return []
 
     def send_message(self, chat_id: str, text: str) -> bool:
@@ -86,7 +171,6 @@ class TelegramCommandBot:
             "text": text,
             "parse_mode": "HTML",
         }
-
         try:
             response = requests.post(url, json=payload, timeout=10)
             return response.status_code == 200
@@ -97,11 +181,9 @@ class TelegramCommandBot:
     def send_photo(self, chat_id: str, image_buffer: io.BytesIO, caption: str = "") -> bool:
         """이미지 전송"""
         url = f"https://api.telegram.org/bot{self.bot_token}/sendPhoto"
-
         image_buffer.seek(0)
         files = {"photo": ("chart.png", image_buffer, "image/png")}
         data = {"chat_id": chat_id, "caption": caption}
-
         try:
             response = requests.post(url, files=files, data=data, timeout=30)
             return response.status_code == 200
@@ -112,17 +194,13 @@ class TelegramCommandBot:
     def send_message_with_buttons(self, chat_id: str, text: str, buttons: list) -> bool:
         """인라인 키보드 버튼과 함께 메시지 전송"""
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-
-        # 버튼 레이아웃 구성
         keyboard = {"inline_keyboard": buttons}
-
         payload = {
             "chat_id": chat_id,
             "text": text,
             "parse_mode": "HTML",
             "reply_markup": keyboard,
         }
-
         try:
             response = requests.post(url, json=payload, timeout=10)
             return response.status_code == 200
@@ -134,17 +212,17 @@ class TelegramCommandBot:
         """콜백 쿼리 응답"""
         url = f"https://api.telegram.org/bot{self.bot_token}/answerCallbackQuery"
         payload = {"callback_query_id": callback_id, "text": text}
-
         try:
             requests.post(url, json=payload, timeout=5)
             return True
         except:
             return False
 
+    # ========================================
+    # 명령어 핸들러
+    # ========================================
     def handle_command(self, command: str, chat_id: str):
         """명령어 처리"""
-        # 매번 최신 데이터 로드
-        self.stats._load_data()
         command = command.lower().strip()
 
         if command == "/start" or command == "/help":
@@ -157,7 +235,6 @@ class TelegramCommandBot:
             self.cmd_chart_menu(chat_id)
         elif command == "/status":
             self.cmd_status(chat_id)
-        # 직접 명령어도 지원 (하위 호환)
         elif command == "/daily":
             self.cmd_daily(chat_id)
         elif command == "/weekly":
@@ -178,8 +255,6 @@ class TelegramCommandBot:
     def handle_callback(self, callback_id: str, data: str, chat_id: str):
         """콜백 쿼리 처리 (버튼 클릭)"""
         self.answer_callback(callback_id)
-        # 매번 최신 데이터 로드
-        self.stats._load_data()
 
         if data == "report_daily":
             self.cmd_daily(chat_id)
@@ -198,6 +273,9 @@ class TelegramCommandBot:
         elif data == "chart_pie":
             self.cmd_chart_pie(chat_id)
 
+    # ========================================
+    # 메뉴 명령어
+    # ========================================
     def cmd_report_menu(self, chat_id: str):
         """리포트 메뉴 (버튼)"""
         buttons = [
@@ -257,162 +335,164 @@ class TelegramCommandBot:
 """
         self.send_message(chat_id, message)
 
+    # ========================================
+    # /stats - 현재 보유 현황
+    # ========================================
     def cmd_stats(self, chat_id: str):
-        """보유 현황 (포트폴리오)"""
+        """현재 보유 현황 (SHORT/LONG 포지션)"""
         import pyupbit
 
-        # 현재 보유 포지션 가져오기
-        positions = self.position_manager.positions
-        initial_balance = float(os.getenv("INITIAL_BALANCE", 500000))
+        short_pos = self._load_short_position()
+        long_pos = self._load_long_position()
+
+        positions = []
+
+        # SHORT 포지션
+        if short_pos and short_pos.get("symbol"):
+            positions.append({
+                "track": "SHORT",
+                "symbol": short_pos.get("symbol"),
+                "entry_price": short_pos.get("entry_price", 0),
+                "quantity": short_pos.get("quantity", 0),
+                "entry_time": short_pos.get("entry_time", ""),
+            })
+
+        # LONG 포지션
+        if long_pos and long_pos.get("symbol"):
+            positions.append({
+                "track": "LONG",
+                "symbol": long_pos.get("symbol"),
+                "entry_price": long_pos.get("entry_price", 0),
+                "quantity": long_pos.get("quantity", 0),
+                "entry_time": long_pos.get("entry_time") or long_pos.get("opened_at", ""),
+            })
 
         if not positions:
-            # 포지션 없을 때
             message = f"""
 <b>📊 보유 현황</b>
 ━━━━━━━━━━━━━━━━━━
 
-보유 중인 코인이 없습니다.
-
-💰 <b>현금</b>: {initial_balance:,.0f}원 (100%)
-📈 <b>총 평가금액</b>: {initial_balance:,.0f}원
-📊 <b>총 수익률</b>: 0.00%
+보유 중인 포지션이 없습니다.
 
 ⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 """
             self.send_message(chat_id, message)
             return
 
-        # 포지션이 있을 때 - 현재가 조회 및 계산
-        holdings = []
-        total_value = 0
+        # 현재가 조회 및 손익 계산
+        message = "<b>📊 보유 현황</b>\n━━━━━━━━━━━━━━━━━━\n\n"
         total_invested = 0
+        total_value = 0
 
-        for symbol, pos in positions.items():
+        for i, pos in enumerate(positions, 1):
             try:
-                # 현재가 조회
-                current_price = pyupbit.get_current_price(symbol)
+                current_price = pyupbit.get_current_price(pos["symbol"])
                 if current_price is None:
                     continue
 
-                # 계산
-                current_value = current_price * pos.quantity
-                invested = pos.entry_price * pos.quantity
+                invested = pos["entry_price"] * pos["quantity"]
+                current_value = current_price * pos["quantity"]
                 pnl = current_value - invested
-                pnl_pct = (current_price - pos.entry_price) / pos.entry_price * 100
+                pnl_pct = (current_price - pos["entry_price"]) / pos["entry_price"] * 100
 
-                total_value += current_value
                 total_invested += invested
+                total_value += current_value
 
-                # 코인 이름 추출 (KRW-BTC → BTC)
-                coin_name = symbol.replace("KRW-", "")
+                coin_name = pos["symbol"].replace("KRW-", "")
+                track_emoji = "🔴" if pos["track"] == "SHORT" else "🔵"
+                pnl_emoji = "📈" if pnl >= 0 else "📉"
 
-                holdings.append({
-                    "symbol": symbol,
-                    "name": coin_name,
-                    "quantity": pos.quantity,
-                    "entry_price": pos.entry_price,
-                    "current_price": current_price,
-                    "current_value": current_value,
-                    "pnl": pnl,
-                    "pnl_pct": pnl_pct,
-                })
+                # 진입시간 파싱
+                entry_str = ""
+                if pos["entry_time"]:
+                    try:
+                        entry_dt = datetime.fromisoformat(pos["entry_time"])
+                        entry_str = entry_dt.strftime("%m/%d %H:%M")
+                    except:
+                        entry_str = pos["entry_time"][:16]
+
+                message += f"""{i}. {track_emoji} <b>{pos['track']}</b> {coin_name}
+   {pnl_emoji} {pnl_pct:+.2f}% ({pnl:+,.0f}원)
+   평단: {pos['entry_price']:,.0f}원 → 현재: {current_price:,.0f}원
+   수량: {pos['quantity']:.8f}
+   진입: {entry_str}
+
+"""
             except Exception as e:
-                print(f"[Stats] {symbol} 조회 실패: {e}")
+                print(f"[Stats] {pos['symbol']} 조회 실패: {e}")
 
-        # 비중 계산을 위한 총액 (현금 + 코인)
-        cash = initial_balance - total_invested  # 남은 현금 (간단히 계산)
-        if cash < 0:
-            cash = 0
-        grand_total = total_value + cash
+        # 총 평가
+        if total_invested > 0:
+            total_pnl = total_value - total_invested
+            total_pnl_pct = total_pnl / total_invested * 100
+            pnl_emoji = "📈" if total_pnl >= 0 else "📉"
 
-        # 메시지 구성
+            message += f"""━━━━━━━━━━━━━━━━━━
+💰 <b>총 투자금</b>: {total_invested:,.0f}원
+💵 <b>총 평가금</b>: {total_value:,.0f}원
+{pnl_emoji} <b>총 손익</b>: {total_pnl_pct:+.2f}% ({total_pnl:+,.0f}원)
+"""
+
+        message += f"\n⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+        self.send_message(chat_id, message)
+
+    # ========================================
+    # /status - 봇 상태
+    # ========================================
+    def cmd_status(self, chat_id: str):
+        """봇 상태"""
+        short_pos = self._load_short_position()
+        long_pos = self._load_long_position()
+
+        dry_run = os.getenv("DRY_RUN", "true").lower() == "true"
+        short_enabled = os.getenv("SHORT_ENGINE_ENABLED", "false").lower() == "true"
+        long_enabled = os.getenv("LONG_TRACK_ENABLED", "false").lower() == "true"
+
+        # 포지션 정보
+        short_text = "없음"
+        if short_pos and short_pos.get("symbol"):
+            short_text = f"{short_pos['symbol']} / {short_pos.get('quantity', 0):.8f}"
+
+        long_text = "없음"
+        if long_pos and long_pos.get("symbol"):
+            long_text = f"{long_pos['symbol']} / {long_pos.get('quantity', 0):.8f}"
+
         message = f"""
-<b>📊 보유 현황</b>
+<b>🤖 coinet 봇 상태</b>
 ━━━━━━━━━━━━━━━━━━
 
-"""
-        # 각 코인 정보
-        for i, h in enumerate(holdings, 1):
-            weight = (h['current_value'] / grand_total * 100) if grand_total > 0 else 0
-            pnl_emoji = "📈" if h['pnl'] >= 0 else "📉"
+<b>모드:</b> {'🧪 DRY RUN' if dry_run else '🔴 LIVE'}
+<b>SHORT 엔진:</b> {'✅ ON' if short_enabled else '❌ OFF'}
+<b>LONG 엔진:</b> {'✅ ON' if long_enabled else '❌ OFF'}
 
-            message += f"""{i}. <b>{h['name']}</b>
-   비중: {weight:.1f}% | {pnl_emoji} {h['pnl_pct']:+.2f}% ({h['pnl']:+,.0f}원)
-   수량: {h['quantity']:.8f}
-   평단: {h['entry_price']:,.0f}원 → 현재: {h['current_price']:,.0f}원
-
-"""
-
-        # 현금 비중
-        cash_weight = (cash / grand_total * 100) if grand_total > 0 else 100
-        message += f"""💵 <b>현금</b>: {cash:,.0f}원 ({cash_weight:.1f}%)
-━━━━━━━━━━━━━━━━━━
-
-💰 <b>총 평가금액</b>: {grand_total:,.0f}원
-"""
-
-        # 총 수익률
-        total_pnl = total_value - total_invested
-        total_pnl_pct = (total_pnl / total_invested * 100) if total_invested > 0 else 0
-        pnl_emoji = "📈" if total_pnl >= 0 else "📉"
-        message += f"""{pnl_emoji} <b>총 수익률</b>: {total_pnl_pct:+.2f}% ({total_pnl:+,.0f}원)
+<b>SHORT 포지션:</b> {short_text}
+<b>LONG 포지션:</b> {long_text}
 
 ⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 """
         self.send_message(chat_id, message)
 
-    def cmd_overall_stats(self, chat_id: str):
-        """전체 기간별 통계"""
-        daily = self.stats.get_daily_summary()
-        weekly = self.stats.get_weekly_stats()
-        monthly = self.stats.get_monthly_stats()
-        yearly = self.stats.get_yearly_stats()
-        overall = self.stats.get_overall_stats()
-
-        message = f"""
-<b>📊 기간별 거래 통계</b>
-━━━━━━━━━━━━━━━━━━
-
-<b>📅 오늘</b> ({daily['date']})
-거래: {daily['trade_count']}회 | 손익: {daily['total_pnl']:+,.0f}원
-승률: {daily['win_rate']*100:.1f}%
-
-<b>📅 이번 주</b>
-거래: {weekly['total_trades']}회 | 손익: {weekly['total_pnl']:+,.0f}원
-승률: {weekly['win_rate']*100:.1f}%
-
-<b>📅 이번 달</b>
-거래: {monthly['total_trades']}회 | 손익: {monthly['total_pnl']:+,.0f}원
-승률: {monthly['win_rate']*100:.1f}%
-
-<b>📅 올해</b>
-거래: {yearly['total_trades']}회 | 손익: {yearly['total_pnl']:+,.0f}원
-승률: {yearly['win_rate']*100:.1f}%
-
-<b>📅 전체</b>
-거래: {overall['total_trades']}회 | 손익: {overall['total_pnl']:+,.0f}원
-승률: {overall['win_rate']*100:.1f}% | PF: {overall['profit_factor']:.2f}
-
-⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
-"""
-        self.send_message(chat_id, message)
-
+    # ========================================
+    # 기간별 통계
+    # ========================================
     def cmd_daily(self, chat_id: str):
         """오늘 통계"""
-        daily = self.stats.get_daily_summary()
-        pnl_emoji = "📈" if daily['total_pnl'] >= 0 else "📉"
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
+        today = date.today()
+        today_trades = self._filter_by_date_range(trades, today, today)
+        stats = self._calculate_stats(today_trades)
 
+        pnl_emoji = "📈" if stats["total_pnl"] >= 0 else "📉"
         message = f"""
-<b>📅 오늘의 거래 ({daily['date']})</b>
+<b>📅 오늘의 거래 ({today.isoformat()})</b>
 ━━━━━━━━━━━━━━━━━━
 
-{pnl_emoji} 손익: {daily['total_pnl']:+,.0f}원 ({daily['total_pnl_pct']*100:+.2f}%)
+{pnl_emoji} 손익: {stats['total_pnl']:+,.0f}원
 
-거래 횟수: {daily['trade_count']}회
-승/패: {daily['wins']}/{daily['losses']}
-승률: {daily['win_rate']*100:.1f}%
-
-거래 중단: {'예 (손실 한도 초과)' if daily['trading_halted'] else '아니오'}
+거래 횟수: {stats['total_trades']}회
+승/패: {stats['wins']}/{stats['losses']}
+승률: {stats['win_rate']*100:.1f}%
 
 ⏰ {datetime.now().strftime('%H:%M:%S')}
 """
@@ -420,23 +500,29 @@ class TelegramCommandBot:
 
     def cmd_weekly(self, chat_id: str):
         """이번 주 통계"""
-        weekly = self.stats.get_weekly_stats()
-        pnl_emoji = "📈" if weekly['total_pnl'] >= 0 else "📉"
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
 
+        today = date.today()
+        start_of_week = today - timedelta(days=today.weekday())
+        week_trades = self._filter_by_date_range(trades, start_of_week, today)
+        stats = self._calculate_stats(week_trades)
+
+        pnl_emoji = "📈" if stats["total_pnl"] >= 0 else "📉"
         message = f"""
 <b>📅 이번 주 거래</b>
-({weekly['start_date']} ~ {weekly['end_date']})
+({start_of_week.isoformat()} ~ {today.isoformat()})
 ━━━━━━━━━━━━━━━━━━
 
-{pnl_emoji} 손익: {weekly['total_pnl']:+,.0f}원
+{pnl_emoji} 손익: {stats['total_pnl']:+,.0f}원
 
-거래 횟수: {weekly['total_trades']}회
-승/패: {weekly['wins']}/{weekly['losses']}
-승률: {weekly['win_rate']*100:.1f}%
-Profit Factor: {weekly['profit_factor']:.2f}
+거래 횟수: {stats['total_trades']}회
+승/패: {stats['wins']}/{stats['losses']}
+승률: {stats['win_rate']*100:.1f}%
+Profit Factor: {stats['profit_factor']:.2f}
 
-평균 수익: {weekly['avg_win']:+,.0f}원
-평균 손실: {weekly['avg_loss']:+,.0f}원
+평균 수익: {stats['avg_win']:+,.0f}원
+평균 손실: {stats['avg_loss']:+,.0f}원
 
 ⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 """
@@ -444,23 +530,29 @@ Profit Factor: {weekly['profit_factor']:.2f}
 
     def cmd_monthly(self, chat_id: str):
         """이번 달 통계"""
-        monthly = self.stats.get_monthly_stats()
-        pnl_emoji = "📈" if monthly['total_pnl'] >= 0 else "📉"
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
 
+        today = date.today()
+        start_of_month = today.replace(day=1)
+        month_trades = self._filter_by_date_range(trades, start_of_month, today)
+        stats = self._calculate_stats(month_trades)
+
+        pnl_emoji = "📈" if stats["total_pnl"] >= 0 else "📉"
         message = f"""
 <b>📅 이번 달 거래</b>
-({monthly['start_date']} ~ {monthly['end_date']})
+({start_of_month.isoformat()} ~ {today.isoformat()})
 ━━━━━━━━━━━━━━━━━━
 
-{pnl_emoji} 손익: {monthly['total_pnl']:+,.0f}원
+{pnl_emoji} 손익: {stats['total_pnl']:+,.0f}원
 
-거래 횟수: {monthly['total_trades']}회
-승/패: {monthly['wins']}/{monthly['losses']}
-승률: {monthly['win_rate']*100:.1f}%
-Profit Factor: {monthly['profit_factor']:.2f}
+거래 횟수: {stats['total_trades']}회
+승/패: {stats['wins']}/{stats['losses']}
+승률: {stats['win_rate']*100:.1f}%
+Profit Factor: {stats['profit_factor']:.2f}
 
-평균 수익: {monthly['avg_win']:+,.0f}원
-평균 손실: {monthly['avg_loss']:+,.0f}원
+평균 수익: {stats['avg_win']:+,.0f}원
+평균 손실: {stats['avg_loss']:+,.0f}원
 
 ⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 """
@@ -468,69 +560,81 @@ Profit Factor: {monthly['profit_factor']:.2f}
 
     def cmd_yearly(self, chat_id: str):
         """올해 통계"""
-        yearly = self.stats.get_yearly_stats()
-        pnl_emoji = "📈" if yearly['total_pnl'] >= 0 else "📉"
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
 
+        today = date.today()
+        start_of_year = today.replace(month=1, day=1)
+        year_trades = self._filter_by_date_range(trades, start_of_year, today)
+        stats = self._calculate_stats(year_trades)
+
+        pnl_emoji = "📈" if stats["total_pnl"] >= 0 else "📉"
         message = f"""
 <b>📅 올해 거래</b>
-({yearly['start_date']} ~ {yearly['end_date']})
+({start_of_year.isoformat()} ~ {today.isoformat()})
 ━━━━━━━━━━━━━━━━━━
 
-{pnl_emoji} 손익: {yearly['total_pnl']:+,.0f}원
+{pnl_emoji} 손익: {stats['total_pnl']:+,.0f}원
 
-거래 횟수: {yearly['total_trades']}회
-승/패: {yearly['wins']}/{yearly['losses']}
-승률: {yearly['win_rate']*100:.1f}%
-Profit Factor: {yearly['profit_factor']:.2f}
+거래 횟수: {stats['total_trades']}회
+승/패: {stats['wins']}/{stats['losses']}
+승률: {stats['win_rate']*100:.1f}%
+Profit Factor: {stats['profit_factor']:.2f}
 
-평균 수익: {yearly['avg_win']:+,.0f}원
-평균 손실: {yearly['avg_loss']:+,.0f}원
+평균 수익: {stats['avg_win']:+,.0f}원
+평균 손실: {stats['avg_loss']:+,.0f}원
 
 ⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 """
         self.send_message(chat_id, message)
 
-    def cmd_status(self, chat_id: str):
-        """봇 상태"""
-        # 포지션 확인
-        symbol = os.getenv("TRADING_SYMBOL", "KRW-BTC")
-        position = self.position_manager.get_position(symbol)
+    def cmd_overall_stats(self, chat_id: str):
+        """전체 통계"""
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
+        stats = self._calculate_stats(trades)
 
-        # 거래 허용 여부
-        trading_allowed, halt_reason = self.stats.is_trading_allowed()
+        # 기간별 간단 요약
+        today = date.today()
+        daily_stats = self._calculate_stats(self._filter_by_date_range(trades, today, today))
+        weekly_stats = self._calculate_stats(self._filter_by_date_range(trades, today - timedelta(days=today.weekday()), today))
+        monthly_stats = self._calculate_stats(self._filter_by_date_range(trades, today.replace(day=1), today))
 
-        position_text = "없음"
-        if position:
-            position_text = f"""
-진입가: {position.entry_price:,.0f}원
-수량: {position.quantity:.8f}
-진입 시간: {position.entry_time}
-추적손절: {'활성화' if position.trailing_activated else '비활성화'}
-"""
-
+        pnl_emoji = "📈" if stats["total_pnl"] >= 0 else "📉"
         message = f"""
-<b>🤖 coinet 봇 상태</b>
+<b>📊 기간별 거래 통계</b>
 ━━━━━━━━━━━━━━━━━━
 
-<b>종목:</b> {symbol}
-<b>모드:</b> {'DRY RUN' if os.getenv('DRY_RUN', 'true').lower() == 'true' else '실거래'}
+<b>📅 오늘</b>
+거래: {daily_stats['total_trades']}회 | 손익: {daily_stats['total_pnl']:+,.0f}원
+승률: {daily_stats['win_rate']*100:.1f}%
 
-<b>거래 상태:</b> {'✅ 가능' if trading_allowed else '🚫 중단'}
-{'' if trading_allowed else f'이유: {halt_reason}'}
+<b>📅 이번 주</b>
+거래: {weekly_stats['total_trades']}회 | 손익: {weekly_stats['total_pnl']:+,.0f}원
+승률: {weekly_stats['win_rate']*100:.1f}%
 
-<b>현재 포지션:</b>
-{position_text}
+<b>📅 이번 달</b>
+거래: {monthly_stats['total_trades']}회 | 손익: {monthly_stats['total_pnl']:+,.0f}원
+승률: {monthly_stats['win_rate']*100:.1f}%
+
+<b>📅 전체</b>
+거래: {stats['total_trades']}회 | 손익: {stats['total_pnl']:+,.0f}원
+승률: {stats['win_rate']*100:.1f}% | PF: {stats['profit_factor']:.2f}
 
 ⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 """
         self.send_message(chat_id, message)
 
+    # ========================================
+    # 차트
+    # ========================================
     def cmd_chart_pnl(self, chat_id: str):
         """누적 수익률 차트"""
-        trades = self.stats.all_trades
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
 
         if len(trades) < 2:
-            self.send_message(chat_id, "차트를 그리려면 최소 2건의 거래가 필요합니다.")
+            self.send_message(chat_id, "차트를 그리려면 최소 2건의 청산 거래가 필요합니다.")
             return
 
         # 데이터 준비
@@ -539,19 +643,24 @@ Profit Factor: {yearly['profit_factor']:.2f}
         running_total = 0
 
         for trade in trades:
-            trade_date = datetime.fromisoformat(trade.timestamp)
-            dates.append(trade_date)
-            running_total += trade.pnl
-            cumulative_pnl.append(running_total)
+            try:
+                trade_date = datetime.fromisoformat(trade.get("exit_time", ""))
+                dates.append(trade_date)
+                running_total += trade.get("pnl", 0)
+                cumulative_pnl.append(running_total)
+            except:
+                continue
+
+        if len(dates) < 2:
+            self.send_message(chat_id, "유효한 거래 데이터가 부족합니다.")
+            return
 
         # 차트 생성
         fig, ax = plt.subplots(figsize=(10, 6))
 
-        # 누적 수익 곡선
         ax.plot(dates, cumulative_pnl, 'b-', linewidth=2, marker='o', markersize=4)
         ax.axhline(y=0, color='gray', linestyle='--', alpha=0.5)
 
-        # 수익/손실 영역 색상
         ax.fill_between(dates, cumulative_pnl, 0,
                         where=[p >= 0 for p in cumulative_pnl],
                         color='green', alpha=0.3, label='수익')
@@ -565,30 +674,33 @@ Profit Factor: {yearly['profit_factor']:.2f}
         ax.legend()
         ax.grid(True, alpha=0.3)
 
-        # 날짜 형식
         ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d'))
         plt.xticks(rotation=45)
         plt.tight_layout()
 
-        # 이미지로 저장
         buf = io.BytesIO()
         plt.savefig(buf, format='png', dpi=100)
         plt.close()
 
-        # 전송
         caption = f"📈 누적 손익: {running_total:+,.0f}원 ({len(trades)}건 거래)"
         self.send_photo(chat_id, buf, caption)
 
     def cmd_chart_daily(self, chat_id: str):
         """일별 손익 막대그래프"""
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
+
         # 일별 데이터 집계
         daily_pnl = {}
-        for trade in self.stats.all_trades:
-            trade_date = datetime.fromisoformat(trade.timestamp).date()
-            date_str = trade_date.isoformat()
-            if date_str not in daily_pnl:
-                daily_pnl[date_str] = 0
-            daily_pnl[date_str] += trade.pnl
+        for trade in trades:
+            try:
+                trade_date = datetime.fromisoformat(trade.get("exit_time", "")).date()
+                date_str = trade_date.isoformat()
+                if date_str not in daily_pnl:
+                    daily_pnl[date_str] = 0
+                daily_pnl[date_str] += trade.get("pnl", 0)
+            except:
+                continue
 
         if len(daily_pnl) < 1:
             self.send_message(chat_id, "표시할 거래 데이터가 없습니다.")
@@ -598,8 +710,6 @@ Profit Factor: {yearly['profit_factor']:.2f}
         sorted_dates = sorted(daily_pnl.keys())
         dates = [datetime.fromisoformat(d) for d in sorted_dates]
         pnls = [daily_pnl[d] for d in sorted_dates]
-
-        # 색상 (수익: 초록, 손실: 빨강)
         colors = ['green' if p >= 0 else 'red' for p in pnls]
 
         # 차트 생성
@@ -627,9 +737,12 @@ Profit Factor: {yearly['profit_factor']:.2f}
 
     def cmd_chart_pie(self, chat_id: str):
         """승/패 비율 파이차트"""
-        overall = self.stats.get_overall_stats()
-        wins = overall['wins']
-        losses = overall['losses']
+        records = self._load_position_history()
+        trades = self._get_closed_trades(records)
+        stats = self._calculate_stats(trades)
+
+        wins = stats['wins']
+        losses = stats['losses']
 
         if wins + losses == 0:
             self.send_message(chat_id, "표시할 거래 데이터가 없습니다.")
@@ -651,7 +764,6 @@ Profit Factor: {yearly['profit_factor']:.2f}
 
         ax.set_title(f'승/패 비율 (총 {wins + losses}건)', fontsize=14, fontweight='bold')
 
-        # 범례
         ax.legend(
             [f'승리: {wins}건', f'패배: {losses}건'],
             loc='lower center',
@@ -668,6 +780,9 @@ Profit Factor: {yearly['profit_factor']:.2f}
         caption = f"📊 승률: {win_rate:.1f}% ({wins}승 {losses}패)"
         self.send_photo(chat_id, buf, caption)
 
+    # ========================================
+    # 봇 실행
+    # ========================================
     def run(self):
         """봇 실행 (폴링)"""
         print("[CommandBot] 명령어 대기 중... (Ctrl+C로 종료)")
