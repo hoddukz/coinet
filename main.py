@@ -1416,11 +1416,11 @@ def run_trading_cycle(
                             if result.success:
                                 print(f"[LONG_TRADE] side=BUY symbol={long_symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={long_final_amount:,.0f}")
 
-                                # P1-595: long_position_state 저장
+                                # P1-595: long_position_state 저장 (P1-622: entry_time 통일)
                                 long_position_state.save_position(
                                     symbol=long_symbol,
                                     entry_price=result.price,
-                                    opened_at=datetime.now(),
+                                    entry_time=datetime.now(),
                                     quantity=result.quantity,
                                     entry_reason=long_decision_reason,
                                     meta={"uuid_buy": result.uuid or "", "source": "LONG_ENGINE"},

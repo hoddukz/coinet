@@ -141,6 +141,7 @@ def save_position(
     entry_reason: str = "",
     limit_tp_uuid: str = None,
     limit_tp_price: float = 0,
+    meta: dict = None,
 ) -> bool:
     """
     포지션 상태 저장 (P1-553-R01 + P1-574 + P1-622)
@@ -156,6 +157,7 @@ def save_position(
         entry_reason: P1-574 진입 사유
         limit_tp_uuid: P1-622 지정가 익절 주문 UUID
         limit_tp_price: P1-622 지정가 익절 목표가
+        meta: 추가 메타데이터 (LONG과 통일)
 
     Returns:
         bool: 성공 여부
@@ -178,6 +180,7 @@ def save_position(
             "exit_reason": None,  # P1-574
             "last_update_at": now,  # P1-574
             "saved_at": now,
+            "meta": meta or {},  # P1-622: LONG과 스키마 통일
             # P1-622: 지정가 익절 주문 정보
             "limit_tp_uuid": limit_tp_uuid,
             "limit_tp_price": limit_tp_price,

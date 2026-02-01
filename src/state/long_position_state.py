@@ -27,13 +27,31 @@ from src.paths import get_state_path
 # 상태 파일 경로 (archive/state/long_position_state.json)
 STATE_FILE = get_state_path("long_position_state.json")
 
-# 스키마 버전
-SCHEMA_VERSION = 1
+# 스키마 버전 (P1-622: SHORT와 통일)
+SCHEMA_VERSION = 2
 
 
 def _ensure_data_dir():
     """state 디렉토리 존재 확인 (paths.py에서 자동 생성)"""
     pass  # get_state_path()에서 디렉토리 생성됨
+
+
+def _migrate_v1_to_v2(data: dict) -> dict:
+    """P1-622: v1 → v2 마이그레이션 (SHORT 스키마 통일)"""
+    data["version"] = 2
+    # opened_at → entry_time 변환
+    if "opened_at" in data and "entry_time" not in data:
+        data["entry_time"] = data.pop("opened_at")
+    # mode, opened_by 추가
+    data.setdefault("mode", "long")
+    data.setdefault("opened_by", "long")
+    # saved_at 추가
+    data.setdefault("saved_at", data.get("last_update_at", datetime.now().isoformat()))
+    # 지정가 익절 필드 추가 (향후 확장용)
+    data.setdefault("limit_tp_uuid", None)
+    data.setdefault("limit_tp_price", 0)
+    print(f"[LONG_STATE] migrated v1 -> v2")
+    return data
 
 
 def _backup_corrupt_file() -> str:
@@ -95,6 +113,15 @@ def load_position() -> Optional[dict]:
             print("[LONG_STATE] load invalid reason=missing_symbol")
             return None
 
+        # P1-622: 버전 체크 및 마이그레이션
+        version = data.get("version", 1)
+        if version < SCHEMA_VERSION:
+            if version == 1:
+                data = _migrate_v1_to_v2(data)
+            # 마이그레이션 후 저장
+            with open(STATE_FILE, "w", encoding="utf-8") as wf:
+                json.dump(data, wf, indent=2, ensure_ascii=False)
+
         # P1-608: status 필드 기본값 보장
         data.setdefault("status", "OPEN")
 
@@ -123,15 +150,33 @@ def load_position() -> Optional[dict]:
 def save_position(
     symbol: str,
     entry_price: float,
-    opened_at: datetime,
-    quantity: float,
+    entry_time: datetime = None,
+    quantity: float = 0,
     highest_price: float = 0.0,
     trailing_active: bool = False,
+    mode: str = "long",
     entry_reason: str = "",
     meta: dict = None,
+    limit_tp_uuid: str = None,
+    limit_tp_price: float = 0,
+    # 하위호환: opened_at 파라미터도 허용
+    opened_at: datetime = None,
 ) -> bool:
     """
-    포지션 상태 저장
+    포지션 상태 저장 (P1-622: SHORT 스키마 통일)
+
+    Args:
+        symbol: 심볼
+        entry_price: 진입가
+        entry_time: 진입시각 (또는 opened_at)
+        quantity: 수량
+        highest_price: 트레일링용 고점
+        trailing_active: 트레일링 활성화 여부
+        mode: 진입 모드 (long/ai)
+        entry_reason: 진입 사유
+        meta: 추가 메타데이터
+        limit_tp_uuid: 지정가 익절 주문 UUID
+        limit_tp_price: 지정가 익절 목표가
 
     Returns:
         bool: 성공 여부
@@ -140,22 +185,34 @@ def save_position(
         _ensure_data_dir()
         now = datetime.now().isoformat()
 
+        # 하위호환: opened_at → entry_time
+        if entry_time is None and opened_at is not None:
+            entry_time = opened_at
+        if entry_time is None:
+            entry_time = datetime.now()
+
         if highest_price <= 0:
             highest_price = entry_price
 
         data = {
             "version": SCHEMA_VERSION,
-            "status": "OPEN",
             "symbol": symbol,
             "entry_price": entry_price,
+            "entry_time": entry_time.isoformat() if isinstance(entry_time, datetime) else entry_time,
             "quantity": quantity,
-            "opened_at": opened_at.isoformat() if isinstance(opened_at, datetime) else opened_at,
             "highest_price": highest_price,
             "trailing_active": trailing_active,
+            "mode": mode,
+            "status": "OPEN",
+            "opened_by": mode,
             "entry_reason": entry_reason,
             "exit_reason": None,
             "last_update_at": now,
+            "saved_at": now,
             "meta": meta or {},
+            # P1-622: 지정가 익절 필드
+            "limit_tp_uuid": limit_tp_uuid,
+            "limit_tp_price": limit_tp_price,
         }
         # P1-603: 원자적 쓰기
         try:
@@ -166,7 +223,8 @@ def save_position(
             with open(STATE_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
 
-        print(f"[LONG_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}")
+        limit_info = f" limit_tp={limit_tp_price:,.0f}" if limit_tp_uuid else ""
+        print(f"[LONG_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}{limit_info}")
         return True
     except Exception as e:
         print(f"[LONG_STATE] save failed reason=exception error={e}")
@@ -244,7 +302,7 @@ def close_position(
                 "entry_price": entry_price,
                 "exit_price": exit_price,
                 "quantity": quantity,
-                "entry_time": data.get("opened_at", ""),
+                "entry_time": data.get("entry_time") or data.get("opened_at", ""),  # 하위호환
                 "exit_time": datetime.now().isoformat(),
                 "exit_reason": reason,
                 "pnl_pct": round(pnl_pct, 4),
@@ -459,7 +517,7 @@ def reconcile_position(
             save_position(
                 symbol=actual_symbol,
                 entry_price=actual_avg_price,
-                opened_at=datetime.now(),
+                entry_time=datetime.now(),
                 quantity=actual_qty,
                 entry_reason="reconcile_adopted",
             )
