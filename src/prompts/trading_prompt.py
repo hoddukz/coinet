@@ -165,6 +165,7 @@ def _get_short_trading_prompt(context: "MarketContext") -> str:
     "allocation": 0.0 ~ 1.0,
     "use_reserve": true | false,
     "reserve_allocation": 0.0 ~ 0.15,
+    "expected_gain_pct": 0.0 ~ 0.20,
     "reason": "판단 이유 (한 문장)",
     "stop_loss": 손절가 (선택),
     "take_profit": 익절가 (선택),
@@ -177,11 +178,13 @@ def _get_short_trading_prompt(context: "MarketContext") -> str:
 - allocation: 가용 예산의 몇 %를 투입할지 (0.0~1.0, 예: 0.5 = 50%)
 - use_reserve: 예비자금 사용 여부 (확신도 80% 이상일 때만 true)
 - reserve_allocation: 예비자금의 몇 %를 추가 투입할지 (최대 0.15 = 15%)
+- expected_gain_pct: BUY 시 예상 상승폭 (0.0~0.20, 예: 0.035 = 3.5% 상승 예상) - 익절가 설정용
 
 **주의사항:**
 - 확신이 없으면 HOLD를 선택하세요
 - allocation은 리스크에 비례하여 조절 (높은 확신 = 높은 allocation)
 - 예비자금은 80% 이상 확신일 때만 사용 가능
+- BUY 판단 시 expected_gain_pct를 반드시 제공 (현재가 대비 예상 상승폭)
 """
     return prompt
 
@@ -291,6 +294,7 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
     "allocation": 0.0 ~ 1.0,
     "use_reserve": true | false,
     "reserve_allocation": 0.0 ~ 0.15,
+    "expected_gain_pct": 0.0 ~ 0.20,
     "reason": "판단 이유 (한 문장)",
     "stop_loss": 손절가 (선택),
     "take_profit": 익절가 (선택),
@@ -303,6 +307,7 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
 - allocation: 가용 예산의 몇 %를 투입할지 (0.0~1.0, 예: 0.5 = 50%)
 - use_reserve: 예비자금 사용 여부 (확신도 80% 이상일 때만 true)
 - reserve_allocation: 예비자금의 몇 %를 추가 투입할지 (최대 0.15 = 15%)
+- expected_gain_pct: BUY 시 예상 상승폭 (0.0~0.20, 예: 0.035 = 3.5% 상승 예상) - 익절가 설정용
 
 **주의사항:**
 - LONG 전략에서 BUY = 장기 보유 목적 매수
@@ -310,6 +315,7 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
 - 확신이 없으면 반드시 HOLD를 선택하세요
 - 장기 투자이므로 보수적으로 판단하세요
 - 높은 확신일수록 allocation을 높게, 낮은 확신이면 낮게 설정
+- BUY 판단 시 expected_gain_pct를 반드시 제공 (현재가 대비 예상 상승폭)
 """
     return prompt
 

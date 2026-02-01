@@ -172,6 +172,15 @@ class ShortEngine:
         # 현재 포지션 (메모리)
         self._position: Optional[ShortPosition] = None
 
+        # P1-622: 지정가 익절 주문 관리
+        self._limit_tp_uuid: Optional[str] = None  # 지정가 익절 주문 UUID
+        self._limit_tp_price: float = 0  # 익절 목표가
+        # P1-622: AI 익절 설정값
+        self.ai_tp_min_pct = self._parse_float("SHORT_AI_TP_MIN_PCT", 0.01)  # 최소 1%
+        self.ai_tp_max_pct = self._parse_float("SHORT_AI_TP_MAX_PCT", 0.15)  # 최대 15%
+        self.ai_tp_expire_min = self._parse_int("SHORT_AI_TP_EXPIRE_MIN", 180)  # 만료 180분
+        self.ai_tp_fallback = os.getenv("SHORT_AI_TP_FALLBACK", "cancel").lower()
+
         # 상태 파일에서 포지션 복구
         self._load_position_from_state()
 
@@ -252,6 +261,11 @@ class ShortEngine:
                     highest_price=data.get("highest_price", data["entry_price"]),
                     trailing_active=data.get("trailing_active", False),
                 )
+                # P1-622: 지정가 익절 주문 정보 복구
+                self._limit_tp_uuid = data.get("limit_tp_uuid")
+                self._limit_tp_price = data.get("limit_tp_price", 0)
+                if self._limit_tp_uuid:
+                    print(f"[SHORT_ENGINE] limit_tp_restored uuid={self._limit_tp_uuid} price={self._limit_tp_price:,.0f}")
                 print(f"[SHORT_ENGINE] position_restored symbol={self._position.symbol}")
             except Exception as e:
                 print(f"[SHORT_ENGINE][WARN] position restore failed: {e}")
@@ -872,13 +886,21 @@ class ShortEngine:
         print(f"[SHORT][ENTRY] mode={self.entry_mode}")
         return self._position
 
-    def close_position(self, reason: ExitReason) -> Optional[ShortPosition]:
-        """포지션 청산 (P1-584: clear_position에 사유 전달)"""
+    def close_position(self, reason: ExitReason, trader=None) -> Optional[ShortPosition]:
+        """포지션 청산 (P1-584: clear_position에 사유 전달, P1-622: 지정가 취소)"""
         if not self._position:
             return None
         closed = self._position
+
+        # P1-622: 지정가 익절 주문이 있으면 취소
+        if self._limit_tp_uuid and trader:
+            self.cancel_limit_order(trader)
+
         print(f"[SHORT_ENGINE] position_closed symbol={closed.symbol} reason={reason.value}")
         self._position = None
+        # P1-622: 지정가 상태 초기화
+        self._limit_tp_uuid = None
+        self._limit_tp_price = 0
         # P1-584 R4: 상태 파일 삭제 시 사유 기록
         short_position_state.clear_position(reason=f"closed_{reason.value}")
         return closed
@@ -887,3 +909,176 @@ class ShortEngine:
         """트레일링용 고점 업데이트"""
         if self._position and current_price > self._position.highest_price:
             self._position.highest_price = current_price
+
+    # ========================================
+    # P1-622: 지정가 익절 주문 관리
+    # ========================================
+    def register_limit_take_profit(
+        self,
+        trader,
+        symbol: str,
+        quantity: float,
+        target_price: float,
+    ) -> Optional[str]:
+        """
+        P1-622: 지정가 익절 주문 등록
+
+        Args:
+            trader: Trader 인스턴스
+            symbol: 종목 심볼
+            quantity: 매도 수량
+            target_price: 익절 목표가
+
+        Returns:
+            Optional[str]: 주문 UUID (성공 시) 또는 None (실패 시)
+        """
+        if not self._position:
+            print("[SHORT_LIMIT_TP][WARN] no position to register limit order")
+            return None
+
+        try:
+            # 지정가 매도 주문 실행
+            result = trader.execute_limit_sell(symbol, target_price, quantity)
+
+            if result.success and result.uuid:
+                self._limit_tp_uuid = result.uuid
+                self._limit_tp_price = target_price
+
+                # PendingOrderManager에 등록
+                from src.orders.pending_orders import get_pending_order_manager
+                pending_manager = get_pending_order_manager()
+                pending_manager.add_order(
+                    uuid=result.uuid,
+                    symbol=symbol,
+                    side="SELL",
+                    price=target_price,
+                    quantity=quantity,
+                    expire_minutes=self.ai_tp_expire_min,
+                    fallback=self.ai_tp_fallback,
+                    track="SHORT",
+                    metadata={"type": "limit_take_profit", "entry_price": self._position.entry_price},
+                )
+
+                # 상태 파일에 지정가 정보 저장
+                short_position_state.save_position(
+                    symbol=self._position.symbol,
+                    entry_price=self._position.entry_price,
+                    entry_time=self._position.entry_time,
+                    quantity=self._position.quantity,
+                    highest_price=self._position.highest_price,
+                    trailing_active=self._position.trailing_active,
+                    mode=self.entry_mode,
+                    limit_tp_uuid=result.uuid,
+                    limit_tp_price=target_price,
+                )
+
+                print(f"[SHORT_LIMIT_TP] REGISTERED uuid={result.uuid} target={target_price:,.0f}")
+                return result.uuid
+            else:
+                print(f"[SHORT_LIMIT_TP][WARN] order failed: {result.message}")
+                return None
+
+        except Exception as e:
+            print(f"[SHORT_LIMIT_TP][ERROR] {e}")
+            return None
+
+    def check_limit_order_fill(self, trader) -> Tuple[bool, float]:
+        """
+        P1-622: 지정가 체결 확인
+
+        Returns:
+            Tuple[bool, float]: (체결 여부, 체결가)
+        """
+        if not self._limit_tp_uuid:
+            return False, 0
+
+        try:
+            status = trader.get_order_status(self._limit_tp_uuid)
+
+            if not status.success:
+                print(f"[SHORT_LIMIT_TP][WARN] status check failed: {status.message}")
+                return False, 0
+
+            # 체결 완료 확인
+            if status.state == "done":
+                avg_price = status.avg_price if status.avg_price > 0 else self._limit_tp_price
+                print(f"[SHORT_LIMIT_TP] FILLED uuid={self._limit_tp_uuid} price={avg_price:,.0f}")
+
+                # PendingOrderManager 업데이트
+                from src.orders.pending_orders import get_pending_order_manager
+                pending_manager = get_pending_order_manager()
+                pending_manager.mark_as_done(self._limit_tp_uuid, status.executed_volume)
+
+                return True, avg_price
+
+            # 부분 체결 로그
+            if status.executed_volume > 0:
+                print(f"[SHORT_LIMIT_TP] PARTIAL uuid={self._limit_tp_uuid} executed={status.executed_volume:.8f} remaining={status.remaining_volume:.8f}")
+
+            return False, 0
+
+        except Exception as e:
+            print(f"[SHORT_LIMIT_TP][ERROR] check_fill: {e}")
+            return False, 0
+
+    def cancel_limit_order(self, trader) -> bool:
+        """
+        P1-622: 지정가 주문 취소
+
+        Returns:
+            bool: 취소 성공 여부
+        """
+        if not self._limit_tp_uuid:
+            return True  # 취소할 주문 없음
+
+        try:
+            success, msg = trader.cancel_order(self._limit_tp_uuid)
+
+            if success:
+                print(f"[SHORT_LIMIT_TP] CANCELLED uuid={self._limit_tp_uuid}")
+
+                # PendingOrderManager 업데이트
+                from src.orders.pending_orders import get_pending_order_manager
+                pending_manager = get_pending_order_manager()
+                pending_manager.mark_as_cancelled(self._limit_tp_uuid)
+
+                self._limit_tp_uuid = None
+                self._limit_tp_price = 0
+                return True
+            else:
+                print(f"[SHORT_LIMIT_TP][WARN] cancel failed: {msg}")
+                return False
+
+        except Exception as e:
+            print(f"[SHORT_LIMIT_TP][ERROR] cancel: {e}")
+            return False
+
+    def get_limit_tp_info(self) -> dict:
+        """P1-622: 지정가 익절 주문 정보 반환"""
+        return {
+            "uuid": self._limit_tp_uuid,
+            "price": self._limit_tp_price,
+            "has_order": self._limit_tp_uuid is not None,
+        }
+
+    def calculate_target_price(self, entry_price: float, expected_gain_pct: Optional[float]) -> float:
+        """
+        P1-622: 익절 목표가 계산
+
+        Args:
+            entry_price: 진입가
+            expected_gain_pct: AI 예측 상승률 (None이면 tp_pct 사용)
+
+        Returns:
+            float: 익절 목표가
+        """
+        if expected_gain_pct is not None:
+            # AI 예측값 클램프
+            clamped_pct = max(self.ai_tp_min_pct, min(self.ai_tp_max_pct, expected_gain_pct))
+            target = entry_price * (1 + clamped_pct)
+            print(f"[SHORT_LIMIT_TP] target_price using AI: entry={entry_price:,.0f} gain={clamped_pct:.2%} target={target:,.0f}")
+        else:
+            # 폴백: 기존 tp_pct 사용
+            target = entry_price * (1 + self.tp_pct)
+            print(f"[SHORT_LIMIT_TP] target_price using tp_pct: entry={entry_price:,.0f} gain={self.tp_pct:.2%} target={target:,.0f}")
+        return target

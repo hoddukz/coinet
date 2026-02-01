@@ -60,11 +60,14 @@ class TradingDecision:
     fallback: str = "cancel"  # 만료 시 처리: "market" | "cancel"
     # P1-610 Phase5: 미래 계획 주문
     planned_orders: Optional[List[PlannedOrder]] = None
+    # P1-622: AI 예측 상승률 (0.0~0.20, 예: 0.035 = 3.5%)
+    expected_gain_pct: Optional[float] = None
 
     def __str__(self):
         reserve_info = f", 예비자금 {self.reserve_allocation:.0%}" if self.use_reserve else ""
         price_info = f", 지정가 {self.target_price:,.0f}" if self.price_type == "limit" and self.target_price else ""
-        return f"[{self.action.value}] {self.symbol} (확신도: {self.confidence:.0%}, 배분: {self.allocation:.0%}{reserve_info}{price_info}) - {self.reason}"
+        gain_info = f", 예상상승 {self.expected_gain_pct:.1%}" if self.expected_gain_pct else ""
+        return f"[{self.action.value}] {self.symbol} (확신도: {self.confidence:.0%}, 배분: {self.allocation:.0%}{reserve_info}{price_info}{gain_info}) - {self.reason}"
 
     @property
     def is_limit_order(self) -> bool:
@@ -342,6 +345,15 @@ class AIProvider(ABC):
                         reason=po.get("reason", ""),
                     ))
 
+        # P1-622: AI 예측 상승률 파싱 (0~20% 클램프)
+        expected_gain_pct = data.get("expected_gain_pct")
+        if expected_gain_pct is not None:
+            try:
+                expected_gain_pct = float(expected_gain_pct)
+                expected_gain_pct = max(0.0, min(0.20, expected_gain_pct))  # 0~20% 클램프
+            except (ValueError, TypeError):
+                expected_gain_pct = None
+
         return TradingDecision(
             action=action,
             symbol=data.get("symbol", symbol),
@@ -360,4 +372,5 @@ class AIProvider(ABC):
             expire_minutes=expire_minutes,
             fallback=fallback,
             planned_orders=planned_orders,
+            expected_gain_pct=expected_gain_pct,
         )

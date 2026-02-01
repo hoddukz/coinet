@@ -139,9 +139,11 @@ def save_position(
     trailing_active: bool = False,
     mode: str = "rule",
     entry_reason: str = "",
+    limit_tp_uuid: str = None,
+    limit_tp_price: float = 0,
 ) -> bool:
     """
-    포지션 상태 저장 (P1-553-R01 + P1-574)
+    포지션 상태 저장 (P1-553-R01 + P1-574 + P1-622)
 
     Args:
         symbol: 심볼
@@ -152,6 +154,8 @@ def save_position(
         trailing_active: 트레일링 활성화 여부
         mode: 진입 모드 (rule/ai)
         entry_reason: P1-574 진입 사유
+        limit_tp_uuid: P1-622 지정가 익절 주문 UUID
+        limit_tp_price: P1-622 지정가 익절 목표가
 
     Returns:
         bool: 성공 여부
@@ -174,11 +178,15 @@ def save_position(
             "exit_reason": None,  # P1-574
             "last_update_at": now,  # P1-574
             "saved_at": now,
+            # P1-622: 지정가 익절 주문 정보
+            "limit_tp_uuid": limit_tp_uuid,
+            "limit_tp_price": limit_tp_price,
         }
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         # P1-584 R4: 표준 로그
-        print(f"[SHORT_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}")
+        limit_info = f" limit_tp={limit_tp_price:,.0f}" if limit_tp_uuid else ""
+        print(f"[SHORT_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}{limit_info}")
         return True
     except Exception as e:
         print(f"[SHORT_STATE] save failed reason=exception error={e}")

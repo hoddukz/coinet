@@ -1627,6 +1627,67 @@ def run_trading_cycle(
 
         # 포지션 보유 중이면 청산 조건 체크
         if short_engine.has_position():
+            # P1-622: 지정가 익절 체결 확인 (최우선)
+            limit_tp_info = short_engine.get_limit_tp_info()
+            if limit_tp_info["has_order"]:
+                limit_filled, limit_fill_price = short_engine.check_limit_order_fill(trader)
+                if limit_filled:
+                    # 지정가 익절 체결 완료 → 포지션 청산 처리
+                    pos = short_engine.get_position()
+                    if pos:
+                        pnl = (limit_fill_price - pos.entry_price) * pos.quantity
+                        pnl_pct = (limit_fill_price - pos.entry_price) / pos.entry_price * 100
+                        print(f"\n[SHORT_LIMIT_TP] 지정가 익절 체결!")
+                        print(f"✅ 청산 완료: {pos.quantity:.8f} @ {limit_fill_price:,.0f}원")
+                        print(f"💵 손익: {pnl:+,.0f}원 ({pnl_pct:+.2f}%)")
+                        print(f"[SHORT_TRADE] side=LIMIT_SELL symbol={pos.symbol} qty={pos.quantity:.8f} price={limit_fill_price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f}")
+
+                        # 포지션 청산 처리
+                        short_engine.close_position(ShortExitReason.TAKE_PROFIT, trader=trader)
+
+                        # 멀티 포지션 매니저 정리
+                        multi_pos = get_position_by_symbol("SHORT", pos.symbol)
+                        if multi_pos:
+                            close_multi_position(
+                                track="SHORT",
+                                position_id=multi_pos.id,
+                                exit_price=limit_fill_price,
+                                exit_quantity=pos.quantity,
+                                reason="limit_take_profit",
+                            )
+                            print(f"[SHORT_MULTI] closed id={multi_pos.id} symbol={pos.symbol}")
+
+                        # 거래 기록
+                        trading_stats.record_trade(
+                            symbol=pos.symbol,
+                            entry_price=pos.entry_price,
+                            exit_price=limit_fill_price,
+                            quantity=pos.quantity,
+                            exit_reason="limit_take_profit",
+                        )
+
+                        # SHORT 청산 기록
+                        holding_minutes = (datetime.now() - pos.entry_time).total_seconds() / 60
+                        trading_stats.record_short_exit(pnl, holding_minutes)
+
+                        if notifier:
+                            notifier.send_trade_alert(
+                                action="SELL",
+                                symbol=pos.symbol,
+                                price=limit_fill_price,
+                                quantity=pos.quantity,
+                                amount=limit_fill_price * pos.quantity,
+                                reason="[SHORT_ENGINE] limit_take_profit",
+                                pnl=pnl,
+                                pnl_pct=pnl_pct,
+                            )
+
+                        _cycle_summary["exit"] = "LIMIT_TP"
+                        _cycle_summary["reason"] = "limit_take_profit"
+                        _cycle_summary["pos"] = "CLOSED"
+                        _print_cycle_summary()
+                        return  # 지정가 익절 체결 완료, 사이클 종료
+
             # P1-605: 크로스 심볼 가드 - state 심볼과 사이클 심볼이 다르면 EXIT 스킵
             pos_for_guard = short_engine.get_position()
             if pos_for_guard and pos_for_guard.symbol != symbol:
@@ -1651,6 +1712,12 @@ def run_trading_cycle(
                 if pos and sell_qty > 0:
                     print(f"🔴 SHORT 엔진 청산 실행: {sell_qty:.8f}")
 
+                    # P1-622: 지정가 익절 주문이 있으면 취소 (시장가 청산 전)
+                    limit_tp_info = short_engine.get_limit_tp_info()
+                    if limit_tp_info["has_order"]:
+                        print(f"[SHORT_LIMIT_TP] 시장가 청산 전 지정가 취소")
+                        short_engine.cancel_limit_order(trader)
+
                     # P1-608: CLOSING 상태 전환 (매도 주문 전)
                     short_position_state.set_closing(reason=exit_reason.value)
 
@@ -1671,7 +1738,7 @@ def run_trading_cycle(
                         print(f"[SHORT_TRADE] side=SELL symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f} fee={fee:.0f}")
 
                         # 엔진 포지션 정리 (P1-584: SHORT SSOT는 short_engine만)
-                        short_engine.close_position(exit_reason)
+                        short_engine.close_position(exit_reason, trader=trader)
 
                         # P1-614: 멀티 포지션 매니저에서도 포지션 정리
                         multi_pos = get_position_by_symbol("SHORT", symbol)
@@ -1889,6 +1956,22 @@ def run_trading_cycle(
                 # P1-584: SHORT 포지션 기록 (SSOT는 short_engine만)
                 # position_manager는 SHORT 관리 안함
                 short_engine.open_position(symbol, result.price, result.quantity)
+
+                # P1-622: 지정가 익절 주문 등록
+                target_price = short_engine.calculate_target_price(
+                    entry_price=result.price,
+                    expected_gain_pct=decision.expected_gain_pct,
+                )
+                limit_uuid = short_engine.register_limit_take_profit(
+                    trader=trader,
+                    symbol=symbol,
+                    quantity=result.quantity,
+                    target_price=target_price,
+                )
+                if limit_uuid:
+                    print(f"[SHORT_LIMIT_TP] 지정가 익절 등록 완료: target={target_price:,.0f}원")
+                else:
+                    print(f"[SHORT_LIMIT_TP][WARN] 지정가 익절 등록 실패 - 기존 로직으로 폴백")
 
                 # P1-610: 멀티 포지션 매니저에도 기록
                 record_position_opened(
