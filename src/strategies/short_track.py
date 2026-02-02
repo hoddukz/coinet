@@ -675,6 +675,21 @@ class ShortEngine:
             return False, 0, "sell_retry_pending"
 
         # ========================================
+        # Phase 3B LIVE: 가드레일 체크
+        # ========================================
+        try:
+            from src.state import short_guardrail_state
+            guardrail_pass, guardrail_reason = short_guardrail_state.check_guardrails(
+                capital=self.order_krw * 5  # 추정 자본금 (order_krw * 5회분)
+            )
+            if not guardrail_pass:
+                print(f"[SHORT_ENTRY] decision=SKIP reason=guardrail_{guardrail_reason}")
+                return False, 0, f"guardrail_reject: {guardrail_reason}"
+        except Exception as e:
+            print(f"[SHORT_ENTRY][WARN] guardrail check failed: {e}")
+            # 가드레일 체크 실패 시 안전하게 진입 허용 (전략 로직 우선)
+
+        # ========================================
         # P1-565: 진입 가드 체크
         # ========================================
         print(f"[SHORT_ENTRY][GUARD] checking entry guards...")
@@ -972,8 +987,17 @@ class ShortEngine:
         symbol: str,
         entry_price: float,
         quantity: float,
+        entry_meta: dict = None,  # Phase 3B LIVE: 진입 시 기록용 메타데이터
     ) -> ShortPosition:
-        """포지션 오픈"""
+        """
+        포지션 오픈
+
+        Phase 3B LIVE: entry_meta에 기록할 정보 예시:
+          - rsi: 진입 시 RSI 값
+          - rsi_slope: RSI 기울기 (curr - prev)
+          - expected_gain_pct: AI 예측 상승률
+          - target_tp_price: 목표가
+        """
         entry_time = datetime.now()
         self._position = ShortPosition(
             symbol=symbol,
@@ -996,11 +1020,16 @@ class ShortEngine:
             trailing_active=False,
             breakeven_guard_active=False,  # Phase 1.2
             mode=self.entry_mode,
+            meta=entry_meta,  # Phase 3B LIVE: 메타데이터 저장
         )
         print(f"[SHORT][ENTRY] symbol={symbol}")
         print(f"[SHORT][ENTRY] price={entry_price:,.0f}")
         print(f"[SHORT][ENTRY] qty={quantity:.8f}")
         print(f"[SHORT][ENTRY] mode={self.entry_mode}")
+        # Phase 3B LIVE: 메타데이터 로그
+        if entry_meta:
+            meta_str = " ".join([f"{k}={v}" for k, v in entry_meta.items() if v is not None])
+            print(f"[SHORT][ENTRY] meta: {meta_str}")
         return self._position
 
     def close_position(self, reason: ExitReason, trader=None) -> Optional[ShortPosition]:

@@ -1962,7 +1962,15 @@ def run_trading_cycle(
 
                 # P1-584: SHORT 포지션 기록 (SSOT는 short_engine만)
                 # position_manager는 SHORT 관리 안함
-                short_engine.open_position(symbol, result.price, result.quantity)
+                # Phase 3B LIVE: 진입 메타데이터 (Phase 4 분석 재료)
+                entry_meta = {
+                    "rsi": indicators.get('RSI'),
+                    "rsi_slope": None,  # TODO: ohlcv_cache 연동 시 추가
+                    "expected_gain_pct": decision.expected_gain_pct,
+                    "ai_confidence": decision.confidence,
+                    "volatility_pct": volatility_pct,
+                }
+                short_engine.open_position(symbol, result.price, result.quantity, entry_meta=entry_meta)
 
                 # P1-622: 지정가 익절 주문 등록
                 target_price = short_engine.calculate_target_price(
@@ -2245,7 +2253,15 @@ def run_trading_cycle(
 
             # P1-553: SHORT 엔진 포지션 등록
             if short_engine.enabled:
-                short_engine.open_position(symbol, result.price, result.quantity)
+                # Phase 3B LIVE: 진입 메타데이터 (Phase 4 분석 재료)
+                entry_meta = {
+                    "rsi": indicators.get('RSI'),
+                    "rsi_slope": None,  # TODO: ohlcv_cache 연동 시 추가
+                    "expected_gain_pct": getattr(decision, 'expected_gain_pct', None),
+                    "ai_confidence": decision.confidence if decision.confidence else None,
+                    "volatility_pct": volatility_pct,
+                }
+                short_engine.open_position(symbol, result.price, result.quantity, entry_meta=entry_meta)
 
             logger.log_trade_execution("BUY", symbol, result.price, result.quantity, amount, True)
             # 텔레그램 알림

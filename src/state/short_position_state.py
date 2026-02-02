@@ -271,6 +271,13 @@ def close_position(
             # P1-619: pnl 절대금액 계산 (원화)
             pnl = (exit_price - entry_price) * quantity if entry_price > 0 and exit_price > 0 else 0
 
+            # Phase 3B LIVE: MFE (Maximum Favorable Excursion) 계산
+            highest_price = data.get("highest_price", entry_price)
+            mfe_pct = ((highest_price - entry_price) / entry_price * 100) if entry_price > 0 else 0
+
+            # Phase 3B LIVE: 진입 시 메타데이터 가져오기
+            entry_meta = data.get("meta", {})
+
             history_record = {
                 "track": "SHORT",
                 "symbol": data.get("symbol"),
@@ -283,6 +290,12 @@ def close_position(
                 "pnl_pct": round(pnl_pct, 4),
                 "pnl": round(pnl, 0),  # P1-619: 절대금액
                 "entry_reason": data.get("entry_reason", ""),
+                # Phase 3B LIVE: 분석용 추가 필드
+                "mfe_pct": round(mfe_pct, 4),  # 최고 수익률 (고점 기준)
+                "highest_price": highest_price,  # 보유 중 최고가
+                "entry_rsi": entry_meta.get("rsi"),  # 진입 시 RSI
+                "entry_rsi_slope": entry_meta.get("rsi_slope"),  # RSI 기울기
+                "target_tp_pct": entry_meta.get("expected_gain_pct"),  # 목표 익절%
             }
 
             try:
@@ -290,6 +303,16 @@ def close_position(
                 append_history(history_record)
             except Exception as e:
                 print(f"[SHORT_STATE][WARN] history append failed error={e}")
+
+            # Phase 3B LIVE: 가드레일 기록
+            try:
+                from src.state import short_guardrail_state
+                short_guardrail_state.record_trade_result(
+                    pnl=round(pnl, 0),
+                    exit_reason=reason,
+                )
+            except Exception as e:
+                print(f"[SHORT_STATE][WARN] guardrail record failed error={e}")
 
         # state 파일 삭제
         if os.path.exists(STATE_FILE):
