@@ -24,11 +24,24 @@ sys.path.insert(0, PROJECT_ROOT)
 ARCHIVE_DIR = os.getenv("ARCHIVE_DIR", "archive")
 STATE_DIR = os.path.join(ARCHIVE_DIR, "state")
 DB_DIR = os.path.join(ARCHIVE_DIR, "db")
+LOGS_DIR = os.path.join(ARCHIVE_DIR, "logs")
 
 GUARDRAIL_FILE = os.path.join(STATE_DIR, "short_guardrail_state.json")
 HISTORY_FILE = os.path.join(DB_DIR, "position_history.json")
+MONITOR_LOG_FILE = os.path.join(LOGS_DIR, "live_monitor.log")
 
 KST = timezone(timedelta(hours=9))
+
+
+def log_to_file(message: str):
+    """로그 파일에 기록"""
+    try:
+        os.makedirs(LOGS_DIR, exist_ok=True)
+        timestamp = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+        with open(MONITOR_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"\n[{timestamp}]\n{message}\n")
+    except Exception as e:
+        print(f"[WARN] 로그 파일 기록 실패: {e}")
 
 
 def load_json(path: str) -> dict:
@@ -131,6 +144,7 @@ def daily_report():
 
     message = "\n".join(lines)
     print(message)
+    log_to_file(message)
     send_telegram(message)
 
 
@@ -191,10 +205,13 @@ def check_risk():
     if alerts:
         message = "🚨 LIVE 위험 신호 감지\n\n" + "\n".join(alerts)
         print(message)
+        log_to_file(message)
         send_telegram(message)
         return False
     else:
-        print("✅ 위험 신호 없음")
+        message = "✅ 위험 신호 없음"
+        print(message)
+        log_to_file(message)
         return True
 
 
@@ -275,6 +292,7 @@ def phase4_analysis():
 
     message = "\n".join(lines)
     print(message)
+    log_to_file(message)
     send_telegram(message)
 
 
