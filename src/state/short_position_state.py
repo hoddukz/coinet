@@ -137,6 +137,7 @@ def save_position(
     quantity: float,
     highest_price: float = 0.0,
     trailing_active: bool = False,
+    breakeven_guard_active: bool = False,  # Phase 1.2
     mode: str = "rule",
     entry_reason: str = "",
     limit_tp_uuid: str = None,
@@ -144,7 +145,7 @@ def save_position(
     meta: dict = None,
 ) -> bool:
     """
-    포지션 상태 저장 (P1-553-R01 + P1-574 + P1-622)
+    포지션 상태 저장 (P1-553-R01 + P1-574 + P1-622 + Phase 1.2)
 
     Args:
         symbol: 심볼
@@ -153,6 +154,7 @@ def save_position(
         quantity: 수량
         highest_price: 트레일링용 고점
         trailing_active: 트레일링 활성화 여부
+        breakeven_guard_active: Phase 1.2 본절 가드 활성화 여부
         mode: 진입 모드 (rule/ai)
         entry_reason: P1-574 진입 사유
         limit_tp_uuid: P1-622 지정가 익절 주문 UUID
@@ -173,6 +175,7 @@ def save_position(
             "quantity": quantity,
             "highest_price": highest_price,
             "trailing_active": trailing_active,
+            "breakeven_guard_active": breakeven_guard_active,  # Phase 1.2
             "mode": mode,
             "status": "OPEN",
             "opened_by": mode,  # P1-574
@@ -189,7 +192,8 @@ def save_position(
             json.dump(data, f, indent=2, ensure_ascii=False)
         # P1-584 R4: 표준 로그
         limit_info = f" limit_tp={limit_tp_price:,.0f}" if limit_tp_uuid else ""
-        print(f"[SHORT_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}{limit_info}")
+        be_info = " be_guard=ON" if breakeven_guard_active else ""
+        print(f"[SHORT_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}{limit_info}{be_info}")
         return True
     except Exception as e:
         print(f"[SHORT_STATE] save failed reason=exception error={e}")

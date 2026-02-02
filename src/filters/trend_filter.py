@@ -1,0 +1,184 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/filters/trend_filter.py
+
+"""
+Phase 1: BTC 추세 필터 (하락장 브레이크)
+
+목적:
+- BTC가 하락 추세일 때 신규 진입 차단
+- 청산(손절/익절/트레일링)은 항상 허용
+
+상태:
+- ALLOW: 진입 허용
+- BLOCK: 진입 차단
+- WARMUP: 재개 조건 확인 중 (히스테리시스)
+
+사용법:
+    from src.filters import trend_filter_daily, trend_filter_4h, TrendFilterState
+
+    # LONG 진입 전
+    state = trend_filter_daily.evaluate()
+    if state != TrendFilterState.ALLOW:
+        return  # 진입 차단
+
+    # SHORT 진입 전
+    state = trend_filter_4h.evaluate()
+    if state != TrendFilterState.ALLOW:
+        return  # 진입 차단
+
+환경변수:
+    TREND_FILTER_ENABLED: 필터 ON/OFF (기본: true)
+    TREND_FILTER_CONFIRM_N: 히스테리시스 확인 횟수 (기본: 2)
+"""
+
+import os
+from enum import Enum
+from typing import Optional
+
+import pandas as pd
+
+from .ohlcv_cache import ohlcv_cache
+
+
+class TrendFilterState(Enum):
+    """추세 필터 상태"""
+    ALLOW = "allow"      # 진입 허용
+    BLOCK = "block"      # 진입 차단
+    WARMUP = "warmup"    # 재개 조건 확인 중
+
+
+class TrendFilter:
+    """
+    BTC 추세 필터
+
+    MA20 >= MA60 이면 상승 추세로 판단
+    히스테리시스: 연속 N회 확인 후 ALLOW
+    """
+
+    def __init__(
+        self,
+        timeframe: str,
+        name: str = "",
+    ):
+        """
+        Args:
+            timeframe: 봉 타입 (day, minute240 등)
+            name: 필터 이름 (로그용)
+        """
+        self.timeframe = timeframe
+        self.name = name or f"trend_{timeframe}"
+
+        # 환경변수에서 설정 로드
+        self.enabled = os.getenv("TREND_FILTER_ENABLED", "true").lower() == "true"
+        self.confirm_n = int(os.getenv("TREND_FILTER_CONFIRM_N", "2"))
+
+        # 상태
+        self._confirm_count = 0
+        self._last_state = TrendFilterState.BLOCK
+        self._last_ma20 = 0.0
+        self._last_ma60 = 0.0
+        self._last_ratio = 0.0
+
+    def evaluate(self, symbol: str = "KRW-BTC") -> TrendFilterState:
+        """
+        추세 판단 + 히스테리시스 적용
+
+        Args:
+            symbol: 기준 심볼 (기본: KRW-BTC)
+
+        Returns:
+            TrendFilterState: ALLOW/BLOCK/WARMUP
+        """
+        # 필터 비활성화 시 항상 ALLOW
+        if not self.enabled:
+            return TrendFilterState.ALLOW
+
+        # OHLCV 데이터 조회 (캐시 적용)
+        df = ohlcv_cache.get(symbol, self.timeframe, count=70)
+
+        if df is None or len(df) < 60:
+            print(f"[TREND_FILTER] {self.name} data_insufficient symbol={symbol}")
+            # 데이터 부족 시 안전하게 BLOCK
+            self._last_state = TrendFilterState.BLOCK
+            return self._last_state
+
+        # MA 계산
+        ma20 = df['close'].rolling(20).mean()
+        ma60 = df['close'].rolling(60).mean()
+
+        # 현재 + 직전 봉 체크 (히스테리시스 강화)
+        current_ma20 = ma20.iloc[-1]
+        current_ma60 = ma60.iloc[-1]
+        prev_ma20 = ma20.iloc[-2]
+        prev_ma60 = ma60.iloc[-2]
+
+        # 상승 추세 판단: 현재 + 직전 봉 모두 MA20 >= MA60
+        current_uptrend = current_ma20 >= current_ma60
+        prev_uptrend = prev_ma20 >= prev_ma60
+
+        # 저장 (로그/디버깅용)
+        self._last_ma20 = current_ma20
+        self._last_ma60 = current_ma60
+        self._last_ratio = current_ma20 / current_ma60 if current_ma60 > 0 else 0
+
+        # 상태 판단 + 히스테리시스
+        if current_uptrend and prev_uptrend:
+            self._confirm_count += 1
+            if self._confirm_count >= self.confirm_n:
+                self._last_state = TrendFilterState.ALLOW
+            else:
+                self._last_state = TrendFilterState.WARMUP
+        else:
+            self._confirm_count = 0
+            self._last_state = TrendFilterState.BLOCK
+
+        # 상세 로그
+        print(
+            f"[TREND_FILTER] {self.name} "
+            f"state={self._last_state.value} "
+            f"MA20={current_ma20:,.0f} MA60={current_ma60:,.0f} "
+            f"ratio={self._last_ratio:.4f} "
+            f"confirm={self._confirm_count}/{self.confirm_n}"
+        )
+
+        return self._last_state
+
+    def get_state(self) -> TrendFilterState:
+        """마지막 평가 상태 반환 (재평가 없이)"""
+        return self._last_state
+
+    def get_info(self) -> dict:
+        """필터 정보 반환"""
+        return {
+            "name": self.name,
+            "timeframe": self.timeframe,
+            "enabled": self.enabled,
+            "state": self._last_state.value,
+            "ma20": self._last_ma20,
+            "ma60": self._last_ma60,
+            "ratio": self._last_ratio,
+            "confirm_count": self._confirm_count,
+            "confirm_n": self.confirm_n,
+        }
+
+    def reset(self):
+        """상태 초기화"""
+        self._confirm_count = 0
+        self._last_state = TrendFilterState.BLOCK
+
+
+# ============================================
+# 싱글톤 인스턴스
+# ============================================
+
+# LONG용: 일봉 추세 필터
+trend_filter_daily = TrendFilter(
+    timeframe="day",
+    name="LONG_DAILY",
+)
+
+# SHORT용: 4시간봉 추세 필터
+trend_filter_4h = TrendFilter(
+    timeframe="minute240",
+    name="SHORT_4H",
+)

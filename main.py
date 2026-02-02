@@ -933,6 +933,13 @@ def run_trading_cycle(
     # P1-507: 사이클 시작 - 에러 리포트 중복 방지 플래그 리셋
     reset_cycle_flag()
 
+    # Phase 1: OHLCV 캐시 사이클 초기화
+    try:
+        from src.filters import ohlcv_cache
+        ohlcv_cache.set_cycle()
+    except Exception as e:
+        print(f"[OHLCV_CACHE] init_error={e}")
+
     # P1-568: 사이클 요약 추적 변수
     _cycle_summary = {
         "symbol": symbol,

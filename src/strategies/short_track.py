@@ -34,6 +34,7 @@ class ExitReason(Enum):
     청산 판단 우선순위:
         0. TEST_FORCE_EXIT - 테스트 훅 (최우선)
         1. STOP_LOSS - 손절 (리스크 관리 최우선)
+        1.5. BREAKEVEN - 본절 가드 (Phase 1.2)
         2. TIMEOUT - 타임아웃 (시간 기반 강제 청산)
         3. TRAILING_STOP - 트레일링 스탑 (이익 보호)
         4. TAKE_PROFIT - 익절 (목표 수익 달성)
@@ -43,6 +44,7 @@ class ExitReason(Enum):
     NONE = "none"
     TEST_FORCE_EXIT = "test_force_exit"  # P1-564: Priority 0
     STOP_LOSS = "stop_loss"              # P1-564: Priority 1
+    BREAKEVEN = "breakeven"              # Phase 1.2: Priority 1.5 - 본절 가드
     TIMEOUT = "timeout"                  # P1-564: Priority 2
     TRAILING_STOP = "trailing_stop"      # P1-564: Priority 3
     TAKE_PROFIT = "take_profit"          # P1-564: Priority 4
@@ -54,6 +56,7 @@ class ExitReason(Enum):
 EXIT_PRIORITY = {
     ExitReason.TEST_FORCE_EXIT: 0,
     ExitReason.STOP_LOSS: 1,
+    ExitReason.BREAKEVEN: 1.5,  # Phase 1.2: 본절 가드
     ExitReason.TIMEOUT: 2,
     ExitReason.TRAILING_STOP: 3,
     ExitReason.TAKE_PROFIT: 4,
@@ -106,6 +109,7 @@ class ShortPosition:
     quantity: float
     highest_price: float = 0.0  # 트레일링용 고점
     trailing_active: bool = False  # 트레일링 활성화 여부
+    breakeven_guard_active: bool = False  # Phase 1.2: 본절 가드 활성화 여부
 
     @property
     def is_valid(self) -> bool:
@@ -132,6 +136,11 @@ class ShortEngine:
         self.trail_on_pct = self._parse_with_profile("SHORT_TRAIL_ON_PCT", "trail_on_pct")
         self.trail_off_pct = self._parse_with_profile("SHORT_TRAIL_OFF_PCT", "trail_off_pct")
         self.max_hold_minutes = self._parse_with_profile("SHORT_MAX_HOLD_MINUTES", "max_hold_minutes", is_int=True)
+
+        # Phase 1.2: 본절 가드 + 조기 트레일링
+        self.breakeven_guard_pct = self._parse_float("SHORT_BREAKEVEN_GUARD_PCT", 0.015)  # +1.5% 터치 시 본절 가드 ON
+        self.trail_early_pct = self._parse_float("SHORT_TRAIL_EARLY_PCT", 0.01)  # +1.0%에서 트레일링 조기 활성화
+        self.extended_hold_minutes = self._parse_int("SHORT_EXTENDED_HOLD_MINUTES", 480)  # 모멘텀 시 연장 타임아웃 (8시간)
 
         # P1-553-R01 / P1-562: 진입 조건 파라미터 (프로파일 적용)
         self.entry_max_rsi = self._parse_with_profile("SHORT_ENTRY_MAX_RSI", "entry_max_rsi")
@@ -260,12 +269,16 @@ class ShortEngine:
                     quantity=data["quantity"],
                     highest_price=data.get("highest_price", data["entry_price"]),
                     trailing_active=data.get("trailing_active", False),
+                    breakeven_guard_active=data.get("breakeven_guard_active", False),  # Phase 1.2
                 )
                 # P1-622: 지정가 익절 주문 정보 복구
                 self._limit_tp_uuid = data.get("limit_tp_uuid")
                 self._limit_tp_price = data.get("limit_tp_price", 0)
                 if self._limit_tp_uuid:
                     print(f"[SHORT_ENGINE] limit_tp_restored uuid={self._limit_tp_uuid} price={self._limit_tp_price:,.0f}")
+                # Phase 1.2: 본절 가드 복구 로그
+                if self._position.breakeven_guard_active:
+                    print(f"[SHORT_ENGINE] breakeven_guard_restored=True")
                 print(f"[SHORT_ENGINE] position_restored symbol={self._position.symbol}")
             except Exception as e:
                 print(f"[SHORT_ENGINE][WARN] position restore failed: {e}")
@@ -280,6 +293,7 @@ class ShortEngine:
             quantity=0.0001,
             highest_price=100000000,
             trailing_active=False,
+            breakeven_guard_active=False,  # Phase 1.2
         )
         # P1-576: state 파일에도 영속화
         if persist:
@@ -290,6 +304,7 @@ class ShortEngine:
                 quantity=self._position.quantity,
                 highest_price=self._position.highest_price,
                 trailing_active=self._position.trailing_active,
+                breakeven_guard_active=self._position.breakeven_guard_active,  # Phase 1.2
                 mode="test",
                 entry_reason="test_force_open",
             )
@@ -386,6 +401,7 @@ class ShortEngine:
                                 quantity=qty,
                                 highest_price=avg_price,  # 고점을 진입가로 초기화
                                 trailing_active=False,
+                                breakeven_guard_active=False,  # Phase 1.2
                             )
                             short_position_state.save_position(
                                 symbol=symbol,
@@ -394,6 +410,7 @@ class ShortEngine:
                                 quantity=qty,
                                 highest_price=avg_price,
                                 trailing_active=False,
+                                breakeven_guard_active=False,  # Phase 1.2
                                 mode="rule",
                                 entry_reason="reconcile_adopted",
                             )
@@ -426,7 +443,8 @@ class ShortEngine:
                 quantity=actual_qty,
                 highest_price=self._position.highest_price,
                 trailing_active=self._position.trailing_active,
-                mode=self._position.mode,
+                breakeven_guard_active=self._position.breakeven_guard_active,  # Phase 1.2
+                mode=self.entry_mode,  # Fixed: use engine's entry_mode
                 entry_reason=f"reconcile_fixed:{reason}",
             )
             print(f"[SHORT_RECONCILE] decision=FIXED reason={reason}")
@@ -532,7 +550,7 @@ class ShortEngine:
         return False, ""
 
     def print_status_oneline(self):
-        """P1-559 + P1-579: 사이클 시작 시 1줄 상태 출력"""
+        """P1-559 + P1-579 + Phase 1.2: 사이클 시작 시 1줄 상태 출력"""
         test_flags = self._collect_test_flags()
         test_flags_str = ",".join(test_flags) if test_flags else "none"
 
@@ -546,12 +564,18 @@ class ShortEngine:
             f"test_flags={test_flags_str}"
         )
 
+        # Phase 1.2: 본절 가드 / 조기 트레일링 설정 출력
+        print(
+            f"[SHORT_CONFIG][Phase1.2] be_guard={self.breakeven_guard_pct*100:.1f}% "
+            f"trail_early={self.trail_early_pct*100:.1f}% extended_hold={self.extended_hold_minutes}m"
+        )
+
         # P1-579: 테스트 플래그 경고
         if test_flags:
             print(f"[SHORT_CONFIG][WARN] test_flags={test_flags_str} (do not use in LIVE)")
 
     def print_status(self):
-        """SHORT 엔진 설정 출력"""
+        """SHORT 엔진 설정 출력 (Phase 1.2 포함)"""
         print("\n" + "=" * 50)
         print("[SHORT ENGINE STATUS]")
         print("=" * 50)
@@ -564,8 +588,14 @@ class ShortEngine:
         print(f"  trail_off_pct: {self.trail_off_pct*100:.1f}%")
         print(f"  max_hold_minutes: {self.max_hold_minutes}")
         print(f"  switch_policy: {self.switch_policy}")
+        # Phase 1.2
+        print(f"  breakeven_guard_pct: {self.breakeven_guard_pct*100:.1f}%")
+        print(f"  trail_early_pct: {self.trail_early_pct*100:.1f}%")
+        print(f"  extended_hold_minutes: {self.extended_hold_minutes}")
         if self._position:
-            print(f"  position: {self._position.symbol} qty={self._position.quantity:.8f} entry={self._position.entry_price:,.0f}")
+            pos = self._position
+            print(f"  position: {pos.symbol} qty={pos.quantity:.8f} entry={pos.entry_price:,.0f}")
+            print(f"    trailing={pos.trailing_active} be_guard={pos.breakeven_guard_active} high={pos.highest_price:,.0f}")
         else:
             print(f"  position: (none)")
         print("=" * 50 + "\n")
@@ -611,6 +641,21 @@ class ShortEngine:
         # 엔진 비활성화 시 진입 불가
         if not self.enabled:
             return False, 0, "engine_disabled"
+
+        # ========================================
+        # Phase 1: 추세 필터 (하락장 브레이크)
+        # ========================================
+        try:
+            from src.filters import trend_filter_4h, TrendFilterState
+            trend_state = trend_filter_4h.evaluate()
+
+            if trend_state != TrendFilterState.ALLOW:
+                self._log_entry_block(symbol, f"trend_{trend_state.value}")
+                return False, 0, f"trend_block: BTC 하락추세 (state={trend_state.value})"
+        except Exception as e:
+            print(f"[SHORT_TREND_FILTER] error={e}")
+            # 필터 오류 시 안전하게 BLOCK
+            return False, 0, f"trend_block: 필터 오류 ({e})"
 
         # P1-607: LONG 심볼 가드 (스캐너 우회 경로 방어)
         long_symbols_raw = os.getenv("LONG_SYMBOLS", "").strip()
@@ -753,7 +798,14 @@ class ShortEngine:
         ai_decision: str = "HOLD",
     ) -> Tuple[bool, ExitReason, str]:
         """
-        청산 조건 체크 (우선순위: 테스트훅 > 손절 > 타임아웃 > 트레일링 > 익절 > AI신호)
+        청산 조건 체크 (Phase 1.2 적용)
+
+        우선순위: 테스트훅 > 손절 > 본절가드 > 타임아웃 > 트레일링 > 익절 > AI신호
+
+        Phase 1.2 변경사항:
+        - 본절 가드: +1.5% 터치 시 활성화, 이후 0% 이하로 떨어지면 본절 청산
+        - 조기 트레일링: +1.0%에서 트레일링 활성화 (기존 trail_on_pct 대신)
+        - 모멘텀 기반 타임아웃 연장: 고점 갱신 또는 트레일링 활성 시 연장
 
         Args:
             current_price: 현재가
@@ -775,6 +827,7 @@ class ShortEngine:
         pnl_pct = (current_price - entry_price) / entry_price
 
         print(f"[SHORT_EXIT] symbol={pos.symbol} entry={entry_price:,.0f} current={current_price:,.0f} pnl={pnl_pct*100:.2f}%")
+        print(f"[SHORT_EXIT] breakeven_guard={pos.breakeven_guard_active} trailing={pos.trailing_active} high={pos.highest_price:,.0f}")
 
         # P1-557 + P1-564: 테스트 훅 - 강제 EXIT (Priority 0)
         if self.test_force_exit:
@@ -789,28 +842,61 @@ class ShortEngine:
             print(f"[SHORT_EXIT] decision=EXIT reason=stop_loss priority=1")
             return True, ExitReason.STOP_LOSS, msg
 
-        # P1-564: 2. 타임아웃 체크 (Priority 2)
+        # ========================================
+        # Phase 1.2: 본절 가드 체크 (Priority 1.5)
+        # ========================================
+        if self.breakeven_guard_pct > 0:
+            # 본절 가드 활성화 조건: PnL >= breakeven_guard_pct
+            if not pos.breakeven_guard_active and pnl_pct >= self.breakeven_guard_pct:
+                pos.breakeven_guard_active = True
+                self._save_position_state()  # 상태 저장
+                print(f"[SHORT_ENGINE][Phase1.2] breakeven_guard_activated pnl={pnl_pct*100:.2f}% >= {self.breakeven_guard_pct*100:.1f}%")
+
+            # 본절 가드 활성 상태에서 PnL <= 0 이면 본절 청산
+            if pos.breakeven_guard_active and pnl_pct <= 0:
+                msg = f"breakeven_guard triggered pnl={pnl_pct*100:.2f}% <= 0% (guard_activated_at={self.breakeven_guard_pct*100:.1f}%)"
+                print(f"[SHORT_ENGINE][Phase1.2] {msg}")
+                print(f"[SHORT_EXIT] decision=EXIT reason=breakeven priority=1.5")
+                return True, ExitReason.BREAKEVEN, msg
+
+        # ========================================
+        # Phase 1.2: 타임아웃 체크 (모멘텀 기반 연장)
+        # ========================================
         if self.max_hold_minutes > 0:
             hold_minutes = (datetime.now() - pos.entry_time).total_seconds() / 60
-            if hold_minutes >= self.max_hold_minutes:
-                msg = f"timeout triggered hold={hold_minutes:.0f}m >= max={self.max_hold_minutes}m"
+
+            # 모멘텀 판단: 고점 갱신 중이거나 트레일링 활성화
+            has_momentum = pos.trailing_active or (current_price > pos.highest_price)
+
+            # 모멘텀이 있으면 연장 타임아웃, 없으면 기본 타임아웃
+            effective_timeout = self.extended_hold_minutes if has_momentum else self.max_hold_minutes
+
+            if hold_minutes >= effective_timeout:
+                msg = f"timeout triggered hold={hold_minutes:.0f}m >= max={effective_timeout}m (momentum={has_momentum})"
                 print(f"[SHORT_ENGINE] {msg}")
                 print(f"[SHORT_EXIT] decision=EXIT reason=timeout priority=2")
                 return True, ExitReason.TIMEOUT, msg
 
-        # P1-564: 3. 트레일링 스탑 체크 (Priority 3)
-        if self.trail_on_pct > 0 and self.trail_off_pct > 0:
-            # 트레일링 활성화 조건
-            if not pos.trailing_active and pnl_pct >= self.trail_on_pct:
+        # ========================================
+        # Phase 1.2: 조기 트레일링 스탑 (Priority 3)
+        # ========================================
+        # trail_early_pct (1.0%)에서 조기 활성화, 기존 trail_on_pct보다 빠름
+        early_trail_threshold = min(self.trail_early_pct, self.trail_on_pct) if self.trail_early_pct > 0 else self.trail_on_pct
+
+        if early_trail_threshold > 0 and self.trail_off_pct > 0:
+            # 트레일링 활성화 조건 (조기 활성화 적용)
+            if not pos.trailing_active and pnl_pct >= early_trail_threshold:
                 pos.trailing_active = True
                 pos.highest_price = current_price
-                print(f"[SHORT_ENGINE] trailing_activated pnl={pnl_pct*100:.2f}% >= {self.trail_on_pct*100:.1f}%")
+                self._save_position_state()  # 상태 저장
+                print(f"[SHORT_ENGINE][Phase1.2] trailing_early_activated pnl={pnl_pct*100:.2f}% >= {early_trail_threshold*100:.1f}%")
 
             # 트레일링 활성 상태에서 고점 대비 하락 체크
             if pos.trailing_active:
                 # 고점 업데이트
                 if current_price > pos.highest_price:
                     pos.highest_price = current_price
+                    self._save_position_state()  # 고점 갱신 시 저장
 
                 # 고점 대비 하락률
                 drop_from_high = (pos.highest_price - current_price) / pos.highest_price
@@ -836,6 +922,35 @@ class ShortEngine:
 
         print(f"[SHORT_EXIT] decision=HOLD reason=no_exit_condition pnl={pnl_pct*100:.2f}%")
         return False, ExitReason.NONE, f"hold pnl={pnl_pct*100:.2f}%"
+
+    def _save_position_state(self):
+        """Phase 1.2: 포지션 상태 저장 헬퍼"""
+        if not self._position:
+            return
+        pos = self._position
+        short_position_state.save_position(
+            symbol=pos.symbol,
+            entry_price=pos.entry_price,
+            entry_time=pos.entry_time,
+            quantity=pos.quantity,
+            highest_price=pos.highest_price,
+            trailing_active=pos.trailing_active,
+            breakeven_guard_active=pos.breakeven_guard_active,
+            mode=self.entry_mode,
+            limit_tp_uuid=self._limit_tp_uuid,
+            limit_tp_price=self._limit_tp_price,
+        )
+
+    # ========================================
+    # Phase 1: 로깅 헬퍼
+    # ========================================
+    def _log_entry_block(self, symbol: str, reason: str):
+        """
+        Phase 1: Entry Block 로그 (데이터 수집용)
+
+        Phase 2에서 "왜 거래 안 했는지" 분석에 활용
+        """
+        print(f"[SHORT_ENTRY_BLOCK] symbol={symbol} reason={reason}")
 
     # ========================================
     # 포지션 관리
@@ -867,6 +982,7 @@ class ShortEngine:
             quantity=quantity,
             highest_price=entry_price,
             trailing_active=False,
+            breakeven_guard_active=False,  # Phase 1.2
         )
         # P1-569: 마지막 진입 시간 기록
         self._last_entry_time = entry_time
@@ -878,6 +994,7 @@ class ShortEngine:
             quantity=quantity,
             highest_price=entry_price,
             trailing_active=False,
+            breakeven_guard_active=False,  # Phase 1.2
             mode=self.entry_mode,
         )
         print(f"[SHORT][ENTRY] symbol={symbol}")

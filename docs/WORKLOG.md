@@ -10,6 +10,40 @@
 
 ## 완료된 작업
 
+### 2026-02-02
+
+#### Phase 1.2 SHORT 엔진 개선 (프로덕션 적용)
+
+**Phase 1.2: 본절 가드 + 조기 트레일링 + 모멘텀 기반 타임아웃 연장**
+
+백테스트 결과 (30분봉 고해상도):
+- BE(본절) 청산: 0 → 7건
+- TRAIL 청산: 2 → 16건
+- TIMEOUT 비율: 89% → 67%
+
+수정 파일:
+1. `src/strategies/short_track.py`
+   - ShortPosition에 `breakeven_guard_active` 필드 추가
+   - EXIT_PRIORITY에 BREAKEVEN 추가 (Priority 1.5)
+   - 환경변수 추가:
+     - `SHORT_BREAKEVEN_GUARD_PCT` (기본 1.5%)
+     - `SHORT_TRAIL_EARLY_PCT` (기본 1.0%)
+     - `SHORT_EXTENDED_HOLD_MINUTES` (기본 480분)
+   - `check_exit()` 메서드 개선:
+     - 본절 가드: +1.5% 터치 시 활성화, 이후 0% 이하로 떨어지면 본절 청산
+     - 조기 트레일링: +1.0%에서 트레일링 활성화
+     - 모멘텀 기반 타임아웃: 고점 갱신 또는 트레일링 활성 시 연장 타임아웃 적용
+   - 상태 저장/복구에 `breakeven_guard_active` 포함
+   - `print_status_oneline()`, `print_status()` 출력 개선
+
+2. `src/state/short_position_state.py`
+   - `save_position()` 함수에 `breakeven_guard_active` 파라미터 추가
+   - 저장 시 be_guard 상태 로그 추가
+
+상태: ✅ 구현 완료, NAS 배포 대기
+
+---
+
 ### 2026-01-30
 
 #### 세션 2: LONG 독립 체크 + reconcile 버그 수정 + ops_console 개선
@@ -84,6 +118,8 @@
   - 기대효과: 자금 회전율 개선, 기회비용 절감
 
 ### 확인 필요
+- [ ] ops_console 로그 분석: 과거 로그 파일(trading.log.*)도 포함하도록 수정 (현재 오늘 것만 표시)
+- [ ] 텔레그램 명령어 봇 기능 정상 작동 확인 (메뉴 표시, 리포트 데이터 등)
 - [ ] 뉴스 차단 원장 개수 vs daily_report 24h 집계 비교
 - [x] ~~NAS .env에 MIN_BUY_ORDER_KRW=5000, MIN_SELL_ORDER_KRW=5000 추가 (P1-538)~~ → 검증 완료
 - [x] ~~NAS 컨테이너 재시작 후 P1-514 로그 품질 검증~~ → P1-518에서 확인 완료

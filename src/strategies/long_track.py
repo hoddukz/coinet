@@ -37,6 +37,7 @@ import pyupbit
 
 from src.state.long_state import get_long_state_manager
 from src.state import long_position_state
+from src.state import long_rsi_state
 
 
 class LongAction(Enum):
@@ -350,6 +351,29 @@ class LongTrackStrategy:
                 symbol=symbol,
             )
 
+        # ========================================
+        # Phase 1: 추세 필터 (하락장 브레이크)
+        # ========================================
+        try:
+            from src.filters import trend_filter_daily, TrendFilterState
+            trend_state = trend_filter_daily.evaluate()
+
+            if trend_state != TrendFilterState.ALLOW:
+                self._log_entry_block(symbol, f"trend_{trend_state.value}")
+                return LongDecision(
+                    action=LongAction.HOLD,
+                    reason=f"[TREND_BLOCK] BTC 하락추세 (state={trend_state.value})",
+                    symbol=symbol,
+                )
+        except Exception as e:
+            print(f"[LONG_TREND_FILTER] error={e}")
+            # 필터 오류 시 안전하게 BLOCK
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason=f"[TREND_BLOCK] 필터 오류: {e}",
+                symbol=symbol,
+            )
+
         # 3. 예산 체크
         available = self.calculate_long_available(total_krw, long_exposure_krw)
         if available < self.order_krw:
@@ -382,15 +406,38 @@ class LongTrackStrategy:
                 budget_available=available,
             )
 
-        # 6. RSI 트리거 체크
-        if rsi_1d > self.rsi_threshold:
+        # ========================================
+        # Phase 1: RSI 2단계 트리거
+        # ========================================
+        # 기존: RSI <= 35 → 바로 매수 (떨어지는 칼날 위험)
+        # 개선: RSI <= 35 → ARMED → RSI 상향 돌파 시 매수
+
+        # 6-1. RSI 과매도 → ARMED 설정
+        if rsi_1d <= self.rsi_threshold:
+            long_rsi_state.set_armed(symbol, rsi_1d)
+            self._log_entry_block(symbol, f"rsi_armed (RSI={rsi_1d:.1f})")
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"RSI 트리거 미충족 (RSI={rsi_1d:.1f} > {self.rsi_threshold})",
+                reason=f"[RSI_ARMED] 과매도 감지, 돌파 대기 (RSI={rsi_1d:.1f}≤{self.rsi_threshold})",
                 symbol=symbol,
                 rsi_1d=rsi_1d,
                 budget_available=available,
             )
+
+        # 6-2. ARMED 상태에서 돌파 확인
+        can_enter, rsi_reason = long_rsi_state.check_armed(symbol, rsi_1d)
+        if not can_enter:
+            self._log_entry_block(symbol, f"rsi_{rsi_reason}")
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason=f"[RSI_WAIT] {rsi_reason}",
+                symbol=symbol,
+                rsi_1d=rsi_1d,
+                budget_available=available,
+            )
+
+        # RSI 돌파 확인됨 - 진입 가능
+        print(f"[LONG_RSI] cross_confirmed symbol={symbol} rsi={rsi_1d:.1f}")
 
         # 7. P1-606: AI BUY 동시 충족 체크
         if ai_decision != "BUY":
@@ -421,8 +468,19 @@ class LongTrackStrategy:
             budget_available=available,
         )
 
+    def _log_entry_block(self, symbol: str, reason: str):
+        """
+        Phase 1: Entry Block 로그 (데이터 수집용)
+
+        Phase 2에서 "왜 거래 안 했는지" 분석에 활용
+        """
+        print(f"[LONG_ENTRY_BLOCK] symbol={symbol} reason={reason}")
+
     def record_buy(self, symbol: str, price: float, reason: str):
         """매수 기록"""
+        # Phase 1: 진입 성공 시 ARMED 상태 해제
+        long_rsi_state.clear_armed(symbol, reason="entry_executed")
+
         self.state_manager.record_buy(
             symbol=symbol,
             price=price,
