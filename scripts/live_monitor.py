@@ -20,6 +20,19 @@ from typing import List, Dict, Optional
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+# .env 로드
+ENV_FILE = os.path.join(PROJECT_ROOT, ".env")
+if os.path.exists(ENV_FILE):
+    with open(ENV_FILE, "r") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = value
+
 # 경로 설정
 ARCHIVE_DIR = os.getenv("ARCHIVE_DIR", "archive")
 STATE_DIR = os.path.join(ARCHIVE_DIR, "state")
