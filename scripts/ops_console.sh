@@ -874,7 +874,7 @@ fn_ops_restart() {
     print_submenu_header "봇 재시작"
     if confirm_action "봇을 재시작합니다"; then
         echo "재시작 중..."
-        docker restart "$CONTAINER_NAME"
+        $DOCKER_CMD restart "$CONTAINER_NAME"
         echo "완료"
     fi
     press_enter
@@ -948,7 +948,7 @@ fn_trouble_closing() {
 
     if [[ "$long_status" == "CLOSING" ]] || [[ "$short_status" == "CLOSING" ]]; then
         if confirm_action "CLOSING 상태가 감지되었습니다. 컨테이너를 재시작할까요?"; then
-            docker restart "$CONTAINER_NAME"
+            $DOCKER_CMD restart "$CONTAINER_NAME"
             echo "재시작 완료"
         fi
     else
@@ -1013,7 +1013,7 @@ fn_trouble_clear_all() {
             rm -f "$DATA_DIR/short_position_state.json"
             rm -f "$DATA_DIR/long_position_state.json"
             echo "전체 상태 파일 삭제 완료"
-            docker restart "$CONTAINER_NAME"
+            $DOCKER_CMD restart "$CONTAINER_NAME"
             echo "컨테이너 재시작 완료"
         else
             echo "취소됨"
