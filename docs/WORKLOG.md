@@ -8,9 +8,61 @@
 
 ---
 
+## TODO (Phase 4 준비)
+- [ ] rsi_slope 계산 로직 추가 (ohlcv_cache 연동)
+- [ ] LIVE 데이터 20~30건 축적 후 Phase 4 분석 시작
+
+---
+
 ## 완료된 작업
 
-### 2026-02-02
+### 2026-02-02 (오후) - Phase 3B LIVE 전환
+
+#### Phase 3B 백테스트 및 LIVE 전환
+
+**Phase 3B: RSI 반전 필터 (tolerance=0)**
+- 조건: `curr_rsi > prev_rsi` (RSI 상승 전환 시에만 진입)
+- 결과: 거래 43건, 손익 -218,297원, R:R 1.23
+- 필터 차단: 360회
+
+**Phase 3B.1 테스트 (tolerance=1, 완화)**
+- 결과: 거래 55건, 손익 -261,448원 (악화), R:R 1.05 (하락)
+- 결론: 완화가 나쁜 진입 허용 → **3B 원본(tolerance=0) 확정**
+
+**LIVE 가드레일 추가**
+- 일 손실 한도: -1.0%
+- 주 손실 한도: -3.0%
+- 연속 SL 2회 → 24시간 중지
+- 하루 최대 거래: 2회
+- KST 타임존 적용
+
+**entry_meta wiring (Phase 4 재료)**
+- 진입 시 저장: rsi, expected_gain_pct, ai_confidence, volatility_pct
+- 청산 시 저장: mfe_pct, highest_price, target_tp_pct, exit_reason
+- rsi_slope: TODO (현재 None)
+
+**버그 수정**
+- ops_console.sh: `docker restart` → `$DOCKER_CMD restart` (sudo 권한 문제)
+
+**수정 파일:**
+1. `main.py` - entry_meta 전달 (2곳)
+2. `src/state/short_guardrail_state.py` - 신규 (가드레일 상태 관리)
+3. `src/state/short_position_state.py` - 가드레일 기록 + MFE 히스토리
+4. `src/state/__init__.py` - guardrail 모듈 export
+5. `src/strategies/short_track.py` - 가드레일 체크 + entry_meta 파라미터
+6. `scripts/reset_guardrail_for_live.py` - 신규 (가드레일 리셋 스크립트)
+7. `scripts/ops_console.sh` - docker restart 버그 수정
+8. `scripts/backtest_phase2.py` - Phase 3B 설정 (tolerance=0)
+
+**커밋:**
+- cd05c0a: feat(Phase3B): LIVE 가드레일 + entry_meta wiring
+- f9071a4: fix(ops_console): docker restart에 DOCKER_CMD 적용
+
+**상태:** ✅ LIVE 전환 완료, 가드레일 작동 확인
+
+---
+
+### 2026-02-02 (오전)
 
 #### Phase 1.2 SHORT 엔진 개선 (프로덕션 적용)
 
