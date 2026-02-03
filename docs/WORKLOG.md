@@ -8,6 +8,44 @@
 
 ---
 
+## ⚠️ 중요: LIVE 모니터링 확인 필요 사항
+
+### 1. NAS Cron 경로 확인 (필수)
+```bash
+# /etc/crontab 내용
+0 9,21 * * *   root    cd /volume2/data1/my_project/coinet && /usr/bin/python3 scripts/live_monitor.py --daily >> ./logs/cron_monitor.log 2>&1
+0 */2 * * *    root    cd /volume2/data1/my_project/coinet && /usr/bin/python3 scripts/live_monitor.py --check-risk >> ./logs/cron_monitor.log 2>&1
+```
+- **경로**: `/volume2/data1/my_project/coinet` (NAS 실제 경로와 일치하는지 확인)
+- **Python**: `/usr/bin/python3` (Synology에서 python3 위치 확인)
+- **로그 디렉토리**: `./logs/` 존재 여부 확인
+
+### 2. 데이터 파일 위치 (혼동 주의)
+| 파일 | 위치 | 용도 |
+|------|------|------|
+| `position_history.json` | `archive/db/` | 거래 히스토리 (Phase 4 분석용) |
+| `short_guardrail_state.json` | `archive/state/` | 가드레일 상태 |
+| `cron_monitor.log` | `logs/` | 크론 실행 로그 |
+| `live_monitor.log` | `archive/logs/` | 모니터 스크립트 내부 로그 |
+
+### 3. entry_rsi 기록 상태
+- 현재: 0/15 (재시작 전 거래라서 정상)
+- **확인 시점**: 다음 거래 발생 후 entry_rsi 값이 기록되는지 확인
+- 만약 새 거래에서도 entry_rsi=null이면 main.py entry_meta wiring 점검
+
+### 4. Cron 활성화 후 확인
+```bash
+# 1) crond 재시작 (변경사항 적용)
+sudo synoservice --restart crond
+
+# 2) 다음 스케줄 시간 후 로그 확인
+cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
+
+# 3) 텔레그램 메시지 수신 확인
+```
+
+---
+
 ## TODO (Phase 4 준비)
 - [ ] rsi_slope 계산 로직 추가 (ohlcv_cache 연동)
 - [ ] LIVE 데이터 20~30건 축적 후 Phase 4 분석 시작
@@ -59,6 +97,49 @@
 - f9071a4: fix(ops_console): docker restart에 DOCKER_CMD 적용
 
 **상태:** ✅ LIVE 전환 완료, 가드레일 작동 확인
+
+#### Phase 4 준비 패키지 구현
+- `src/analysis/market_regime.py` - **시장 레짐 감지기**
+  - 최근 N건 거래 기반 공격 허가 판단
+  - 조건: LIMIT_TP >= 15%, TIMEOUT MFE >= 1.5%, SL <= 25%
+  - `check_market_regime(trades)` → `MarketRegime` 반환
+  - CLI: `python src/analysis/market_regime.py`
+
+- `src/analysis/timeout_analyzer.py` - **TIMEOUT 사후 평가기**
+  - TIMEOUT 거래 분류: MISS_BY_TIME / PARTIAL_SUCCESS / BAD_ENTRY
+  - RSI 구간별 분석 (`analyze_timeout_by_rsi`)
+  - Phase 4 인사이트 자동 생성
+
+- `scripts/phase4_readiness.py` - **준비 상태 점검**
+  - `--check`: 체크리스트 (Claude 끊어도 되는지)
+  - `--regime`: 시장 레짐 분석
+  - `--timeout`: TIMEOUT 분석
+  - `--all`: 전체 실행
+
+**Phase 4 준비 체크리스트:**
+- [x] Phase 3B LIVE 안정화
+- [x] entry_meta + history 저장 구조
+- [x] Guardrail 정상 작동
+- [x] Market Regime Trigger 코드
+- [x] TIMEOUT 사후 분석기 코드
+- [x] Phase 4 로직 OFF 상태
+
+**핵심 철학:**
+> "Phase 4 = 새 전략 ❌ / 시장 전환 시 자동 공격 모드 스위치 ⭕"
+> 코딩은 지금, 활성화는 시장이 허락할 때.
+
+#### LIVE 모니터링 자동화
+- `scripts/live_monitor.py` 신규 생성
+  - `--daily`: 일일 리포트 (가드레일 상태 + 당일 거래 + 데이터 품질)
+  - `--check-risk`: 위험 신호 감지 (파일 갱신, TIMEOUT 패턴, 비정상 TP)
+  - `--phase4`: Phase 4 분석 (30건 이상 축적 시)
+- .env 자동 로드 (텔레그램 크레덴셜)
+- 로그: `archive/logs/live_monitor.log`
+- **NAS Cron 등록**: 09:00/21:00 일일리포트, 2시간마다 위험감지
+- 텔레그램 발송 정상 확인
+
+**수정 파일:**
+- `scripts/live_monitor.py` (신규)
 
 ---
 
