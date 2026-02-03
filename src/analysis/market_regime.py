@@ -237,6 +237,9 @@ def load_trades_from_history(history_file: str, track: str = "SHORT", limit: int
 
         records = data.get("records", [])
 
+        # P1-623: 청산된 거래만 필터 (BUY 이벤트/미청산 레코드 제외)
+        records = [r for r in records if r.get("exit_reason") and r.get("exit_time")]
+
         # 트랙 필터
         if track.upper() != "ALL":
             records = [r for r in records if r.get("track", "").upper() == track.upper()]

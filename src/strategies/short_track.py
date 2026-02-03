@@ -841,6 +841,11 @@ class ShortEngine:
         entry_price = pos.entry_price
         pnl_pct = (current_price - entry_price) / entry_price
 
+        # P1-623: MFE(최고가) 추적 - trailing 상태와 무관하게 항상 갱신
+        if current_price > pos.highest_price:
+            pos.highest_price = current_price
+            self._save_position_state()  # 고점 갱신 시 저장 (meta 보존됨)
+
         print(f"[SHORT_EXIT] symbol={pos.symbol} entry={entry_price:,.0f} current={current_price:,.0f} pnl={pnl_pct*100:.2f}%")
         print(f"[SHORT_EXIT] breakeven_guard={pos.breakeven_guard_active} trailing={pos.trailing_active} high={pos.highest_price:,.0f}")
 
@@ -939,10 +944,18 @@ class ShortEngine:
         return False, ExitReason.NONE, f"hold pnl={pnl_pct*100:.2f}%"
 
     def _save_position_state(self):
-        """Phase 1.2: 포지션 상태 저장 헬퍼"""
+        """Phase 1.2: 포지션 상태 저장 헬퍼 (P1-623: meta 보존)"""
         if not self._position:
             return
         pos = self._position
+
+        # P1-623: 기존 state에서 meta 보존 (덮어쓰기 방지)
+        existing = short_position_state.load_position() or {}
+        existing_meta = existing.get("meta") or {}
+        # pos에 meta가 있으면 우선, 없으면 기존 meta 유지
+        pos_meta = getattr(pos, "meta", None)
+        meta_to_save = pos_meta if (isinstance(pos_meta, dict) and pos_meta) else existing_meta
+
         short_position_state.save_position(
             symbol=pos.symbol,
             entry_price=pos.entry_price,
@@ -954,6 +967,7 @@ class ShortEngine:
             mode=self.entry_mode,
             limit_tp_uuid=self._limit_tp_uuid,
             limit_tp_price=self._limit_tp_price,
+            meta=meta_to_save,  # P1-623: meta 보존
         )
 
     # ========================================

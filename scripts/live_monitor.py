@@ -240,10 +240,13 @@ def phase4_analysis():
     history = load_json(HISTORY_FILE)
     records = history.get("records", [])
 
+    # P1-623: 청산된 거래만 필터 (BUY 이벤트/미청산 레코드 제외)
+    records = [r for r in records if r.get("exit_reason") and r.get("exit_time")]
+
     # SHORT만 필터
     short_records = [r for r in records if r.get("track") == "SHORT"]
 
-    print(f"총 SHORT 거래: {len(short_records)}건")
+    print(f"총 SHORT 거래: {len(short_records)}건 (청산 완료만)")
 
     if len(short_records) < 30:
         print(f"⚠️ 30건 미만 - 분석 보류 ({len(short_records)}/30)")

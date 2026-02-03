@@ -354,6 +354,9 @@ if __name__ == "__main__":
             data = json.load(f)
         trades = data.get("records", [])
 
+        # P1-623: 청산된 거래만 필터 (BUY 이벤트/미청산 레코드 제외)
+        trades = [t for t in trades if t.get("exit_reason") and t.get("exit_time")]
+
         # SHORT만 필터
         trades = [t for t in trades if t.get("track", "").upper() == "SHORT"]
 

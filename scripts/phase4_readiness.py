@@ -72,6 +72,8 @@ def check_phase4_readiness() -> dict:
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
                 history = json.load(f)
             records = history.get("records", [])
+            # P1-623: 청산된 거래만 필터 (BUY 이벤트/미청산 레코드 제외)
+            records = [r for r in records if r.get("exit_reason") and r.get("exit_time")]
             short_records = [r for r in records if r.get("track") == "SHORT"]
 
             # 최근 10건 중 entry_rsi 기록 비율
@@ -204,12 +206,14 @@ def run_timeout_analysis():
         with open(HISTORY_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         trades = data.get("records", [])
+        # P1-623: 청산된 거래만 필터 (BUY 이벤트/미청산 레코드 제외)
+        trades = [t for t in trades if t.get("exit_reason") and t.get("exit_time")]
         trades = [t for t in trades if t.get("track", "").upper() == "SHORT"]
     except Exception as e:
         print(f"❌ 데이터 로드 실패: {e}")
         return
 
-    print(f"분석 대상: SHORT {len(trades)}건")
+    print(f"분석 대상: SHORT {len(trades)}건 (청산 완료만)")
 
     analysis = analyze_timeouts(trades)
     print()
