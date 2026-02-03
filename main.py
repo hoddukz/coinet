@@ -87,6 +87,48 @@ _error_context = {
 }
 
 
+# =============================================================================
+# P1-623: entry_meta 헬퍼 함수 (데이터 품질 보장)
+# =============================================================================
+def _pick_rsi(indicators: dict) -> float:
+    """
+    indicators에서 RSI 값 추출 (키 불일치 대응)
+    """
+    if not indicators:
+        return None
+    for k in ("RSI", "rsi", "rsi_14", "RSI_14", "RSI14"):
+        v = indicators.get(k)
+        if v is not None:
+            try:
+                return float(v)
+            except (ValueError, TypeError):
+                continue
+    return None
+
+
+def _norm_expected_gain(x) -> float:
+    """
+    expected_gain_pct 정규화 (0.0 ~ 0.2 범위로)
+    - None → None
+    - 문자열 → float 변환
+    - > 1.0 → 퍼센트로 간주하여 /100
+    - 범위 외 → None
+    """
+    if x is None:
+        return None
+    try:
+        v = float(x)
+    except (ValueError, TypeError):
+        return None
+    # 2.5 같은 퍼센트 값이면 0.025로 변환
+    if v > 1.0:
+        v = v / 100.0
+    # 범위 체크 (0 < v <= 0.2)
+    if v <= 0 or v > 0.2:
+        return None
+    return round(v, 4)
+
+
 def get_error_context():
     """excepthook에서 사용할 컨텍스트 반환"""
     return _error_context.copy()
@@ -1963,13 +2005,19 @@ def run_trading_cycle(
                 # P1-584: SHORT 포지션 기록 (SSOT는 short_engine만)
                 # position_manager는 SHORT 관리 안함
                 # Phase 3B LIVE: 진입 메타데이터 (Phase 4 분석 재료)
+                # P1-623: 헬퍼 함수로 값 정규화
+                _rsi = _pick_rsi(indicators)
+                _egp = _norm_expected_gain(decision.expected_gain_pct)
                 entry_meta = {
-                    "rsi": indicators.get('RSI'),
+                    "rsi": _rsi,
                     "rsi_slope": None,  # TODO: ohlcv_cache 연동 시 추가
-                    "expected_gain_pct": decision.expected_gain_pct,
+                    "expected_gain_pct": _egp,
                     "ai_confidence": decision.confidence,
                     "volatility_pct": volatility_pct,
                 }
+                # P1-623: 디버그 로그 (원인 추적용)
+                print(f"[SHORT][META_DEBUG] raw_rsi={indicators.get('RSI')} raw_egp={decision.expected_gain_pct}")
+                print(f"[SHORT][META_DEBUG] norm_rsi={_rsi} norm_egp={_egp}")
                 short_engine.open_position(symbol, result.price, result.quantity, entry_meta=entry_meta)
 
                 # P1-622: 지정가 익절 주문 등록
@@ -2254,13 +2302,19 @@ def run_trading_cycle(
             # P1-553: SHORT 엔진 포지션 등록
             if short_engine.enabled:
                 # Phase 3B LIVE: 진입 메타데이터 (Phase 4 분석 재료)
+                # P1-623: 헬퍼 함수로 값 정규화
+                _rsi = _pick_rsi(indicators)
+                _egp = _norm_expected_gain(getattr(decision, 'expected_gain_pct', None))
                 entry_meta = {
-                    "rsi": indicators.get('RSI'),
+                    "rsi": _rsi,
                     "rsi_slope": None,  # TODO: ohlcv_cache 연동 시 추가
-                    "expected_gain_pct": getattr(decision, 'expected_gain_pct', None),
+                    "expected_gain_pct": _egp,
                     "ai_confidence": decision.confidence if decision.confidence else None,
                     "volatility_pct": volatility_pct,
                 }
+                # P1-623: 디버그 로그 (원인 추적용)
+                print(f"[SHORT][META_DEBUG] raw_rsi={indicators.get('RSI')} raw_egp={getattr(decision, 'expected_gain_pct', None)}")
+                print(f"[SHORT][META_DEBUG] norm_rsi={_rsi} norm_egp={_egp}")
                 short_engine.open_position(symbol, result.price, result.quantity, entry_meta=entry_meta)
 
             logger.log_trade_execution("BUY", symbol, result.price, result.quantity, amount, True)
