@@ -728,6 +728,39 @@ class ShortEngine:
 
         print(f"[SHORT_ENTRY][GUARD] all guards passed")
 
+        # ========================================
+        # Phase 3C: BAD_ENTRY 차단 필터
+        # Walk-forward 분석으로 검증된 패턴 기반
+        # ========================================
+        phase3c_enabled = os.getenv("SHORT_PHASE3C_FILTER", "true").lower() == "true"
+        if phase3c_enabled:
+            clean_symbol = symbol.replace("KRW-", "").upper()
+
+            # (1) 고위험 심볼 차단 (BAD_ENTRY > 50% 일관)
+            bad_entry_symbols = {"TRX", "XRP"}  # Walk-forward 검증됨
+            if clean_symbol in bad_entry_symbols:
+                print(f"[SHORT_ENTRY][P3C] BAD_ENTRY_SYMBOL: {clean_symbol} in {bad_entry_symbols}")
+                print(f"[SHORT_ENTRY] decision=SKIP reason=phase3c_bad_symbol")
+                return False, 0, f"phase3c_reject: bad_entry_symbol={clean_symbol}"
+
+            # (2) 저변동성 차단 (BAD_ENTRY 52-66%)
+            min_volatility = float(os.getenv("SHORT_PHASE3C_MIN_VOL", "2.0"))
+            if volatility_pct < min_volatility:
+                print(f"[SHORT_ENTRY][P3C] LOW_VOLATILITY: {volatility_pct:.2f}% < {min_volatility}%")
+                print(f"[SHORT_ENTRY] decision=SKIP reason=phase3c_low_volatility")
+                return False, 0, f"phase3c_reject: low_volatility={volatility_pct:.2f}% < {min_volatility}%"
+
+            # (3) RSI 25-35 + 중저변동성 콤보 차단
+            rsi_danger_low = float(os.getenv("SHORT_PHASE3C_RSI_DANGER_LOW", "25"))
+            rsi_danger_high = float(os.getenv("SHORT_PHASE3C_RSI_DANGER_HIGH", "35"))
+            vol_danger_max = float(os.getenv("SHORT_PHASE3C_VOL_DANGER_MAX", "4.0"))
+            if rsi_danger_low <= rsi <= rsi_danger_high and volatility_pct < vol_danger_max:
+                print(f"[SHORT_ENTRY][P3C] RSI_VOL_COMBO: RSI={rsi:.1f} in [{rsi_danger_low}-{rsi_danger_high}] + vol={volatility_pct:.2f}% < {vol_danger_max}%")
+                print(f"[SHORT_ENTRY] decision=SKIP reason=phase3c_rsi_vol_combo")
+                return False, 0, f"phase3c_reject: rsi_vol_combo rsi={rsi:.1f} vol={volatility_pct:.2f}%"
+
+            print(f"[SHORT_ENTRY][P3C] passed: symbol={clean_symbol} rsi={rsi:.1f} vol={volatility_pct:.2f}%")
+
         # 진입 모드별 판단
         should_buy = False
         reason = ""
