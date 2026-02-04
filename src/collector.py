@@ -18,11 +18,11 @@ except ImportError:
 
 
 class Collector:
-    def __init__(self, symbol='KRW-BTC', interval='240'):
+    def __init__(self, symbol='KRW-BTC', interval='60'):
         """
         Args:
             symbol: 거래 종목 (KRW-BTC, KRW-ETH 등)
-            interval: 봉 간격 (1, 3, 5, 10, 15, 30, 60, 240(4시간), day, week, month)
+            interval: 봉 간격 (1, 3, 5, 10, 15, 30, 60(1시간), 240, day, week, month)
         """
         self.symbol = symbol
         self.interval = interval

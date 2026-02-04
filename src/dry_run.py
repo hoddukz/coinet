@@ -56,7 +56,7 @@ class DryRunBot:
 
     def fetch_data(self, symbol, count=100):
         """최근 데이터 수집"""
-        df = pyupbit.get_ohlcv(symbol, interval="minute240", count=count)
+        df = pyupbit.get_ohlcv(symbol, interval="minute60", count=count)
         if df is None or df.empty:
             return pd.DataFrame()
 

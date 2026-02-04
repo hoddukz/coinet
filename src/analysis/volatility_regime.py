@@ -415,8 +415,8 @@ if __name__ == "__main__":
     print("[VOLATILITY_REGIME] Testing Market Regime Manager")
     print("=" * 60)
 
-    # BTC 4시간봉 데이터 가져오기
-    df = pyupbit.get_ohlcv("KRW-BTC", interval="minute240", count=50)
+    # BTC 1시간봉 데이터 가져오기
+    df = pyupbit.get_ohlcv("KRW-BTC", interval="minute60", count=50)
     df = df.reset_index()
     df.columns = df.columns.str.lower()
 

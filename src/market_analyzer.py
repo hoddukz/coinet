@@ -168,10 +168,10 @@ class MarketAnalyzer:
         멀티 코인 모드에서 DB에 데이터 없는 코인용
         """
         try:
-            # 4시간봉 데이터 수집
+            # 1시간봉 데이터 수집
             df = pyupbit.get_ohlcv(
                 ticker=self.symbol,
-                interval="minute240",
+                interval="minute60",
                 count=count
             )
 
