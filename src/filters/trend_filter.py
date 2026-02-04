@@ -34,12 +34,17 @@ Phase 1: BTC 추세 필터 (하락장 브레이크)
 """
 
 import os
+import json
 from enum import Enum
 from typing import Optional
+from pathlib import Path
 
 import pandas as pd
 
 from .ohlcv_cache import ohlcv_cache
+
+# 상태 저장 경로
+TREND_FILTER_STATE_DIR = Path("archive/state")
 
 
 class TrendFilterState(Enum):
@@ -84,9 +89,13 @@ class TrendFilter:
         else:
             self.ratio_threshold = ratio_threshold
 
-        # 상태
+        # 상태 파일 경로
+        self._state_file = TREND_FILTER_STATE_DIR / f"trend_filter_{self.name.lower()}.json"
+
+        # 상태 초기화 후 파일에서 로드
         self._confirm_count = 0
         self._last_state = TrendFilterState.BLOCK
+        self._load_state()
         self._last_ma20 = 0.0
         self._last_ma60 = 0.0
         self._last_ratio = 0.0
@@ -154,6 +163,9 @@ class TrendFilter:
             f"confirm={self._confirm_count}/{self.confirm_n}"
         )
 
+        # 상태 저장 (재시작 시 복원용)
+        self._save_state()
+
         return self._last_state
 
     def get_state(self) -> TrendFilterState:
@@ -178,6 +190,35 @@ class TrendFilter:
         """상태 초기화"""
         self._confirm_count = 0
         self._last_state = TrendFilterState.BLOCK
+        self._save_state()
+
+    def _load_state(self):
+        """파일에서 상태 로드 (재시작 시 복원)"""
+        try:
+            if self._state_file.exists():
+                with open(self._state_file, "r") as f:
+                    data = json.load(f)
+                self._confirm_count = data.get("confirm_count", 0)
+                state_str = data.get("state", "block")
+                self._last_state = TrendFilterState(state_str)
+                print(f"[TREND_FILTER] {self.name} state_loaded confirm={self._confirm_count} state={state_str}")
+        except Exception as e:
+            print(f"[TREND_FILTER] {self.name} state_load_error: {e}")
+            self._confirm_count = 0
+            self._last_state = TrendFilterState.BLOCK
+
+    def _save_state(self):
+        """상태를 파일로 저장"""
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "confirm_count": self._confirm_count,
+                "state": self._last_state.value,
+            }
+            with open(self._state_file, "w") as f:
+                json.dump(data, f)
+        except Exception as e:
+            print(f"[TREND_FILTER] {self.name} state_save_error: {e}")
 
 
 # ============================================
