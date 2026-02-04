@@ -9,61 +9,76 @@
 
 from typing import List, TYPE_CHECKING
 
+# Dynamic Market Regime: MarketRegimeManager import
+from src.analysis.volatility_regime import get_regime_manager
+
 if TYPE_CHECKING:
     from ..ai.base_provider import MarketContext
 
 
-def _get_market_regime_instruction(market_regime: str = "STANDARD") -> str:
+def _get_market_regime_instruction() -> tuple:
     """
     Dynamic Market Regime: AI에게 전달할 시장 상황 안내문 생성
-
-    Args:
-        market_regime: "SCALPING" | "STANDARD" | "DEFENSE"
+    MarketRegimeManager에서 직접 현재 레짐을 조회
 
     Returns:
-        str: AI 가이드라인 텍스트
+        tuple: (regime_name, instruction_text)
     """
-    if market_regime == "SCALPING":
-        return """
-================================================================================
-⚡ MARKET MODE: SCALPING (Low Volatility / 횡보장)
-================================================================================
-현재 시장은 **저변동성 횡보장** 상태입니다.
+    try:
+        regime_manager = get_regime_manager()
+        current_config = regime_manager.get_current_config()
+        regime = current_config.get("regime", "STANDARD")
+        volatility = current_config.get("volatility", 0) * 100
 
-**AI 가이드라인:**
-- 적극적인 진입을 권장합니다. 작은 반등도 기회입니다.
-- 약한 추세 신호도 신뢰해도 됩니다. 횡보장에서는 추세가 약합니다.
-- 익절 목표는 1.5%~2%로 짧게 설정하세요.
-- 확신도 50% 이상이면 BUY를 고려할 수 있습니다.
-- RSI 45 이하도 진입 가능 구간입니다.
+        # 로그 출력
+        print(f"[PROMPT][REGIME] Injecting market context: Mode={regime}, Volatility={volatility:.2f}%")
+
+    except Exception as e:
+        print(f"[PROMPT][REGIME] Failed to get regime, using STANDARD: {e}")
+        regime = "STANDARD"
+        volatility = 0
+
+    if regime == "SCALPING":
+        instruction = f"""
+================================================================================
+[CRITICAL MARKET CONTEXT]
+================================================================================
+Current Market Mode: ⚡ SCALPING (Low Volatility = {volatility:.2f}%)
+
+- The market is moving sideways with low volatility.
+- DO NOT wait for big trends. They won't come.
+- Be AGGRESSIVE on entries. Aim for small reversals (1.5% ~ 2.0%).
+- Accept lower confidence setups (50%+ is enough).
+- Ignore weak trend signals. Focus on RSI/Bollinger Band bounces.
+================================================================================
 """
-    elif market_regime == "DEFENSE":
-        return """
+    elif regime == "DEFENSE":
+        instruction = f"""
 ================================================================================
-🛡️ MARKET MODE: DEFENSE (High Volatility / 급등락장)
+[CRITICAL MARKET CONTEXT]
 ================================================================================
-현재 시장은 **고변동성 급등락장** 상태입니다.
+Current Market Mode: 🛡️ DEFENSE (High Volatility = {volatility:.2f}%)
 
-**AI 가이드라인:**
-- 자본 보존이 최우선입니다. 확실한 신호만 따르세요.
-- 확신도 80% 이상일 때만 BUY를 권장합니다.
-- RSI 25 이하의 극단적 과매도에서만 진입을 고려하세요.
-- 손절/익절을 반드시 설정하세요.
-- 불확실하면 HOLD를 선택하세요. 관망이 최선일 수 있습니다.
+- The market is extremely volatile and dangerous.
+- Capital preservation is the #1 priority.
+- DO NOT trade unless confidence is extremely high (85%+).
+- Avoid catching falling knives. Wait for stabilization.
+================================================================================
 """
     else:  # STANDARD
-        return """
+        instruction = f"""
 ================================================================================
-📊 MARKET MODE: STANDARD (Normal Volatility / 일반장)
+[CRITICAL MARKET CONTEXT]
 ================================================================================
-현재 시장은 **일반적인 변동성** 상태입니다.
+Current Market Mode: 📊 STANDARD (Normal Volatility = {volatility:.2f}%)
 
-**AI 가이드라인:**
-- 기술적 분석을 표준 기준으로 적용하세요.
-- RSI 35 이하에서 과매도 진입을 고려하세요.
-- 확신도 70% 이상일 때 BUY를 권장합니다.
-- 추세와 거래량을 종합적으로 판단하세요.
+- Follow standard trend-following rules.
+- Balance risk and reward normally.
+- RSI < 35 for oversold entries, confidence 70%+ recommended.
+================================================================================
 """
+
+    return regime, instruction
 
 
 def get_trading_prompt(context: "MarketContext") -> str:
@@ -145,9 +160,8 @@ def _get_short_trading_prompt(context: "MarketContext") -> str:
     price_history, indicators_text, holdings_text, news_text = _format_common_data(context)
     multi_position_text = _format_multi_position_context(context)
 
-    # Dynamic Market Regime: 시장 레짐 가져오기
-    market_regime = getattr(context, 'market_regime', 'STANDARD')
-    regime_instruction = _get_market_regime_instruction(market_regime)
+    # Dynamic Market Regime: MarketRegimeManager에서 직접 레짐 조회
+    regime_name, regime_instruction = _get_market_regime_instruction()
 
     prompt = f"""
 당신은 암호화폐 트레이딩 전문가입니다. 아래 시장 데이터를 분석하고 매매 판단을 내려주세요.
@@ -254,9 +268,8 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
     price_history, indicators_text, holdings_text, news_text = _format_common_data(context)
     multi_position_text = _format_multi_position_context(context)
 
-    # Dynamic Market Regime: 시장 레짐 가져오기
-    market_regime = getattr(context, 'market_regime', 'STANDARD')
-    regime_instruction = _get_market_regime_instruction(market_regime)
+    # Dynamic Market Regime: MarketRegimeManager에서 직접 레짐 조회
+    regime_name, regime_instruction = _get_market_regime_instruction()
 
     prompt = f"""
 당신은 암호화폐 장기 투자 전문가입니다. LONG(매수 후 보유) 관점에서 아래 시장 데이터를 분석하고 매매 판단을 내려주세요.
