@@ -47,12 +47,168 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ---
 
 ## TODO (Phase 4 준비)
+- [ ] **P1-623 검증**: 다음 진입 후 entry_rsi, target_tp_pct, mfe_pct 채워지는지 확인
 - [ ] rsi_slope 계산 로직 추가 (ohlcv_cache 연동)
 - [ ] LIVE 데이터 20~30건 축적 후 Phase 4 분석 시작
+- [ ] expected_gain_pct가 AI에서 None 반환 시 대응 (현재 BUY 시에만 제공됨)
+
+## TODO (백테스트 추가 분석)
+- [ ] 나머지 심볼 수집: OP, POL, ADA, BCH, XLM, TRX, ETC
+- [x] Walk-forward 롤링 테스트 (3개월 창 × 4회) ✅ 4/4 통과
+- [x] 레짐 분리 테스트 (상승/횡보/하락 구간) ✅ 완료
 
 ---
 
 ## 완료된 작업
+
+### 2026-02-04 - Walk-forward 롤링 + 레짐 분리 테스트
+
+#### 작업 내용
+1. **Walk-forward 롤링 테스트** (`scripts/walkforward_rolling.py`)
+   - 3개월 Train / 1개월 Val × 4회 롤링
+   - 결과: **4/4 윈도우 일관성 통과**
+   - 평균 Train 승률: 49.0%, Val 승률: 47.2%
+
+2. **레짐 분리 테스트** (`scripts/regime_separated_test.py`)
+   - BTC 14일 수익률 기반 레짐 분류 (상승/횡보/하락)
+   - 레짐 분포: SIDEWAYS 46.9%, UPTREND 29.9%, DOWNTREND 21.2%
+
+#### 레짐별 성과 결과
+
+| 레짐 | 거래 수 | 승률 | PNL | TIMEOUT | BAD_ENTRY |
+|------|---------|------|-----|---------|-----------|
+| UPTREND | 4,897 | 49.2% | +0.02% | 75.4% | 24.1% |
+| SIDEWAYS | 8,761 | 47.0% | -0.04% | 78.4% | 27.9% |
+| DOWNTREND | 4,548 | 48.1% | +0.03% | 73.9% | 22.6% |
+
+#### 결론
+- RSI < 35 기반 역추세 전략 특성상 하락장 성과가 약간 더 좋음
+- 상승장 vs 하락장 PNL 차이: -0.01%p (거의 없음)
+- 모든 레짐에서 TIMEOUT 73-78%로 일관됨
+- **레짐 스위칭보다 정적 필터(Phase 3C) 강화가 더 효과적**
+
+---
+
+### 2026-02-03 - 12개월 백테스트 데이터 수집 + Baseline 비교
+
+#### 작업 내용
+1. **12개월 30분봉 데이터 수집** (`scripts/collect_ohlcv_12mo.py`)
+   - 기간: 2025-02-08 ~ 2026-02-03
+   - 수집 심볼: BTC, ETH, SOL, SEI, PEPE, SUI, AVAX, LINK, NEAR, APT (10개)
+   - 미수집: OP, POL, ADA, BCH, XLM, TRX, ETC (API 제한 또는 상장일 문제)
+
+2. **Baseline 비교 백테스트** (`scripts/backtest_baseline_compare.py`)
+   - Phase 1.2 vs 2.2 vs 3B 동일 기간 비교
+   - 3개월 vs 12개월 결과 비교
+
+#### 12개월 백테스트 결과 (핵심)
+
+| 지표 | Phase 1.2 | Phase 2.2 | Phase 3B |
+|------|-----------|-----------|----------|
+| 거래 수 | 312 | 321 | **137** |
+| 총손익 | -1,519,205 | -1,398,155 | **-668,154** |
+| Profit Factor | 0.19 | **0.28** | **0.28** |
+| R:R | 0.83 | 0.89 | **0.90** |
+| LIMIT_TP | 0% | 9.3% | **11.7%** |
+
+#### 3개월 vs 12개월 비교 (Phase 3B)
+
+| 지표 | 3개월 | 12개월 | 결론 |
+|------|-------|--------|------|
+| 거래 수 | 43 | 137 | 표본 충분 |
+| PF | 0.32 | 0.28 | 3개월 과대평가 |
+| R:R | 1.23 | 0.90 | 3개월 과대평가 |
+
+#### 결론
+- 3개월 결과(PF 0.32, R:R 1.23)는 표본 부족으로 과대평가였음
+- 12개월 기준 Phase 3B는 Phase 2.2와 구조 지표 동등
+- Phase 3B RSI 필터는 "덜 잃는 구조"는 맞지만, 구조적 개선은 미미
+
+#### 파일 위치
+- 12개월 데이터: `archive/ohlcv/{SYMBOL}_30m_12mo.csv`
+- 수집 스크립트: `scripts/collect_ohlcv_12mo.py`
+- 비교 스크립트: `scripts/backtest_baseline_compare.py`
+- 결과 로그: `logs/backtest_baseline_12mo_*.log`
+
+---
+
+### 2026-02-03 - P1-623: Phase 4 데이터 파이프라인 정상화
+
+#### 문제 진단
+position_history.json에 entry_rsi, target_tp_pct, mfe_pct가 전부 None/0으로 기록됨
+- Phase 4 분석 결과: TIMEOUT 100% BAD_ENTRY, avgMFE=0%
+- 원인 추적 결과: 파이프라인 자체는 정상, **값 생성/보존 단계에서 버그**
+
+#### 발견된 버그 (3개)
+
+**Bug 1: `_save_position_state()` meta 덮어쓰기** (치명적)
+- 위치: `src/strategies/short_track.py:_save_position_state()`
+- 원인: trailing/BE 상태 저장 시 meta 파라미터 미전달 → `{}` 로 덮어씀
+- 결과: entry_rsi, target_tp_pct 전부 None
+
+**Bug 2: highest_price trailing 조건부 업데이트**
+- 위치: `src/strategies/short_track.py:check_exit()`
+- 원인: `if pos.trailing_active:` 안에서만 고점 갱신
+- 결과: trailing 미활성 시 highest_price = entry_price 고정 → MFE = 0%
+
+**Bug 3: BUY 이벤트 history 오염**
+- 원인: `record_entry()` 함수가 exit 필드 비운 채로 history에 저장
+- 결과: Phase 4 분석 시 미청산 레코드까지 포함
+
+#### 적용된 패치
+
+**Patch 1: meta 보존** (`ec3e405`)
+```python
+existing = short_position_state.load_position() or {}
+existing_meta = existing.get("meta") or {}
+meta_to_save = pos_meta if pos_meta else existing_meta
+short_position_state.save_position(..., meta=meta_to_save)
+```
+
+**Patch 2: highest_price 무조건 갱신** (`ec3e405`)
+```python
+# check_exit() 시작부, trailing 블록 밖
+if current_price > pos.highest_price:
+    pos.highest_price = current_price
+    self._save_position_state()
+```
+
+**Patch 4: BUY 이벤트 필터링** (`ec3e405`)
+```python
+records = [r for r in records if r.get("exit_reason") and r.get("exit_time")]
+```
+- 적용 파일: market_regime.py, timeout_analyzer.py, live_monitor.py, phase4_readiness.py
+
+**Patch 5: RSI/expected_gain_pct 정규화** (`af6e120`)
+```python
+def _pick_rsi(indicators): ...  # 키 fallback
+def _norm_expected_gain(x): ...  # 범위 정규화 (0~20%)
+# + [SHORT][META_DEBUG] 로그 추가
+```
+
+#### 검증 상태
+| 항목 | 상태 |
+|------|------|
+| RSI 키 확인 | ✅ `'RSI'` (대문자), 값 정상 반환 |
+| 코드 배포 | ✅ NAS 적용 완료 |
+| 실제 테스트 | ⏳ 진입 대기 (trend_block) |
+
+#### 다음 진입 후 확인 명령어
+```bash
+# META_DEBUG 로그 확인
+sudo docker logs coinet | grep META_DEBUG
+
+# history 최신 레코드 확인
+sudo docker exec coinet python3 -c "import json; r=json.load(open('/app/archive/db/position_history.json'))['records'][-1]; print(f\"rsi={r.get('entry_rsi')} tp={r.get('target_tp_pct')} mfe={r.get('mfe_pct')}\")"
+```
+
+**커밋:**
+- `ec3e405`: fix(P1-623): Phase4 데이터 파이프라인 정상화
+- `af6e120`: fix(P1-623): entry_meta RSI/expected_gain_pct 정규화 + 디버그 로그
+
+**상태:** ✅ 코드 완료, ⏳ 실제 진입 시 검증 예정
+
+---
 
 ### 2026-02-02 (오후) - Phase 3B LIVE 전환
 
