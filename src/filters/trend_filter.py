@@ -29,6 +29,7 @@ Phase 1: BTC 추세 필터 (하락장 브레이크)
 환경변수:
     TREND_FILTER_ENABLED: 필터 ON/OFF (기본: true)
     TREND_FILTER_CONFIRM_N: 히스테리시스 확인 횟수 (기본: 2)
+    TREND_FILTER_RATIO_THRESHOLD: MA20/MA60 비율 임계값 (기본: 0.95, 5% 하락까지 허용)
 """
 
 import os
@@ -71,6 +72,7 @@ class TrendFilter:
         # 환경변수에서 설정 로드
         self.enabled = os.getenv("TREND_FILTER_ENABLED", "true").lower() == "true"
         self.confirm_n = int(os.getenv("TREND_FILTER_CONFIRM_N", "2"))
+        self.ratio_threshold = float(os.getenv("TREND_FILTER_RATIO_THRESHOLD", "0.95"))
 
         # 상태
         self._confirm_count = 0
@@ -112,14 +114,15 @@ class TrendFilter:
         prev_ma20 = ma20.iloc[-2]
         prev_ma60 = ma60.iloc[-2]
 
-        # 상승 추세 판단: 현재 + 직전 봉 모두 MA20 >= MA60
-        current_uptrend = current_ma20 >= current_ma60
-        prev_uptrend = prev_ma20 >= prev_ma60
-
         # 저장 (로그/디버깅용)
         self._last_ma20 = current_ma20
         self._last_ma60 = current_ma60
         self._last_ratio = current_ma20 / current_ma60 if current_ma60 > 0 else 0
+
+        # ratio 기반 상승추세 판단 (임계값 이상이면 허용)
+        current_uptrend = self._last_ratio >= self.ratio_threshold
+        prev_ratio = prev_ma20 / prev_ma60 if prev_ma60 > 0 else 0
+        prev_uptrend = prev_ratio >= self.ratio_threshold
 
         # 상태 판단 + 히스테리시스
         if current_uptrend and prev_uptrend:
@@ -137,7 +140,7 @@ class TrendFilter:
             f"[TREND_FILTER] {self.name} "
             f"state={self._last_state.value} "
             f"MA20={current_ma20:,.0f} MA60={current_ma60:,.0f} "
-            f"ratio={self._last_ratio:.4f} "
+            f"ratio={self._last_ratio:.4f} (threshold={self.ratio_threshold}) "
             f"confirm={self._confirm_count}/{self.confirm_n}"
         )
 

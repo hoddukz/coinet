@@ -1,1 +1,0 @@
-scripts/ops/ops_console.sh
