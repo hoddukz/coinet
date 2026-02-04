@@ -38,6 +38,7 @@ import pyupbit
 from src.state.long_state import get_long_state_manager
 from src.state import long_position_state
 from src.state import long_rsi_state
+from src.analysis.volatility_regime import get_regime_manager, VolatilityRegime  # Dynamic Regime
 
 
 class LongAction(Enum):
@@ -157,6 +158,12 @@ class LongTrackStrategy:
         self.long_ratio = self._parse_float(os.getenv("LONG_TRACK_RATIO", "0.30"), 0.30)
 
         self.state_manager = get_long_state_manager()
+
+        # ========================================
+        # Dynamic Regime: 변동성 기반 레짐 매니저
+        # ========================================
+        self._regime_manager = get_regime_manager()
+        self._dynamic_config: Dict = {}  # 현재 적용 중인 동적 설정
 
         # P1-596: 설정 로그
         self._print_config()
@@ -320,9 +327,10 @@ class LongTrackStrategy:
         dry_run: bool = True,
         ai_decision: str = "HOLD",
         ai_confidence: float = 0,
+        ohlcv_df=None,  # Dynamic Regime: OHLCV DataFrame
     ) -> LongDecision:
         """
-        LONG 트랙 매수 평가 (P1-606: AI 동시 충족)
+        LONG 트랙 매수 평가 (P1-606: AI 동시 충족 + Dynamic Regime)
 
         Args:
             symbol: 심볼
@@ -331,10 +339,30 @@ class LongTrackStrategy:
             dry_run: DRY RUN 모드 여부
             ai_decision: AI 판단 ("BUY"/"SELL"/"HOLD")
             ai_confidence: AI 확신도 (0~100)
+            ohlcv_df: OHLCV DataFrame for Dynamic Regime calculation
 
         Returns:
             LongDecision: 판단 결과
         """
+        # ========================================
+        # Dynamic Regime: 변동성 기반 설정값 업데이트
+        # ========================================
+        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
+        current_regime = self._dynamic_config.get("regime", "STANDARD")
+        regime_volatility = self._dynamic_config.get("volatility", 0) * 100
+
+        # 동적 설정값 추출
+        dynamic_rsi_threshold = self._dynamic_config.get("rsi_buy_threshold", self.rsi_threshold)
+        dynamic_min_confidence = self._dynamic_config.get("min_confidence", self.entry_min_ai_conf)
+        dynamic_filter_skip = self._dynamic_config.get("filter_skip", False)
+        dynamic_trend_filter_strict = self._dynamic_config.get("trend_filter_strict", True)
+
+        # 진입 시도 로그: 현재 적용 설정값 출력
+        print(
+            f"[Long] Checking Entry... (Mode: {current_regime}, RSI_Limit: {dynamic_rsi_threshold}, "
+            f"MinConf: {dynamic_min_confidence}%, FilterSkip: {dynamic_filter_skip})"
+        )
+
         # 1. LONG 트랙 비활성화 체크
         if not self.enabled:
             return LongDecision(
@@ -353,26 +381,36 @@ class LongTrackStrategy:
 
         # ========================================
         # Phase 1: 추세 필터 (하락장 브레이크)
+        # Dynamic Regime: SCALPING 모드(filter_skip=True)에서는 완화
         # ========================================
         try:
             from src.filters import trend_filter_daily, TrendFilterState
             trend_state = trend_filter_daily.evaluate()
 
+            # SCALPING 모드에서는 추세 필터 완화 (BLOCK → HOLD 경고만)
             if trend_state != TrendFilterState.ALLOW:
-                self._log_entry_block(symbol, f"trend_{trend_state.value}")
+                if dynamic_filter_skip:
+                    # SCALPING 모드: 추세 필터 경고만 출력하고 진입 허용
+                    print(f"[Long][TREND] WARNING: {trend_state.value} but FilterSkip=True (Mode: {current_regime})")
+                else:
+                    # STANDARD/DEFENSE 모드: 추세 필터 적용
+                    self._log_entry_block(symbol, f"trend_{trend_state.value}")
+                    return LongDecision(
+                        action=LongAction.HOLD,
+                        reason=f"[TREND_BLOCK] BTC 하락추세 (state={trend_state.value})",
+                        symbol=symbol,
+                    )
+        except Exception as e:
+            print(f"[Long][TREND_FILTER] error={e}")
+            # 필터 오류 시 안전하게 BLOCK (SCALPING 모드에서도)
+            if not dynamic_filter_skip:
                 return LongDecision(
                     action=LongAction.HOLD,
-                    reason=f"[TREND_BLOCK] BTC 하락추세 (state={trend_state.value})",
+                    reason=f"[TREND_BLOCK] 필터 오류: {e}",
                     symbol=symbol,
                 )
-        except Exception as e:
-            print(f"[LONG_TREND_FILTER] error={e}")
-            # 필터 오류 시 안전하게 BLOCK
-            return LongDecision(
-                action=LongAction.HOLD,
-                reason=f"[TREND_BLOCK] 필터 오류: {e}",
-                symbol=symbol,
-            )
+            else:
+                print(f"[Long][TREND] Filter error but FilterSkip=True, continuing...")
 
         # 3. 예산 체크
         available = self.calculate_long_available(total_krw, long_exposure_krw)
@@ -407,18 +445,22 @@ class LongTrackStrategy:
             )
 
         # ========================================
-        # Phase 1: RSI 2단계 트리거
+        # Phase 1: RSI 2단계 트리거 (Dynamic Regime 적용)
         # ========================================
         # 기존: RSI <= 35 → 바로 매수 (떨어지는 칼날 위험)
-        # 개선: RSI <= 35 → ARMED → RSI 상향 돌파 시 매수
+        # 개선: RSI <= threshold → ARMED → RSI 상향 돌파 시 매수
+        # Dynamic Regime: SCALPING 모드에서는 RSI 임계값 완화
+
+        # 동적 RSI 임계값 사용
+        effective_rsi_threshold = dynamic_rsi_threshold
 
         # 6-1. RSI 과매도 → ARMED 설정
-        if rsi_1d <= self.rsi_threshold:
+        if rsi_1d <= effective_rsi_threshold:
             long_rsi_state.set_armed(symbol, rsi_1d)
-            self._log_entry_block(symbol, f"rsi_armed (RSI={rsi_1d:.1f})")
+            self._log_entry_block(symbol, f"rsi_armed (RSI={rsi_1d:.1f}) regime={current_regime}")
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"[RSI_ARMED] 과매도 감지, 돌파 대기 (RSI={rsi_1d:.1f}≤{self.rsi_threshold})",
+                reason=f"[RSI_ARMED] 과매도 감지, 돌파 대기 (RSI={rsi_1d:.1f}≤{effective_rsi_threshold}, regime={current_regime})",
                 symbol=symbol,
                 rsi_1d=rsi_1d,
                 budget_available=available,
@@ -439,20 +481,23 @@ class LongTrackStrategy:
         # RSI 돌파 확인됨 - 진입 가능
         print(f"[LONG_RSI] cross_confirmed symbol={symbol} rsi={rsi_1d:.1f}")
 
-        # 7. P1-606: AI BUY 동시 충족 체크
+        # 7. P1-606: AI BUY 동시 충족 체크 (Dynamic Regime 적용)
+        # 동적 확신도 임계값 사용
+        effective_min_conf = dynamic_min_confidence
+
         if ai_decision != "BUY":
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"AI BUY 미충족 (RSI={rsi_1d:.1f}✓, AI={ai_decision}✗)",
+                reason=f"AI BUY 미충족 (RSI={rsi_1d:.1f}✓, AI={ai_decision}✗) regime={current_regime}",
                 symbol=symbol,
                 rsi_1d=rsi_1d,
                 budget_available=available,
             )
 
-        if ai_confidence < self.entry_min_ai_conf:
+        if ai_confidence < effective_min_conf:
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"AI 확신도 부족 (RSI={rsi_1d:.1f}✓, AI={ai_decision} conf={ai_confidence:.0f}<{self.entry_min_ai_conf:.0f})",
+                reason=f"AI 확신도 부족 (RSI={rsi_1d:.1f}✓, AI={ai_decision} conf={ai_confidence:.0f}<{effective_min_conf:.0f}) regime={current_regime}",
                 symbol=symbol,
                 rsi_1d=rsi_1d,
                 budget_available=available,
@@ -461,7 +506,7 @@ class LongTrackStrategy:
         # 8. 모든 조건 충족 → BUY (RSI + AI 동시)
         return LongDecision(
             action=LongAction.BUY,
-            reason=f"RSI+AI 동시 충족 (RSI={rsi_1d:.1f}≤{self.rsi_threshold}, AI={ai_decision} conf={ai_confidence:.0f})",
+            reason=f"RSI+AI 동시 충족 (RSI={rsi_1d:.1f}≤{effective_rsi_threshold}, AI={ai_decision} conf={ai_confidence:.0f}) regime={current_regime}",
             symbol=symbol,
             amount_krw=self.order_krw,
             rsi_1d=rsi_1d,
@@ -475,6 +520,28 @@ class LongTrackStrategy:
         Phase 2에서 "왜 거래 안 했는지" 분석에 활용
         """
         print(f"[LONG_ENTRY_BLOCK] symbol={symbol} reason={reason}")
+
+    def get_dynamic_config(self) -> Dict:
+        """
+        Dynamic Regime: 현재 적용 중인 동적 설정값 반환
+
+        Returns:
+            dict: 현재 레짐 설정값
+        """
+        return self._dynamic_config.copy() if self._dynamic_config else {}
+
+    def update_regime(self, ohlcv_df) -> str:
+        """
+        Dynamic Regime: 레짐 업데이트 (매 사이클 호출용)
+
+        Args:
+            ohlcv_df: OHLCV DataFrame
+
+        Returns:
+            str: 현재 레짐 이름
+        """
+        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
+        return self._dynamic_config.get("regime", "STANDARD")
 
     def record_buy(self, symbol: str, price: float, reason: str):
         """매수 기록"""
@@ -735,9 +802,14 @@ class LongTrackStrategy:
         return False, 0, f"목표 미달 (+{profit_pct*100:.1f}% < +{target_pct*100:.0f}%)"
 
     def print_status(self, symbol: str, total_krw: float, long_exposure_krw: float = 0):
-        """LONG 트랙 상태 출력"""
+        """LONG 트랙 상태 출력 (Dynamic Regime 포함)"""
         budgets = self.calculate_budgets(total_krw)
         available = self.calculate_long_available(total_krw, long_exposure_krw)
+
+        # Dynamic Regime 정보
+        regime_info = self._regime_manager.get_info()
+        current_regime = regime_info.get("current_regime", "STANDARD")
+        last_volatility = regime_info.get("last_volatility", 0) * 100
 
         print("\n" + "=" * 50)
         print("[LONG TRACK STATUS]")
@@ -747,6 +819,9 @@ class LongTrackStrategy:
         print(f"  order_krw: {self.order_krw:,.0f}")
         print(f"  rsi_threshold(1D): {self.rsi_threshold}")
         print(f"  cooldown_hours: {self.cooldown_hours}")
+
+        # Dynamic Regime 상태
+        print(f"  [REGIME] mode: {current_regime} | volatility: {last_volatility:.2f}%")
 
         # P1-596: 청산 조건
         tp_str = f"{self.tp_pct*100:.0f}%" if self.tp_pct else "OFF"

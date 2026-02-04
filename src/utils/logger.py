@@ -206,6 +206,51 @@ class TradingLogger:
         """디버그 로그"""
         self.debug_logger.debug(message)
 
+    def log_regime_change(
+        self,
+        old_regime: str,
+        new_regime: str,
+        volatility: float,
+        config_summary: str = "",
+    ):
+        """
+        Dynamic Regime: 레짐 변경 로그
+
+        Args:
+            old_regime: 이전 레짐
+            new_regime: 새 레짐
+            volatility: 현재 변동성 (%)
+            config_summary: 적용된 설정 요약
+        """
+        self.trading_logger.info(
+            f"[MARKET_CHANGE] Mode switched: {old_regime} → {new_regime} | "
+            f"Volatility: {volatility:.2f}% | {config_summary}"
+        )
+
+    def log_entry_check(
+        self,
+        track: str,
+        regime: str,
+        rsi_limit: float,
+        min_confidence: float,
+        phase3c_enabled: bool,
+    ):
+        """
+        Dynamic Regime: 진입 체크 로그
+
+        Args:
+            track: SHORT/LONG
+            regime: 현재 레짐
+            rsi_limit: RSI 임계값
+            min_confidence: 최소 확신도
+            phase3c_enabled: Phase3C 필터 활성화 여부
+        """
+        self.trading_logger.info(
+            f"[{track}_ENTRY] Checking... | Mode: {regime} | "
+            f"RSI Limit: {rsi_limit} | Min Conf: {min_confidence}% | "
+            f"Phase3C: {'ON' if phase3c_enabled else 'OFF'}"
+        )
+
 
 # 싱글톤 인스턴스
 _logger_instance: Optional[TradingLogger] = None

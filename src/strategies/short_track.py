@@ -25,6 +25,7 @@ from enum import Enum
 
 from src.state import short_position_state
 from src.utils.alert_dedup import send_deduped_alert  # P1-599
+from src.analysis.volatility_regime import get_regime_manager, VolatilityRegime  # Dynamic Regime
 
 
 class ExitReason(Enum):
@@ -225,6 +226,12 @@ class ShortEngine:
         # P1-576: 테스트 훅 - 강제 OPEN 주입 (state 영속화 포함)
         if self.test_force_open and not self._position:
             self._inject_test_position(persist=True)
+
+        # ========================================
+        # Dynamic Regime: 변동성 기반 레짐 매니저
+        # ========================================
+        self._regime_manager = get_regime_manager()
+        self._dynamic_config: Dict = {}  # 현재 적용 중인 동적 설정
 
     def _parse_float(self, key: str, default: float) -> float:
         """환경변수 float 파싱"""
@@ -578,10 +585,37 @@ class ShortEngine:
             return True, "sell_retry_pending"
         return False, ""
 
+    def get_dynamic_config(self) -> Dict:
+        """
+        Dynamic Regime: 현재 적용 중인 동적 설정값 반환
+
+        Returns:
+            dict: 현재 레짐 설정값
+        """
+        return self._dynamic_config.copy() if self._dynamic_config else {}
+
+    def update_regime(self, ohlcv_df) -> str:
+        """
+        Dynamic Regime: 레짐 업데이트 (매 사이클 호출용)
+
+        Args:
+            ohlcv_df: OHLCV DataFrame
+
+        Returns:
+            str: 현재 레짐 이름
+        """
+        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
+        return self._dynamic_config.get("regime", "STANDARD")
+
     def print_status_oneline(self):
-        """P1-559 + P1-579 + Phase 1.2: 사이클 시작 시 1줄 상태 출력"""
+        """P1-559 + P1-579 + Phase 1.2 + Dynamic Regime: 사이클 시작 시 1줄 상태 출력"""
         test_flags = self._collect_test_flags()
         test_flags_str = ",".join(test_flags) if test_flags else "none"
+
+        # Dynamic Regime 정보
+        regime_info = self._regime_manager.get_info()
+        current_regime = regime_info.get("current_regime", "STANDARD")
+        last_volatility = regime_info.get("last_volatility", 0) * 100
 
         # 기본 1줄 요약
         print(
@@ -591,6 +625,13 @@ class ShortEngine:
             f"max_hold={self.max_hold_minutes}m min_rsi={self.entry_max_rsi} "
             f"max_vol={self.entry_max_vol_pct}% min_ai_conf={self.entry_min_ai_conf} "
             f"test_flags={test_flags_str}"
+        )
+
+        # Dynamic Regime 상태 출력
+        print(
+            f"[SHORT_CONFIG][REGIME] mode={current_regime} volatility={last_volatility:.2f}% "
+            f"(SCALPING<{regime_info['thresholds']['scalping']*100:.1f}% "
+            f"DEFENSE>{regime_info['thresholds']['defense']*100:.1f}%)"
         )
 
         # Phase 1.2: 본절 가드 / 조기 트레일링 설정 출력
@@ -646,9 +687,10 @@ class ShortEngine:
         volatility_pct: float = 0,
         change_24h_pct: float = 0,
         volume_24h_krw: float = 0,
+        ohlcv_df=None,  # Dynamic Regime: OHLCV DataFrame
     ) -> Tuple[bool, float, str]:
         """
-        진입 판단 (P1-553-R01 + P1-565)
+        진입 판단 (P1-553-R01 + P1-565 + Dynamic Regime)
 
         Args:
             symbol: 심볼
@@ -663,6 +705,7 @@ class ShortEngine:
             volatility_pct: 변동성 (%)
             change_24h_pct: 24시간 변동률 (%) - P1-565
             volume_24h_krw: 24시간 거래대금 (원) - P1-565
+            ohlcv_df: OHLCV DataFrame for Dynamic Regime calculation
 
         Returns:
             tuple: (should_buy, buy_amount_krw, reason)
@@ -670,6 +713,26 @@ class ShortEngine:
         # 엔진 비활성화 시 진입 불가
         if not self.enabled:
             return False, 0, "engine_disabled"
+
+        # ========================================
+        # Dynamic Regime: 변동성 기반 설정값 업데이트
+        # ========================================
+        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
+        current_regime = self._dynamic_config.get("regime", "STANDARD")
+        regime_volatility = self._dynamic_config.get("volatility", 0) * 100
+
+        # 동적 설정값 추출
+        dynamic_rsi_threshold = self._dynamic_config.get("rsi_buy_threshold", self.entry_max_rsi)
+        dynamic_min_confidence = self._dynamic_config.get("min_confidence", self.entry_min_ai_conf)
+        dynamic_min_volatility = self._dynamic_config.get("min_volatility_pct", 2.0)
+        dynamic_phase3c_enabled = self._dynamic_config.get("phase3c_enabled", True)
+        dynamic_filter_skip = self._dynamic_config.get("filter_skip", False)
+
+        # 진입 시도 로그: 현재 적용 설정값 출력
+        print(
+            f"[Short] Checking Entry... (Mode: {current_regime}, RSI_Limit: {dynamic_rsi_threshold}, "
+            f"MinConf: {dynamic_min_confidence}%, FilterSkip: {dynamic_filter_skip})"
+        )
 
         # ========================================
         # Phase 1: 추세 필터 (하락장 브레이크)
@@ -771,8 +834,17 @@ class ShortEngine:
         # ========================================
         # Phase 3C: BAD_ENTRY 차단 필터
         # Walk-forward 분석으로 검증된 패턴 기반
+        # Dynamic Regime: SCALPING 모드(filter_skip=True)에서는 전체 필터 우회
         # ========================================
-        phase3c_enabled = os.getenv("SHORT_PHASE3C_FILTER", "true").lower() == "true"
+        phase3c_env_enabled = os.getenv("SHORT_PHASE3C_FILTER", "true").lower() == "true"
+        phase3c_enabled = phase3c_env_enabled and dynamic_phase3c_enabled and not dynamic_filter_skip
+
+        # SCALPING 모드에서 필터 전체 스킵 알림
+        if dynamic_filter_skip:
+            print(f"[Short][P3C] BYPASSED - FilterSkip=True (Mode: {current_regime}, Low Volatility Market)")
+        elif phase3c_env_enabled and not dynamic_phase3c_enabled:
+            print(f"[Short][P3C] BYPASSED - Phase3C disabled for {current_regime} mode")
+
         if phase3c_enabled:
             # 심볼 정규화: KRW-TRX → TRX
             base_symbol = (symbol or "").split("-")[-1].upper()
@@ -787,15 +859,16 @@ class ShortEngine:
             # (1) 고위험 심볼 차단 (BAD_ENTRY > 50% 일관)
             bad_entry_symbols = {"TRX", "XRP"}  # Walk-forward 검증됨
             if base_symbol in bad_entry_symbols:
-                print(f"[SHORT_ENTRY][P3C] BAD_ENTRY_SYMBOL: {base_symbol} in {bad_entry_symbols}")
-                print(f"[SHORT_ENTRY] decision=SKIP reason=phase3c_bad_symbol")
+                print(f"[Short][P3C] BAD_ENTRY_SYMBOL: {base_symbol} in {bad_entry_symbols}")
+                print(f"[Short] decision=SKIP reason=phase3c_bad_symbol")
                 return False, 0, f"phase3c_reject: bad_entry_symbol={base_symbol}"
 
             # (2) 저변동성 차단 (BAD_ENTRY 52-66%)
-            min_volatility = float(os.getenv("SHORT_PHASE3C_MIN_VOL", "2.0"))
+            # Dynamic Regime: 모드별 최소 변동성 적용
+            min_volatility = dynamic_min_volatility
             if vol_pct > 0 and vol_pct < min_volatility:
-                print(f"[SHORT_ENTRY][P3C] LOW_VOLATILITY: {vol_pct:.2f}% < {min_volatility}%")
-                print(f"[SHORT_ENTRY] decision=SKIP reason=phase3c_low_volatility")
+                print(f"[Short][P3C] LOW_VOLATILITY: {vol_pct:.2f}% < {min_volatility}%")
+                print(f"[Short] decision=SKIP reason=phase3c_low_volatility")
                 return False, 0, f"phase3c_reject: low_volatility={vol_pct:.2f}% < {min_volatility}%"
 
             # (3) RSI 25-35 + 중저변동성 콤보 차단
@@ -803,11 +876,11 @@ class ShortEngine:
             rsi_danger_high = float(os.getenv("SHORT_PHASE3C_RSI_DANGER_HIGH", "35"))
             vol_danger_max = float(os.getenv("SHORT_PHASE3C_VOL_DANGER_MAX", "4.0"))
             if rsi_danger_low <= rsi <= rsi_danger_high and vol_pct > 0 and vol_pct < vol_danger_max:
-                print(f"[SHORT_ENTRY][P3C] RSI_VOL_COMBO: RSI={rsi:.1f} in [{rsi_danger_low}-{rsi_danger_high}] + vol={vol_pct:.2f}% < {vol_danger_max}%")
-                print(f"[SHORT_ENTRY] decision=SKIP reason=phase3c_rsi_vol_combo")
+                print(f"[Short][P3C] RSI_VOL_COMBO: RSI={rsi:.1f} in [{rsi_danger_low}-{rsi_danger_high}] + vol={vol_pct:.2f}% < {vol_danger_max}%")
+                print(f"[Short] decision=SKIP reason=phase3c_rsi_vol_combo")
                 return False, 0, f"phase3c_reject: rsi_vol_combo rsi={rsi:.1f} vol={vol_pct:.2f}%"
 
-            print(f"[SHORT_ENTRY][P3C] passed: symbol={base_symbol} rsi={rsi:.1f} vol={vol_pct:.2f}%")
+            print(f"[Short][P3C] passed: symbol={base_symbol} rsi={rsi:.1f} vol={vol_pct:.2f}%")
 
         # 진입 모드별 판단
         should_buy = False
@@ -852,19 +925,21 @@ class ShortEngine:
 
         elif self.entry_mode == "ai":
             # P1-558: AI 모드 상세 로그
+            # Dynamic Regime: 동적 확신도 임계값 적용
+            effective_min_conf = dynamic_min_confidence
             print(f"[SHORT_ENTRY][AI] checking conditions...")
-            print(f"[SHORT_ENTRY][AI] decision={ai_decision} confidence={ai_confidence:.0f}%")
+            print(f"[SHORT_ENTRY][AI] decision={ai_decision} confidence={ai_confidence:.0f}% min_required={effective_min_conf}% (Mode: {current_regime})")
 
             # P1-615: AI가 BUY 판단 + 최소 확신도 충족 시 SHORT 진입
             # (BUY = 반등 예상 = SHORT 전략과 일치)
             if ai_decision.upper() == "BUY":
-                if ai_confidence >= self.entry_min_ai_conf:
+                if ai_confidence >= effective_min_conf:
                     should_buy = True
-                    reason = f"ai_entry: decision={ai_decision} confidence={ai_confidence:.0f}%"
-                    print(f"[SHORT_ENTRY] decision=ENTER reason=ai_buy_confirmed")
+                    reason = f"ai_entry: decision={ai_decision} confidence={ai_confidence:.0f}% regime={current_regime}"
+                    print(f"[SHORT_ENTRY] decision=ENTER reason=ai_buy_confirmed (regime={current_regime})")
                 else:
                     print(f"[SHORT_ENTRY] decision=SKIP reason=confidence_below_min")
-                    return False, 0, f"ai_reject: confidence={ai_confidence:.0f}% < {self.entry_min_ai_conf}%"
+                    return False, 0, f"ai_reject: confidence={ai_confidence:.0f}% < {effective_min_conf}% (regime={current_regime})"
             else:
                 print(f"[SHORT_ENTRY] decision=SKIP reason=ai_not_buy")
                 return False, 0, f"ai_reject: decision={ai_decision} (require BUY)"

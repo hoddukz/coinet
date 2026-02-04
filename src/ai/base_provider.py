@@ -205,6 +205,8 @@ class MarketContext:
     max_reserve_use: float = 0.15  # 트랙당 예비자금 최대 사용 비율
     current_positions: Optional[List[Dict]] = None  # 현재 보유 포지션 리스트
     max_positions: int = 1  # 최대 동시 보유 종목 수
+    # Dynamic Market Regime: 시장 변동성 기반 레짐
+    market_regime: str = "STANDARD"  # "SCALPING" | "STANDARD" | "DEFENSE"
 
 
 class AIProvider(ABC):
