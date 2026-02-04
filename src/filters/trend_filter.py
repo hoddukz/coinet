@@ -233,10 +233,10 @@ trend_filter_daily = TrendFilter(
     threshold_env_key="TREND_FILTER_RATIO_THRESHOLD_LONG",
 )
 
-# SHORT용: 4시간봉 추세 필터 (기본 0.90)
+# SHORT용: 1시간봉 추세 필터 (기본 0.90)
 trend_filter_4h = TrendFilter(
-    timeframe="minute240",
-    name="SHORT_4H",
+    timeframe="minute60",
+    name="SHORT_1H",
     ratio_threshold=0.90,
     threshold_env_key="TREND_FILTER_RATIO_THRESHOLD_SHORT",
 )

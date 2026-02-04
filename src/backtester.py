@@ -94,9 +94,9 @@ class Backtester:
 
         # 최대 200개씩 가져오기
         if end_dt:
-            df = pyupbit.get_ohlcv(self.symbol, interval="minute240", count=min(count, 200), to=end_dt)
+            df = pyupbit.get_ohlcv(self.symbol, interval="minute60", count=min(count, 200), to=end_dt)
         else:
-            df = pyupbit.get_ohlcv(self.symbol, interval="minute240", count=min(count, 200))
+            df = pyupbit.get_ohlcv(self.symbol, interval="minute60", count=min(count, 200))
 
         if df is not None and not df.empty:
             all_data.append(df)
@@ -106,7 +106,7 @@ class Backtester:
             if not all_data:
                 break
             oldest = all_data[0].index[0]
-            more = pyupbit.get_ohlcv(self.symbol, interval="minute240", count=200, to=oldest)
+            more = pyupbit.get_ohlcv(self.symbol, interval="minute60", count=200, to=oldest)
             if more is None or more.empty:
                 break
             all_data.insert(0, more)
