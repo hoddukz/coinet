@@ -1786,16 +1786,10 @@ def run_trading_cycle(
                         fee = getattr(result, 'fee', 0) or 0
                         print(f"[SHORT_TRADE] side=SELL symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f} fee={fee:.0f}")
 
-                        # Phase 4: TIMEOUT 분류 로깅 (BAD_ENTRY/PARTIAL/MISS_BY_TIME)
+                        # Phase 4: TIMEOUT 분류 및 정책 적용 (BAD_ENTRY → 쿨다운)
                         if exit_reason == ShortExitReason.TIMEOUT:
                             mfe_pct = (pos.highest_price - pos.entry_price) / pos.entry_price if pos.entry_price > 0 else 0
-                            if mfe_pct < 0.005:
-                                timeout_class = "BAD_ENTRY"
-                            elif mfe_pct < 0.015:
-                                timeout_class = "PARTIAL"
-                            else:
-                                timeout_class = "MISS_BY_TIME"
-                            print(f"[TIMEOUT_CLASS] symbol={symbol} class={timeout_class} mfe_pct={mfe_pct*100:.2f}% entry_price={pos.entry_price:,.0f} highest={pos.highest_price:,.0f}")
+                            short_engine.record_timeout_exit(symbol, mfe_pct, target_tp_pct=short_engine.tp_pct)
 
                         # 엔진 포지션 정리 (P1-584: SHORT SSOT는 short_engine만)
                         short_engine.close_position(exit_reason, trader=trader)
