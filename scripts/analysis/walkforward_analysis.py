@@ -11,11 +11,17 @@ Walk-forward 분석 (학습/검증 분리)
 
 사용법:
     python scripts/walkforward_analysis.py
+
+출력:
+    archive/analysis/walkforward_{timestamp}.json
+    archive/analysis/walkforward_{timestamp}.txt (리포트)
+    logs/walkforward_{timestamp}.log (상세 로그)
 """
 
 import os
 import sys
 import json
+import logging
 import random
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -33,12 +39,14 @@ sys.path.insert(0, PROJECT_ROOT)
 # =============================================================================
 OHLCV_DIR = os.path.join(PROJECT_ROOT, "archive", "ohlcv")
 RESULTS_DIR = os.path.join(PROJECT_ROOT, "archive", "analysis")
+LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
 os.makedirs(RESULTS_DIR, exist_ok=True)
+os.makedirs(LOG_DIR, exist_ok=True)
 
 # 심볼 설정 (랜덤 15 + BTC, ETH)
 LONG_SYMBOLS = ["BTC", "ETH"]
-SHORT_SYMBOLS = ["XRP", "UNI", "APT", "ETC", "AAVE", "TRX", "ADA",
-                 "LINK", "AVAX", "OP", "NEAR", "PEPE", "POL", "AXS", "SHIB"]
+SHORT_SYMBOLS = ["SHIB", "TRX", "MANA", "BCH", "DOGE", "XRP", "AVAX",
+                 "XLM", "APT", "SOL", "SUI", "SEI", "AXS", "HBAR", "NEAR"]
 
 # 기간 설정
 TRAIN_START = datetime(2024, 2, 1)
@@ -382,46 +390,47 @@ def compare_patterns(train_stats: Dict, val_stats: Dict) -> Dict:
     return comparison
 
 
-def print_report(train_stats: Dict, val_stats: Dict, comparison: Dict):
-    """결과 출력"""
-    print("\n" + "=" * 70)
-    print("  Walk-forward 분석 결과")
-    print("=" * 70)
+def format_report(train_stats: Dict, val_stats: Dict, comparison: Dict) -> str:
+    """결과 리포트 생성"""
+    lines = []
+    lines.append("\n" + "=" * 70)
+    lines.append("  Walk-forward 분석 결과")
+    lines.append("=" * 70)
 
-    print(f"\n[1] 기간별 요약")
-    print("-" * 50)
-    print(f"  {'':15} {'Training':>15} {'Validation':>15}")
-    print(f"  {'기간':15} {'2024-02~2025-01':>15} {'2025-02~2025-12':>15}")
-    print(f"  {'거래 수':15} {train_stats.get('trades', 0):>15} {val_stats.get('trades', 0):>15}")
-    print(f"  {'승률':15} {train_stats.get('win_rate', 0):>14.1f}% {val_stats.get('win_rate', 0):>14.1f}%")
-    print(f"  {'평균 PNL':15} {train_stats.get('avg_pnl', 0):>14.2f}% {val_stats.get('avg_pnl', 0):>14.2f}%")
-    print(f"  {'TIMEOUT 비율':15} {train_stats.get('timeout_pct', 0):>14.1f}% {val_stats.get('timeout_pct', 0):>14.1f}%")
+    lines.append(f"\n[1] 기간별 요약")
+    lines.append("-" * 50)
+    lines.append(f"  {'':15} {'Training':>15} {'Validation':>15}")
+    lines.append(f"  {'기간':15} {'2024-02~2025-01':>15} {'2025-02~2025-12':>15}")
+    lines.append(f"  {'거래 수':15} {train_stats.get('trades', 0):>15} {val_stats.get('trades', 0):>15}")
+    lines.append(f"  {'승률':15} {train_stats.get('win_rate', 0):>14.1f}% {val_stats.get('win_rate', 0):>14.1f}%")
+    lines.append(f"  {'평균 PNL':15} {train_stats.get('avg_pnl', 0):>14.2f}% {val_stats.get('avg_pnl', 0):>14.2f}%")
+    lines.append(f"  {'TIMEOUT 비율':15} {train_stats.get('timeout_pct', 0):>14.1f}% {val_stats.get('timeout_pct', 0):>14.1f}%")
 
-    print(f"\n[2] TIMEOUT 분류 일관성")
-    print("-" * 50)
+    lines.append(f"\n[2] TIMEOUT 분류 일관성")
+    lines.append("-" * 50)
     for cls, data in comparison.get("timeout_consistency", {}).items():
         consistent = "✅" if data.get("consistent") else "❌"
-        print(f"  {cls:15} Train:{data['train_pct']:5.1f}% Val:{data['val_pct']:5.1f}% {consistent}")
+        lines.append(f"  {cls:15} Train:{data['train_pct']:5.1f}% Val:{data['val_pct']:5.1f}% {consistent}")
 
-    print(f"\n[3] RSI 구간별 BAD_ENTRY (일관성 체크)")
-    print("-" * 50)
+    lines.append(f"\n[3] RSI 구간별 BAD_ENTRY (일관성 체크)")
+    lines.append("-" * 50)
     for rng, data in comparison.get("rsi_consistency", {}).items():
         consistent = "✅" if data.get("consistent") else "❌"
-        print(f"  RSI {rng:8} Train:{data['train_bad_entry_pct']:5.1f}% Val:{data['val_bad_entry_pct']:5.1f}% {consistent}")
+        lines.append(f"  RSI {rng:8} Train:{data['train_bad_entry_pct']:5.1f}% Val:{data['val_bad_entry_pct']:5.1f}% {consistent}")
 
-    print(f"\n[4] 심볼별 BAD_ENTRY (일관성 체크)")
-    print("-" * 50)
+    lines.append(f"\n[4] 심볼별 BAD_ENTRY (일관성 체크)")
+    lines.append("-" * 50)
     sorted_syms = sorted(
         comparison.get("symbol_consistency", {}).items(),
         key=lambda x: -x[1].get("train_bad_entry_pct", 0)
     )
     for sym, data in sorted_syms[:10]:
         consistent = "✅" if data.get("consistent") else "❌"
-        print(f"  {sym:6} Train:{data['train_bad_entry_pct']:5.1f}% Val:{data['val_bad_entry_pct']:5.1f}% {consistent}")
+        lines.append(f"  {sym:6} Train:{data['train_bad_entry_pct']:5.1f}% Val:{data['val_bad_entry_pct']:5.1f}% {consistent}")
 
     # 신뢰할 수 있는 패턴 추출
-    print(f"\n[5] 신뢰할 수 있는 패턴 (Train/Val 일관)")
-    print("-" * 50)
+    lines.append(f"\n[5] 신뢰할 수 있는 패턴 (Train/Val 일관)")
+    lines.append("-" * 50)
     reliable_patterns = []
 
     # 심볼 패턴
@@ -436,52 +445,82 @@ def print_report(train_stats: Dict, val_stats: Dict, comparison: Dict):
 
     if reliable_patterns:
         for p in reliable_patterns:
-            print(f"  - {p}")
+            lines.append(f"  - {p}")
     else:
-        print("  특별히 신뢰할 수 있는 고위험 패턴 없음")
+        lines.append("  특별히 신뢰할 수 있는 고위험 패턴 없음")
 
-    print("\n" + "=" * 70)
+    lines.append("\n" + "=" * 70)
+
+    return "\n".join(lines)
+
+
+def setup_logger(timestamp: str) -> logging.Logger:
+    """로거 설정"""
+    logger = logging.getLogger("walkforward")
+    logger.setLevel(logging.DEBUG)
+
+    # 파일 핸들러
+    log_file = os.path.join(LOG_DIR, f"walkforward_{timestamp}.log")
+    fh = logging.FileHandler(log_file, encoding='utf-8')
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(logging.Formatter('%(asctime)s | %(message)s', datefmt='%H:%M:%S'))
+
+    # 콘솔 핸들러
+    ch = logging.StreamHandler()
+    ch.setLevel(logging.INFO)
+    ch.setFormatter(logging.Formatter('%(message)s'))
+
+    logger.addHandler(fh)
+    logger.addHandler(ch)
+
+    return logger, log_file
 
 
 def main():
-    print("Walk-forward 분석 시작...")
-    print(f"심볼: BTC, ETH + {len(SHORT_SYMBOLS)}개 알트")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    logger, log_file = setup_logger(timestamp)
+
+    logger.info("=" * 70)
+    logger.info("  Walk-forward 분석 시작")
+    logger.info("=" * 70)
+    logger.info(f"심볼: BTC, ETH + {len(SHORT_SYMBOLS)}개 알트")
+    logger.info(f"SHORT 심볼: {', '.join(SHORT_SYMBOLS)}")
 
     # 데이터 로드
-    print("\n데이터 로드 중...")
+    logger.info("\n데이터 로드 중...")
     data = {}
     for symbol in LONG_SYMBOLS + SHORT_SYMBOLS:
         df = load_ohlcv(symbol)
         if df is not None:
             data[symbol] = df
-            print(f"  {symbol}: {len(df)} rows")
+            logger.info(f"  {symbol}: {len(df)} rows")
         else:
-            print(f"  {symbol}: 파일 없음")
+            logger.warning(f"  {symbol}: 파일 없음")
 
     if "BTC" not in data:
-        print("BTC 데이터 없음, 종료")
+        logger.error("BTC 데이터 없음, 종료")
         return 1
 
     # Training 백테스트
-    print(f"\n[Training] 2024-02-01 ~ 2025-01-31")
+    logger.info(f"\n[Training] 2024-02-01 ~ 2025-01-31")
     train_trades = run_backtest(data, TRAIN_START, TRAIN_END)
     train_stats = analyze_trades(train_trades, "Training")
-    print(f"  거래 수: {len(train_trades)}")
+    logger.info(f"  거래 수: {len(train_trades)}")
 
     # Validation 백테스트
-    print(f"\n[Validation] 2025-02-01 ~ 2025-12-31")
+    logger.info(f"\n[Validation] 2025-02-01 ~ 2025-12-31")
     val_trades = run_backtest(data, VAL_START, VAL_END)
     val_stats = analyze_trades(val_trades, "Validation")
-    print(f"  거래 수: {len(val_trades)}")
+    logger.info(f"  거래 수: {len(val_trades)}")
 
     # 비교 분석
     comparison = compare_patterns(train_stats, val_stats)
 
-    # 결과 출력
-    print_report(train_stats, val_stats, comparison)
+    # 결과 출력 (콘솔 + 로그)
+    report = format_report(train_stats, val_stats, comparison)
+    logger.info(report)
 
     # 결과 저장
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     result = {
         "timestamp": timestamp,
         "symbols": {"long": LONG_SYMBOLS, "short": SHORT_SYMBOLS},
@@ -490,10 +529,23 @@ def main():
         "comparison": comparison,
     }
 
-    filepath = os.path.join(RESULTS_DIR, f"walkforward_{timestamp}.json")
-    with open(filepath, 'w', encoding='utf-8') as f:
+    # JSON 저장
+    json_path = os.path.join(RESULTS_DIR, f"walkforward_{timestamp}.json")
+    with open(json_path, 'w', encoding='utf-8') as f:
         json.dump(result, f, indent=2, ensure_ascii=False, default=str)
-    print(f"\n결과 저장: {filepath}")
+
+    # TXT 리포트 저장
+    txt_path = os.path.join(RESULTS_DIR, f"walkforward_{timestamp}.txt")
+    with open(txt_path, 'w', encoding='utf-8') as f:
+        f.write(report)
+
+    logger.info("")
+    logger.info("=" * 70)
+    logger.info(f"결과 저장:")
+    logger.info(f"  JSON: {json_path}")
+    logger.info(f"  리포트: {txt_path}")
+    logger.info(f"  로그: {log_file}")
+    logger.info("=" * 70)
 
     return 0
 
