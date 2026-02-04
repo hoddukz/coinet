@@ -1631,6 +1631,9 @@ def run_trading_cycle(
         sys.exit(1)
     short_engine.print_status_oneline()  # P1-559 + P1-579: 1줄 상태 출력
 
+    # Phase 4: 레짐 업데이트 (DEFENSE/ATTACK 모드 결정)
+    short_engine.update_regime()
+
     # P1-566 + P1-600 + P1-619: 포지션 정합성 체크
     if short_engine.enabled:
         holdings = trader.get_holdings()
