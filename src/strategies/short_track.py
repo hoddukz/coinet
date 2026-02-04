@@ -208,6 +208,17 @@ class ShortEngine:
         self._last_timeout_type: Optional[str] = None  # BAD_ENTRY / PARTIAL / MISS_BY_TIME
         self._last_timeout_symbol: Optional[str] = None
 
+        # ========================================
+        # Phase 4: 레짐 스위치 (DEFENSE/ATTACK)
+        # ========================================
+        self.regime_switch_enabled = os.getenv("SHORT_REGIME_SWITCH", "true").lower() == "true"
+        # ATTACK 모드에서만 적용되는 완화 설정
+        self.attack_hold_extend_ratio = self._parse_float("SHORT_ATTACK_HOLD_EXTEND", 1.3)  # HOLD 30% 연장
+        self.attack_tp_relax_ratio = self._parse_float("SHORT_ATTACK_TP_RELAX", 0.8)  # TP 20% 완화
+        # 캐시: 현재 레짐 (매 사이클 업데이트)
+        self._current_regime: str = "DEFENSE"
+        self._regime_attack_allowed: bool = False
+
         # 상태 파일에서 포지션 복구
         self._load_position_from_state()
 
@@ -950,7 +961,7 @@ class ShortEngine:
                 return True, ExitReason.BREAKEVEN, msg
 
         # ========================================
-        # Phase 1.2: 타임아웃 체크 (모멘텀 기반 연장)
+        # Phase 1.2 + Phase 4: 타임아웃 체크 (모멘텀 + 레짐 기반 연장)
         # ========================================
         if self.max_hold_minutes > 0:
             hold_minutes = (datetime.now() - pos.entry_time).total_seconds() / 60
@@ -958,11 +969,18 @@ class ShortEngine:
             # 모멘텀 판단: 고점 갱신 중이거나 트레일링 활성화
             has_momentum = pos.trailing_active or (current_price > pos.highest_price)
 
-            # 모멘텀이 있으면 연장 타임아웃, 없으면 기본 타임아웃
+            # 기본 타임아웃 결정
             effective_timeout = self.extended_hold_minutes if has_momentum else self.max_hold_minutes
 
+            # Phase 4: ATTACK 모드에서 추가 HOLD 연장
+            if self.regime_switch_enabled and self._regime_attack_allowed:
+                effective_timeout = effective_timeout * self.attack_hold_extend_ratio
+                regime_str = "ATTACK"
+            else:
+                regime_str = "DEFENSE"
+
             if hold_minutes >= effective_timeout:
-                msg = f"timeout triggered hold={hold_minutes:.0f}m >= max={effective_timeout}m (momentum={has_momentum})"
+                msg = f"timeout triggered hold={hold_minutes:.0f}m >= max={effective_timeout:.0f}m (momentum={has_momentum} regime={regime_str})"
                 print(f"[SHORT_ENGINE] {msg}")
                 print(f"[SHORT_EXIT] decision=EXIT reason=timeout priority=2")
                 return True, ExitReason.TIMEOUT, msg
@@ -1414,4 +1432,82 @@ class ShortEngine:
                 "symbol": self._last_timeout_symbol,
             },
             "active_cooldowns": timeout_block_state.get_all_cooldowns(),
+        }
+
+    # ========================================
+    # Phase 4: 레짐 스위치 (DEFENSE/ATTACK)
+    # ========================================
+    def update_regime(self, trades: list = None):
+        """
+        Phase 4: 레짐 상태 업데이트
+
+        최근 거래 히스토리를 기반으로 DEFENSE/ATTACK 모드 결정.
+        ATTACK 모드에서만 HOLD 연장, TP 완화 등이 적용됨.
+
+        Args:
+            trades: 최근 거래 리스트 (없으면 히스토리에서 로드)
+        """
+        if not self.regime_switch_enabled:
+            self._current_regime = "DEFENSE"
+            self._regime_attack_allowed = False
+            return
+
+        try:
+            from src.analysis.market_regime import check_market_regime, load_trades_from_history
+            from src.state import market_regime_state
+
+            # 거래 히스토리 로드
+            if trades is None:
+                history_file = "archive/db/position_history.json"
+                trades = load_trades_from_history(history_file, track="SHORT", limit=50)
+
+            # 레짐 판단
+            regime = check_market_regime(trades)
+
+            # 상태 저장
+            market_regime_state.update_regime(
+                allowed=regime.allowed,
+                reason=regime.reason,
+                metrics={
+                    "limit_tp_ratio": regime.limit_tp_ratio,
+                    "timeout_avg_mfe": regime.timeout_avg_mfe,
+                    "sl_ratio": regime.sl_ratio,
+                    "be_ratio": regime.be_ratio,
+                },
+            )
+
+            # 엔진 캐시 업데이트
+            self._current_regime = "ATTACK" if regime.allowed else "DEFENSE"
+            self._regime_attack_allowed = regime.allowed
+
+            print(regime.summary())
+
+        except Exception as e:
+            print(f"[SHORT_REGIME][ERROR] update failed: {e}")
+            self._current_regime = "DEFENSE"
+            self._regime_attack_allowed = False
+
+    def get_current_regime(self) -> str:
+        """현재 레짐 반환 (DEFENSE/ATTACK)"""
+        return self._current_regime
+
+    def is_attack_mode(self) -> bool:
+        """ATTACK 모드 여부"""
+        return self._regime_attack_allowed
+
+    def get_regime_info(self) -> dict:
+        """Phase 4: 레짐 상태 정보"""
+        from src.state import market_regime_state
+
+        regime, allowed, metrics = market_regime_state.get_current_regime()
+
+        return {
+            "enabled": self.regime_switch_enabled,
+            "current_regime": self._current_regime,
+            "attack_allowed": self._regime_attack_allowed,
+            "attack_settings": {
+                "hold_extend_ratio": self.attack_hold_extend_ratio,
+                "tp_relax_ratio": self.attack_tp_relax_ratio,
+            },
+            "metrics": metrics,
         }
