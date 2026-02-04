@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tag: util
-# Path: /Users/hodduk/Documents/git/coinet/scripts/ops_console.sh
+# Path: /Users/hodduk/Documents/git/coinet/scripts/ops/ops_console.sh
 #
 # Coinet 운영 콘솔 - 대화형 메뉴 기반 운영 도구
 # 사용법: ./scripts/ops_console.sh
@@ -11,7 +11,7 @@ set -uo pipefail
 # 설정
 # ============================================
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"  # scripts/ops → scripts → project root
 ARCHIVE_DIR="$PROJECT_DIR/archive"
 STATE_DIR="$ARCHIVE_DIR/state"
 DB_DIR="$ARCHIVE_DIR/db"
