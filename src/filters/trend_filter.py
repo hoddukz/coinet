@@ -29,7 +29,8 @@ Phase 1: BTC 추세 필터 (하락장 브레이크)
 환경변수:
     TREND_FILTER_ENABLED: 필터 ON/OFF (기본: true)
     TREND_FILTER_CONFIRM_N: 히스테리시스 확인 횟수 (기본: 2)
-    TREND_FILTER_RATIO_THRESHOLD: MA20/MA60 비율 임계값 (기본: 0.95, 5% 하락까지 허용)
+    TREND_FILTER_RATIO_THRESHOLD_LONG: LONG용 임계값 (기본: 0.95)
+    TREND_FILTER_RATIO_THRESHOLD_SHORT: SHORT용 임계값 (기본: 0.90)
 """
 
 import os
@@ -60,11 +61,15 @@ class TrendFilter:
         self,
         timeframe: str,
         name: str = "",
+        ratio_threshold: float = 0.95,
+        threshold_env_key: str = None,
     ):
         """
         Args:
             timeframe: 봉 타입 (day, minute240 등)
             name: 필터 이름 (로그용)
+            ratio_threshold: MA20/MA60 비율 임계값 기본값
+            threshold_env_key: 임계값 환경변수 키 (있으면 환경변수 우선)
         """
         self.timeframe = timeframe
         self.name = name or f"trend_{timeframe}"
@@ -72,7 +77,12 @@ class TrendFilter:
         # 환경변수에서 설정 로드
         self.enabled = os.getenv("TREND_FILTER_ENABLED", "true").lower() == "true"
         self.confirm_n = int(os.getenv("TREND_FILTER_CONFIRM_N", "2"))
-        self.ratio_threshold = float(os.getenv("TREND_FILTER_RATIO_THRESHOLD", "0.95"))
+
+        # 임계값: 환경변수 > 파라미터 기본값
+        if threshold_env_key and os.getenv(threshold_env_key):
+            self.ratio_threshold = float(os.getenv(threshold_env_key))
+        else:
+            self.ratio_threshold = ratio_threshold
 
         # 상태
         self._confirm_count = 0
@@ -174,14 +184,18 @@ class TrendFilter:
 # 싱글톤 인스턴스
 # ============================================
 
-# LONG용: 일봉 추세 필터
+# LONG용: 일봉 추세 필터 (기본 0.95)
 trend_filter_daily = TrendFilter(
     timeframe="day",
     name="LONG_DAILY",
+    ratio_threshold=0.95,
+    threshold_env_key="TREND_FILTER_RATIO_THRESHOLD_LONG",
 )
 
-# SHORT용: 4시간봉 추세 필터
+# SHORT용: 4시간봉 추세 필터 (기본 0.90)
 trend_filter_4h = TrendFilter(
     timeframe="minute240",
     name="SHORT_4H",
+    ratio_threshold=0.90,
+    threshold_env_key="TREND_FILTER_RATIO_THRESHOLD_SHORT",
 )
