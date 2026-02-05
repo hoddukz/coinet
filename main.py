@@ -2782,8 +2782,7 @@ def main():
     scan_interval = 3600  # 1시간
     current_best_symbol = args.symbol
 
-    # 데일리 리포트 발송 여부 추적
-    last_daily_report_date = None
+    # 데일리 리포트 발송 여부 추적 (파일 기반: archive/state/daily_report_state.json)
 
     def scan_and_select_coin():
         """멀티 코인 스캔 후 최적 코인 선택"""
@@ -2850,17 +2849,27 @@ def main():
                 return args.symbol
 
     def send_daily_report_if_needed():
-        """자정에 데일리 리포트 자동 발송"""
-        nonlocal last_daily_report_date
+        """자정에 데일리 리포트 자동 발송 (파일 기반 중복 방지)"""
+        from src.paths import get_state_path
+        import json as _json
+
         now = datetime.now()
+        report_state_file = get_state_path("daily_report_state.json")
 
         # 00:00 ~ 00:30 사이에만 체크
         if now.hour == 0 and now.minute < 30:
-            today = now.date()
+            today = now.date().isoformat()
 
-            # 오늘 이미 발송했으면 스킵
-            if last_daily_report_date == today:
-                return
+            # 파일에서 마지막 발송 날짜 확인
+            try:
+                if os.path.exists(report_state_file):
+                    with open(report_state_file, "r") as f:
+                        report_state = _json.load(f)
+                    if report_state.get("last_report_date") == today:
+                        return  # 오늘 이미 발송
+
+            except Exception:
+                pass
 
             # 어제 통계 가져오기
             yesterday = (now - timedelta(days=1)).date().isoformat()
@@ -2878,7 +2887,12 @@ def main():
                 )
                 print(f"📊 데일리 리포트 발송 완료 ({yesterday})")
 
-            last_daily_report_date = today
+            # 발송 여부와 무관하게 오늘 날짜 기록 (stats 없어도 재시도 방지)
+            try:
+                with open(report_state_file, "w") as f:
+                    _json.dump({"last_report_date": today}, f)
+            except Exception as e:
+                print(f"[DAILY_REPORT] state save error: {e}")
 
     if args.loop:
         # 반복 실행 모드
@@ -2947,6 +2961,8 @@ def main():
                 time.sleep(args.interval * 60)
     else:
         # 1회 실행
+        # 데일리 리포트 자동 발송 체크
+        send_daily_report_if_needed()
         # P1-542: 사이클 시작 시 심볼 결정 (1회)
         if args.multi and coin_scanner:
             # 기존 멀티 코인 모드 (CoinScanner)
