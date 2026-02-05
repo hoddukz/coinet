@@ -72,6 +72,7 @@ from src.strategies.multi_position_helper import (
 )
 from src.config import get_long_max_positions, get_short_max_positions
 from src.state.multi_positions import get_short_manager, get_long_manager  # P1-619: 멀티포지션 reconcile
+from src.state import ai_throttle_state  # P1-623: AI 호출 스로틀 + 패닉콜
 
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
@@ -1258,46 +1259,89 @@ def run_trading_cycle(
 
                     # ========================================
                     # P1-606: LONG 전용 AI 분석
+                    # P1-623: AI 스로틀 + 패닉콜 게이트
                     # ========================================
                     long_ai_decision = "HOLD"
                     long_ai_confidence = 0.0
                     long_decision_ai = None  # P1-620: AI 결정 객체 초기화
                     current_price = long_analyzer.get_current_price()
 
-                    # P1-620: 심볼 루프 내에서 각 LONG 심볼별 AI 분석
-                    try:
-                        print(f"\n🧠 [LONG_AI] {ai.name} LONG 분석 요청 중... ({long_symbol})")
-                        context_long = long_analyzer.get_market_context(
-                            balance=balance,
-                            holdings=holdings,
-                            include_news=False,
-                        )
-                        context_long.strategy = "LONG"
+                    # P1-623: RSI 추출 (스로틀 판단용 - context 생성 전이므로 별도 조회)
+                    _long_pre_context = long_analyzer.get_market_context(
+                        balance=balance,
+                        holdings=holdings,
+                        include_news=False,
+                    )
+                    _long_rsi = _pick_rsi(_long_pre_context.indicators) if _long_pre_context else None
 
-                        # P1-610: 멀티 포지션 컨텍스트 추가
-                        multi_ctx = get_multi_position_context("LONG", total_krw)
-                        context_long.available_budget = multi_ctx["available_budget"]
-                        context_long.reserve_fund = multi_ctx["reserve_fund"]
-                        context_long.max_reserve_use = multi_ctx["max_reserve_use"]
-                        context_long.current_positions = multi_ctx["current_positions"]
-                        context_long.max_positions = multi_ctx["max_positions"]
+                    # P1-623: AI 호출 여부 판단
+                    run_long_ai, long_ai_reason = ai_throttle_state.should_run_ai(
+                        "LONG", long_symbol, current_price, _long_rsi
+                    )
 
-                        long_decision_ai: TradingDecision = ai.analyze(context_long)
-                        long_decision_ai = validate_decision(long_decision_ai, balance=balance, min_order_amount=get_min_buy_order_krw())
-                        long_ai_decision = long_decision_ai.action.value
-                        long_ai_confidence = long_decision_ai.confidence * 100  # 0~1 → 0~100
+                    if run_long_ai:
+                        # P1-620: 심볼 루프 내에서 각 LONG 심볼별 AI 분석
+                        try:
+                            print(f"\n🧠 [LONG_AI] {ai.name} LONG 분석 요청 중... ({long_symbol}) [{long_ai_reason}]")
+                            context_long = _long_pre_context
+                            context_long.strategy = "LONG"
 
-                        # P1-610: AI allocation 로그
-                        print(f"[LONG_AI] result: action={long_ai_decision} confidence={long_ai_confidence:.0f}% allocation={long_decision_ai.allocation:.0%}")
-                        if long_decision_ai.use_reserve:
-                            print(f"[LONG_AI] reserve: use={long_decision_ai.use_reserve} allocation={long_decision_ai.reserve_allocation:.0%}")
-                        print(f"[LONG_AI] reason: {long_decision_ai.reason}")
+                            # P1-610: 멀티 포지션 컨텍스트 추가
+                            multi_ctx = get_multi_position_context("LONG", total_krw)
+                            context_long.available_budget = multi_ctx["available_budget"]
+                            context_long.reserve_fund = multi_ctx["reserve_fund"]
+                            context_long.max_reserve_use = multi_ctx["max_reserve_use"]
+                            context_long.current_positions = multi_ctx["current_positions"]
+                            context_long.max_positions = multi_ctx["max_positions"]
 
-                    except Exception as e:
-                        print(f"[LONG_AI][WARN] AI 분석 실패 - HOLD 폴백: {e}")
-                        long_ai_decision = "HOLD"
-                        long_ai_confidence = 0.0
-                        logger.log_error("LONG AI 분석", e)
+                            long_decision_ai: TradingDecision = ai.analyze(context_long)
+                            long_decision_ai = validate_decision(long_decision_ai, balance=balance, min_order_amount=get_min_buy_order_krw())
+                            long_ai_decision = long_decision_ai.action.value
+                            long_ai_confidence = long_decision_ai.confidence * 100  # 0~1 → 0~100
+
+                            # P1-610: AI allocation 로그
+                            print(f"[LONG_AI] {long_ai_reason} → action={long_ai_decision} confidence={long_ai_confidence:.0f}% allocation={long_decision_ai.allocation:.0%}")
+                            if long_decision_ai.use_reserve:
+                                print(f"[LONG_AI] reserve: use={long_decision_ai.use_reserve} allocation={long_decision_ai.reserve_allocation:.0%}")
+                            print(f"[LONG_AI] reason: {long_decision_ai.reason}")
+
+                            # P1-623: AI 호출 결과 캐시 저장
+                            ai_throttle_state.record_ai_call("LONG", long_symbol, current_price, {
+                                "action": long_ai_decision,
+                                "confidence": long_decision_ai.confidence,
+                                "reason": long_decision_ai.reason,
+                                "allocation": long_decision_ai.allocation,
+                                "use_reserve": long_decision_ai.use_reserve,
+                                "reserve_allocation": long_decision_ai.reserve_allocation,
+                                "expected_gain_pct": long_decision_ai.expected_gain_pct,
+                                "symbol": long_symbol,
+                            })
+
+                        except Exception as e:
+                            print(f"[LONG_AI][WARN] AI 분석 실패 - HOLD 폴백: {e}")
+                            long_ai_decision = "HOLD"
+                            long_ai_confidence = 0.0
+                            logger.log_error("LONG AI 분석", e)
+                    else:
+                        # P1-623: 캐시된 AI 판단 재사용
+                        cached = ai_throttle_state.get_cached_decision("LONG", long_symbol)
+                        if cached:
+                            long_ai_decision = cached.get("action", "HOLD")
+                            long_ai_confidence = cached.get("confidence", 0.0) * 100
+                            # TradingDecision 복원
+                            long_decision_ai = TradingDecision(
+                                action=Action(cached.get("action", "HOLD")),
+                                symbol=long_symbol,
+                                confidence=cached.get("confidence", 0.0),
+                                reason=f"[CACHED] {cached.get('reason', '')}",
+                                allocation=cached.get("allocation", 1.0),
+                                use_reserve=cached.get("use_reserve", False),
+                                reserve_allocation=cached.get("reserve_allocation", 0.0),
+                                expected_gain_pct=cached.get("expected_gain_pct"),
+                            )
+                            print(f"[LONG_AI_CACHE] ♻️ 캐시 사용 ({long_ai_reason}) → action={long_ai_decision} confidence={long_ai_confidence:.0f}%")
+                        else:
+                            print(f"[LONG_AI_CACHE] 캐시 없음 → HOLD ({long_ai_reason})")
 
                     # ========================================
                     # P1-598: LONG_EXIT 체크 (진입 전에 먼저 청산 판단)
@@ -1885,34 +1929,80 @@ def run_trading_cycle(
                                 )
 
     # 4. AI 분석 요청 (P0-106: 실패 시 HOLD 폴백)
-    print(f"🧠 {ai.name} 분석 요청 중...")
-    ai_failed = False
-    try:
-        decision: TradingDecision = ai.analyze(context)
-        # P0-106: 응답 스키마 검증 (confidence/amount 클램프)
-        decision = validate_decision(decision, balance=balance, min_order_amount=get_min_buy_order_krw())
-    except Exception as e:
-        # P0-106: AI 실패 시 HOLD로 폴백 (return 금지)
-        error_type = type(e).__name__
-        decision = create_fallback_decision(
-            symbol=symbol,
-            error_type=error_type,
-            error_msg=str(e),
-            provider=ai.name,
-        )
-        logger.log_error("AI 분석", e)
-        ai_failed = True
+    # P1-623: AI 스로틀 + 패닉콜 게이트
+    _short_rsi = _pick_rsi(indicators) if indicators else None
+    _short_price = context.current_price
 
-        # P1-602: AI 실패 알림 (dedup 적용)
-        if notifier:
-            send_deduped_alert(
-                notifier,
-                scope="SYNC",
+    run_short_ai, short_ai_reason = ai_throttle_state.should_run_ai(
+        "SHORT", symbol, _short_price, _short_rsi
+    )
+
+    ai_failed = False
+
+    if run_short_ai:
+        print(f"🧠 {ai.name} 분석 요청 중... [{short_ai_reason}]")
+        try:
+            decision: TradingDecision = ai.analyze(context)
+            # P0-106: 응답 스키마 검증 (confidence/amount 클램프)
+            decision = validate_decision(decision, balance=balance, min_order_amount=get_min_buy_order_krw())
+
+            # P1-623: AI 호출 결과 캐시 저장
+            ai_throttle_state.record_ai_call("SHORT", symbol, _short_price, {
+                "action": decision.action.value,
+                "confidence": decision.confidence,
+                "reason": decision.reason,
+                "allocation": decision.allocation,
+                "use_reserve": decision.use_reserve,
+                "reserve_allocation": decision.reserve_allocation,
+                "expected_gain_pct": decision.expected_gain_pct,
+                "symbol": symbol,
+            })
+
+        except Exception as e:
+            # P0-106: AI 실패 시 HOLD로 폴백 (return 금지)
+            error_type = type(e).__name__
+            decision = create_fallback_decision(
                 symbol=symbol,
-                case="AI_FAIL",
-                message=f"AI 분석 실패 ({error_type})",
-                context=f"{symbol} - HOLD로 처리됨"
+                error_type=error_type,
+                error_msg=str(e),
+                provider=ai.name,
             )
+            logger.log_error("AI 분석", e)
+            ai_failed = True
+
+            # P1-602: AI 실패 알림 (dedup 적용)
+            if notifier:
+                send_deduped_alert(
+                    notifier,
+                    scope="SYNC",
+                    symbol=symbol,
+                    case="AI_FAIL",
+                    message=f"AI 분석 실패 ({error_type})",
+                    context=f"{symbol} - HOLD로 처리됨"
+                )
+    else:
+        # P1-623: 캐시된 AI 판단 재사용
+        cached = ai_throttle_state.get_cached_decision("SHORT", symbol)
+        if cached:
+            decision = TradingDecision(
+                action=Action(cached.get("action", "HOLD")),
+                symbol=symbol,
+                confidence=cached.get("confidence", 0.0),
+                reason=f"[CACHED] {cached.get('reason', '')}",
+                allocation=cached.get("allocation", 1.0),
+                use_reserve=cached.get("use_reserve", False),
+                reserve_allocation=cached.get("reserve_allocation", 0.0),
+                expected_gain_pct=cached.get("expected_gain_pct"),
+            )
+            print(f"[SHORT_AI_CACHE] ♻️ 캐시 사용 ({short_ai_reason}) → action={decision.action.value} confidence={decision.confidence:.0%}")
+        else:
+            decision = create_fallback_decision(
+                symbol=symbol,
+                error_type="NO_CACHE",
+                error_msg="캐시 없음 - HOLD 폴백",
+                provider=ai.name,
+            )
+            print(f"[SHORT_AI_CACHE] 캐시 없음 → HOLD ({short_ai_reason})")
 
     logger.log_ai_decision(
         ai.name,
