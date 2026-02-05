@@ -1315,7 +1315,7 @@ def run_trading_cycle(
                                 "reserve_allocation": long_decision_ai.reserve_allocation,
                                 "expected_gain_pct": long_decision_ai.expected_gain_pct,
                                 "symbol": long_symbol,
-                            })
+                            }, reason=long_ai_reason)
 
                         except Exception as e:
                             print(f"[LONG_AI][WARN] AI 분석 실패 - HOLD 폴백: {e}")
@@ -1956,7 +1956,7 @@ def run_trading_cycle(
                 "reserve_allocation": decision.reserve_allocation,
                 "expected_gain_pct": decision.expected_gain_pct,
                 "symbol": symbol,
-            })
+            }, reason=short_ai_reason)
 
         except Exception as e:
             # P0-106: AI 실패 시 HOLD로 폴백 (return 금지)

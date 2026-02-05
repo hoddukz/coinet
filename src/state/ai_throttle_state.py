@@ -5,8 +5,9 @@
 AI 호출 스로틀 + 패닉콜 상태 관리
 
 목적:
-- AI 분석 호출을 AI_ANALYSIS_INTERVAL_SEC 간격으로 제한
-- 가격 급변/RSI 과열·침체 시 패닉콜로 즉시 AI 호출
+- AI 분석 호출을 매시 지정 분(AI_SCHEDULED_MINUTE)에만 허용
+- 콤마 구분으로 여러 분 지정 가능 (예: "1,31" → 매시 01분, 31분)
+- 가격 급변/RSI 과열·침체 시 패닉콜로 즉시 AI 호출 (정기 타이머에 영향 없음)
 - 캐시된 AI 판단 결과 재사용
 
 사용법:
@@ -15,12 +16,13 @@ AI 호출 스로틀 + 패닉콜 상태 관리
     run_ai, reason = ai_throttle_state.should_run_ai("LONG", symbol, price, rsi)
     if run_ai:
         decision = ai.analyze(context)
-        ai_throttle_state.record_ai_call("LONG", symbol, price, decision_cache)
+        ai_throttle_state.record_ai_call("LONG", symbol, price, decision_cache, reason)
     else:
         cached = ai_throttle_state.get_cached_decision("LONG", symbol)
 
 환경변수:
-    AI_ANALYSIS_INTERVAL_SEC: AI 분석 호출 간격 (기본: 1800 = 30분)
+    AI_SCHEDULED_MINUTE: 매시 몇 분에 정기 AI 호출 (콤마 구분, 기본: "1")
+        예: "1" → 매시 01분 / "1,31" → 매시 01분, 31분 / "1,16,31,46" → 15분 간격
     PANIC_PRICE_CHANGE_PCT: 패닉콜 가격 변동 임계값 (기본: 3.0%)
     PANIC_RSI_UPPER: 패닉콜 RSI 과매수 임계값 (기본: 80)
     PANIC_RSI_LOWER: 패닉콜 RSI 과매도 임계값 (기본: 20)
@@ -41,10 +43,19 @@ from src.paths import get_state_path
 STATE_FILE = get_state_path("ai_throttle_state.json")
 
 
+def _parse_scheduled_minutes(raw: str) -> list:
+    """콤마 구분 분 목록 파싱 → 정렬된 int 리스트"""
+    try:
+        minutes = sorted(set(int(m.strip()) for m in raw.split(",") if m.strip()))
+        return [m for m in minutes if 0 <= m <= 59] or [1]
+    except Exception:
+        return [1]
+
+
 def _get_config() -> dict:
     """환경변수에서 설정 로드"""
     return {
-        "interval_sec": int(os.getenv("AI_ANALYSIS_INTERVAL_SEC", "1800")),
+        "scheduled_minutes": _parse_scheduled_minutes(os.getenv("AI_SCHEDULED_MINUTE", "1")),
         "panic_price_pct": float(os.getenv("PANIC_PRICE_CHANGE_PCT", "3.0")),
         "panic_rsi_upper": float(os.getenv("PANIC_RSI_UPPER", "80")),
         "panic_rsi_lower": float(os.getenv("PANIC_RSI_LOWER", "20")),
@@ -96,7 +107,7 @@ def should_run_ai(
 
     Returns:
         (run_ai, reason): 호출 여부와 사유
-        사유: "TIME_ELAPSED" | "PANIC_PRICE" | "PANIC_RSI_HIGH" | "PANIC_RSI_LOW" | "FIRST_RUN" | "THROTTLED"
+        사유: "TIME_SCHEDULED" | "PANIC_PRICE" | "PANIC_RSI_HIGH" | "PANIC_RSI_LOW" | "FIRST_RUN" | "THROTTLED"
     """
     config = _get_config()
     state = _load_state()
@@ -108,37 +119,42 @@ def should_run_ai(
     if not entry or "last_ai_time" not in entry:
         return True, "FIRST_RUN"
 
-    last_ai_time_str = entry.get("last_ai_time", "")
     last_ai_price = entry.get("last_ai_price", 0)
 
-    # 1. 시간 필터: 마지막 호출 후 interval 경과
-    try:
-        last_ai_time = datetime.fromisoformat(last_ai_time_str)
-        elapsed_sec = (datetime.now() - last_ai_time).total_seconds()
-    except Exception:
-        return True, "FIRST_RUN"
-
-    if elapsed_sec >= config["interval_sec"]:
-        return True, "TIME_ELAPSED"
-
-    # 2. 패닉콜: 가격 급변
+    # 1. 패닉콜: 가격 급변 (정기 타이머와 무관)
     if last_ai_price and last_ai_price > 0 and current_price > 0:
         price_change_pct = abs(current_price - last_ai_price) / last_ai_price * 100
         if price_change_pct >= config["panic_price_pct"]:
             return True, "PANIC_PRICE"
 
-    # 3. 패닉콜: RSI 과매수
+    # 2. 패닉콜: RSI 과매수/과매도 (정기 타이머와 무관)
     if current_rsi is not None:
         if current_rsi >= config["panic_rsi_upper"]:
             return True, "PANIC_RSI_HIGH"
-
-        # 4. 패닉콜: RSI 과매도
         if current_rsi <= config["panic_rsi_lower"]:
             return True, "PANIC_RSI_LOW"
 
-    # 5. 해당없음 → 캐시 사용
-    remaining = int(config["interval_sec"] - elapsed_sec)
-    return False, f"THROTTLED (next in {remaining}s)"
+    # 3. 정기 호출: 매시 지정 분 체크 (콤마 구분 복수 지원)
+    now = datetime.now()
+    scheduled_minutes = config["scheduled_minutes"]
+    last_scheduled_slot = entry.get("last_scheduled_slot", "")
+    current_slot = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+
+    if now.minute in scheduled_minutes and current_slot != last_scheduled_slot:
+        return True, "TIME_SCHEDULED"
+
+    # 4. 해당없음 → 캐시 사용
+    # 다음 정기 호출까지 남은 시간 계산
+    next_minutes = [m for m in scheduled_minutes if m > now.minute]
+    if next_minutes:
+        remaining_min = next_minutes[0] - now.minute
+        next_min_val = next_minutes[0]
+    else:
+        # 다음 시간의 첫 번째 슬롯
+        remaining_min = 60 - now.minute + scheduled_minutes[0]
+        next_min_val = scheduled_minutes[0]
+
+    return False, f"THROTTLED (next at xx:{next_min_val:02d}, ~{remaining_min}m)"
 
 
 def record_ai_call(
@@ -146,6 +162,7 @@ def record_ai_call(
     symbol: str,
     current_price: float,
     decision_cache: dict,
+    reason: str = "",
 ) -> bool:
     """
     AI 호출 완료 후 상태 기록
@@ -155,8 +172,7 @@ def record_ai_call(
         symbol: 심볼
         current_price: AI 호출 시점 가격
         decision_cache: 캐시할 AI 판단 결과 dict
-            (action, confidence, reason, allocation, use_reserve,
-             reserve_allocation, expected_gain_pct, symbol 등)
+        reason: 호출 사유 ("TIME_SCHEDULED"일 때만 last_scheduled_hour 갱신)
 
     Returns:
         bool: 저장 성공 여부
@@ -164,12 +180,20 @@ def record_ai_call(
     state = _load_state()
     key = _make_key(track, symbol)
 
-    state[key] = {
-        "last_ai_time": datetime.now().isoformat(),
-        "last_ai_price": current_price,
-        "cached_decision": decision_cache,
-    }
+    # 기존 entry 유지 (last_scheduled_hour 보존)
+    existing = state.get(key, {})
 
+    existing["last_ai_time"] = datetime.now().isoformat()
+    existing["last_ai_price"] = current_price
+    existing["cached_decision"] = decision_cache
+
+    # TIME_SCHEDULED일 때만 정기 호출 슬롯 기록
+    # 패닉콜/FIRST_RUN은 정기 타이머에 영향 없음
+    if reason == "TIME_SCHEDULED":
+        now = datetime.now()
+        existing["last_scheduled_slot"] = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+
+    state[key] = existing
     return _save_state(state)
 
 
@@ -230,22 +254,14 @@ def get_status(track: str, symbol: str) -> Optional[Dict]:
         return None
 
     config = _get_config()
-    last_ai_time_str = entry.get("last_ai_time", "")
-
-    try:
-        last_ai_time = datetime.fromisoformat(last_ai_time_str)
-        elapsed_sec = int((datetime.now() - last_ai_time).total_seconds())
-        remaining_sec = max(0, config["interval_sec"] - elapsed_sec)
-    except Exception:
-        elapsed_sec = 0
-        remaining_sec = 0
+    scheduled_minutes = config["scheduled_minutes"]
+    last_scheduled_slot = entry.get("last_scheduled_slot", "")
 
     return {
         "key": key,
-        "last_ai_time": last_ai_time_str,
+        "last_ai_time": entry.get("last_ai_time", ""),
         "last_ai_price": entry.get("last_ai_price", 0),
-        "elapsed_sec": elapsed_sec,
-        "remaining_sec": remaining_sec,
-        "interval_sec": config["interval_sec"],
+        "last_scheduled_slot": last_scheduled_slot,
+        "scheduled_minutes": scheduled_minutes,
         "has_cache": entry.get("cached_decision") is not None,
     }
