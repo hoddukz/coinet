@@ -5,20 +5,29 @@
 AI 호출 스로틀 + 패닉콜 상태 관리
 
 목적:
-- AI 분석 호출을 매시 지정 분(AI_SCHEDULED_MINUTE)에만 허용
-- 콤마 구분으로 여러 분 지정 가능 (예: "1,31" → 매시 01분, 31분)
-- 가격 급변/RSI 과열·침체 시 패닉콜로 즉시 AI 호출 (정기 타이머에 영향 없음)
+- 정기 AI 분석을 매시 지정 분(AI_SCHEDULED_MINUTE)에 배치 호출
+- 패닉콜(가격 급변/RSI 과열·침체)은 개별 심볼 단위로 즉시 호출
 - 캐시된 AI 판단 결과 재사용
 
-사용법:
+배치 호출 패턴:
     from src.state import ai_throttle_state
 
-    run_ai, reason = ai_throttle_state.should_run_ai("LONG", symbol, price, rsi)
-    if run_ai:
-        decision = ai.analyze(context)
-        ai_throttle_state.record_ai_call("LONG", symbol, price, decision_cache, reason)
+    # 1. 정기 호출 체크 (사이클 레벨, 심볼 무관)
+    is_scheduled, sched_reason = ai_throttle_state.should_run_scheduled_ai()
+
+    if is_scheduled:
+        # 배치: LONG + SHORT 전 심볼 한 번에 분석
+        decisions = ai.analyze_multiple(contexts)
+        ai_throttle_state.record_batch_ai_call(results, reason="TIME_SCHEDULED")
     else:
-        cached = ai_throttle_state.get_cached_decision("LONG", symbol)
+        # 2. 개별 패닉콜 체크 (심볼별)
+        for track, symbol, price, rsi in coins:
+            is_panic, panic_reason = ai_throttle_state.check_panic_condition(track, symbol, price, rsi)
+            if is_panic:
+                decision = ai.analyze(context)
+                ai_throttle_state.record_ai_call(track, symbol, price, cache, reason=panic_reason)
+            else:
+                cached = ai_throttle_state.get_cached_decision(track, symbol)
 
 환경변수:
     AI_SCHEDULED_MINUTE: 매시 몇 분에 정기 AI 호출 (콤마 구분, 기본: "1")
@@ -29,18 +38,22 @@ AI 호출 스로틀 + 패닉콜 상태 관리
 
 상태 파일: archive/state/ai_throttle_state.json
 키: {track}_{symbol} (예: LONG_KRW-BTC, SHORT_KRW-ETH)
+배치 키: _BATCH_SCHEDULED (정기 호출 슬롯 추적)
 """
 
 import os
 import json
 from datetime import datetime
-from typing import Tuple, Optional, Dict
+from typing import Tuple, Optional, Dict, List
 
 from src.paths import get_state_path
 
 
 # 상태 파일 경로
 STATE_FILE = get_state_path("ai_throttle_state.json")
+
+# 배치 정기 호출 추적용 글로벌 키
+BATCH_KEY = "_BATCH_SCHEDULED"
 
 
 def _parse_scheduled_minutes(raw: str) -> list:
@@ -90,6 +103,140 @@ def _make_key(track: str, symbol: str) -> str:
     return f"{track}_{symbol}"
 
 
+# =============================================================================
+# 배치 AI 호출 (정기 스케줄)
+# =============================================================================
+
+def should_run_scheduled_ai() -> Tuple[bool, str]:
+    """
+    정기 배치 AI 호출 여부 판단 (사이클 레벨, 심볼 무관)
+
+    Returns:
+        (run_ai, reason): 호출 여부와 사유
+        사유: "TIME_SCHEDULED" | "THROTTLED (next at xx:MM, ~Nm)"
+    """
+    config = _get_config()
+    state = _load_state()
+
+    now = datetime.now()
+    scheduled_minutes = config["scheduled_minutes"]
+
+    batch_entry = state.get(BATCH_KEY, {})
+    last_scheduled_slot = batch_entry.get("last_scheduled_slot", "")
+    current_slot = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+
+    if now.minute in scheduled_minutes and current_slot != last_scheduled_slot:
+        return True, "TIME_SCHEDULED"
+
+    # 다음 정기 호출까지 남은 시간 계산
+    next_minutes = [m for m in scheduled_minutes if m > now.minute]
+    if next_minutes:
+        remaining_min = next_minutes[0] - now.minute
+        next_min_val = next_minutes[0]
+    else:
+        remaining_min = 60 - now.minute + scheduled_minutes[0]
+        next_min_val = scheduled_minutes[0]
+
+    return False, f"THROTTLED (next at xx:{next_min_val:02d}, ~{remaining_min}m)"
+
+
+def check_panic_condition(
+    track: str,
+    symbol: str,
+    current_price: float,
+    current_rsi: Optional[float],
+) -> Tuple[bool, str]:
+    """
+    개별 심볼 패닉콜 체크 (정기 호출과 독립)
+
+    Args:
+        track: "LONG" 또는 "SHORT"
+        symbol: 심볼 (예: KRW-BTC)
+        current_price: 현재 가격
+        current_rsi: 현재 RSI 값 (None이면 RSI 패닉콜 스킵)
+
+    Returns:
+        (is_panic, reason): 패닉 여부와 사유
+        사유: "FIRST_RUN" | "PANIC_PRICE" | "PANIC_RSI_HIGH" | "PANIC_RSI_LOW" | "NO_PANIC"
+    """
+    config = _get_config()
+    state = _load_state()
+    key = _make_key(track, symbol)
+
+    entry = state.get(key)
+
+    # 첫 실행 (캐시 없음) → 즉시 AI 호출 필요
+    if not entry or "last_ai_time" not in entry:
+        return True, "FIRST_RUN"
+
+    last_ai_price = entry.get("last_ai_price", 0)
+
+    # 1. 패닉콜: 가격 급변
+    if last_ai_price and last_ai_price > 0 and current_price > 0:
+        price_change_pct = abs(current_price - last_ai_price) / last_ai_price * 100
+        if price_change_pct >= config["panic_price_pct"]:
+            return True, "PANIC_PRICE"
+
+    # 2. 패닉콜: RSI 과매수/과매도
+    if current_rsi is not None:
+        if current_rsi >= config["panic_rsi_upper"]:
+            return True, "PANIC_RSI_HIGH"
+        if current_rsi <= config["panic_rsi_lower"]:
+            return True, "PANIC_RSI_LOW"
+
+    return False, "NO_PANIC"
+
+
+def record_batch_ai_call(results: List[Dict], reason: str = "") -> bool:
+    """
+    배치 AI 호출 결과 일괄 기록
+
+    Args:
+        results: 결과 리스트, 각 항목:
+            {
+                "track": "LONG" or "SHORT",
+                "symbol": "KRW-BTC",
+                "price": 현재가,
+                "decision": {action, confidence, reason, allocation, ...}
+            }
+        reason: 호출 사유 ("TIME_SCHEDULED"이면 배치 슬롯 갱신)
+
+    Returns:
+        bool: 저장 성공 여부
+    """
+    state = _load_state()
+    now = datetime.now()
+
+    for result in results:
+        track = result.get("track", "")
+        symbol = result.get("symbol", "")
+        if not track or not symbol:
+            continue
+
+        key = _make_key(track, symbol)
+        existing = state.get(key, {})
+
+        existing["last_ai_time"] = now.isoformat()
+        existing["last_ai_price"] = result.get("price", 0)
+        existing["cached_decision"] = result.get("decision", {})
+
+        state[key] = existing
+
+    # TIME_SCHEDULED이면 배치 슬롯 갱신
+    if reason == "TIME_SCHEDULED":
+        batch_entry = state.get(BATCH_KEY, {})
+        batch_entry["last_scheduled_slot"] = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+        batch_entry["last_batch_time"] = now.isoformat()
+        batch_entry["batch_size"] = len(results)
+        state[BATCH_KEY] = batch_entry
+
+    return _save_state(state)
+
+
+# =============================================================================
+# 개별 AI 호출 (패닉콜 / 하위 호환)
+# =============================================================================
+
 def should_run_ai(
     track: str,
     symbol: str,
@@ -97,13 +244,8 @@ def should_run_ai(
     current_rsi: Optional[float],
 ) -> Tuple[bool, str]:
     """
-    AI 분석 호출 여부 판단
-
-    Args:
-        track: "LONG" 또는 "SHORT"
-        symbol: 심볼 (예: KRW-BTC)
-        current_price: 현재 가격
-        current_rsi: 현재 RSI 값 (None이면 RSI 패닉콜 스킵)
+    [하위 호환] AI 분석 호출 여부 판단 (심볼 단위)
+    배치 전환 후에는 check_panic_condition() 사용 권장
 
     Returns:
         (run_ai, reason): 호출 여부와 사유
@@ -134,23 +276,22 @@ def should_run_ai(
         if current_rsi <= config["panic_rsi_lower"]:
             return True, "PANIC_RSI_LOW"
 
-    # 3. 정기 호출: 매시 지정 분 체크 (콤마 구분 복수 지원)
+    # 3. 정기 호출: 배치 슬롯 기준
     now = datetime.now()
     scheduled_minutes = config["scheduled_minutes"]
-    last_scheduled_slot = entry.get("last_scheduled_slot", "")
+    batch_entry = state.get(BATCH_KEY, {})
+    last_scheduled_slot = batch_entry.get("last_scheduled_slot", "")
     current_slot = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
 
     if now.minute in scheduled_minutes and current_slot != last_scheduled_slot:
         return True, "TIME_SCHEDULED"
 
     # 4. 해당없음 → 캐시 사용
-    # 다음 정기 호출까지 남은 시간 계산
     next_minutes = [m for m in scheduled_minutes if m > now.minute]
     if next_minutes:
         remaining_min = next_minutes[0] - now.minute
         next_min_val = next_minutes[0]
     else:
-        # 다음 시간의 첫 번째 슬롯
         remaining_min = 60 - now.minute + scheduled_minutes[0]
         next_min_val = scheduled_minutes[0]
 
@@ -165,14 +306,14 @@ def record_ai_call(
     reason: str = "",
 ) -> bool:
     """
-    AI 호출 완료 후 상태 기록
+    개별 AI 호출 완료 후 상태 기록 (패닉콜 등)
 
     Args:
         track: "LONG" 또는 "SHORT"
         symbol: 심볼
         current_price: AI 호출 시점 가격
         decision_cache: 캐시할 AI 판단 결과 dict
-        reason: 호출 사유 ("TIME_SCHEDULED"일 때만 last_scheduled_hour 갱신)
+        reason: 호출 사유
 
     Returns:
         bool: 저장 성공 여부
@@ -180,18 +321,18 @@ def record_ai_call(
     state = _load_state()
     key = _make_key(track, symbol)
 
-    # 기존 entry 유지 (last_scheduled_hour 보존)
     existing = state.get(key, {})
 
     existing["last_ai_time"] = datetime.now().isoformat()
     existing["last_ai_price"] = current_price
     existing["cached_decision"] = decision_cache
 
-    # TIME_SCHEDULED일 때만 정기 호출 슬롯 기록
-    # 패닉콜/FIRST_RUN은 정기 타이머에 영향 없음
+    # TIME_SCHEDULED일 때만 배치 슬롯 기록
     if reason == "TIME_SCHEDULED":
         now = datetime.now()
-        existing["last_scheduled_slot"] = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+        batch_entry = state.get(BATCH_KEY, {})
+        batch_entry["last_scheduled_slot"] = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+        state[BATCH_KEY] = batch_entry
 
     state[key] = existing
     return _save_state(state)
@@ -255,7 +396,10 @@ def get_status(track: str, symbol: str) -> Optional[Dict]:
 
     config = _get_config()
     scheduled_minutes = config["scheduled_minutes"]
-    last_scheduled_slot = entry.get("last_scheduled_slot", "")
+
+    # 배치 슬롯 정보 포함
+    batch_entry = state.get(BATCH_KEY, {})
+    last_scheduled_slot = batch_entry.get("last_scheduled_slot", "")
 
     return {
         "key": key,
@@ -264,4 +408,24 @@ def get_status(track: str, symbol: str) -> Optional[Dict]:
         "last_scheduled_slot": last_scheduled_slot,
         "scheduled_minutes": scheduled_minutes,
         "has_cache": entry.get("cached_decision") is not None,
+    }
+
+
+def get_batch_status() -> Dict:
+    """
+    배치 스케줄 상태 조회
+
+    Returns:
+        배치 상태 dict
+    """
+    state = _load_state()
+    config = _get_config()
+
+    batch_entry = state.get(BATCH_KEY, {})
+
+    return {
+        "last_scheduled_slot": batch_entry.get("last_scheduled_slot", ""),
+        "last_batch_time": batch_entry.get("last_batch_time", ""),
+        "batch_size": batch_entry.get("batch_size", 0),
+        "scheduled_minutes": config["scheduled_minutes"],
     }

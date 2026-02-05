@@ -398,38 +398,124 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
 
 
 def get_multi_trading_prompt(contexts: List["MarketContext"]) -> str:
-    """다중 종목 분석용 프롬프트 생성"""
+    """
+    다중 종목 통합 분석용 프롬프트 생성
 
-    symbols_info = ""
+    LONG + SHORT 심볼을 한번에 분석.
+    각 종목별 OHLCV, 지표, 포트폴리오 상태를 포함하여
+    AI가 시장 전체를 보고 상대적 강/약세를 비교 판단.
+    """
+    # Dynamic Market Regime
+    regime_name, regime_instruction = _get_market_regime_instruction()
+
+    # 각 종목별 상세 데이터 블록 생성
+    symbols_blocks = ""
     for ctx in contexts:
-        # 간략한 정보만 포함
-        indicators = ctx.indicators or {}
-        symbols_info += f"""
-### {ctx.symbol}
-- 현재가: {ctx.current_price:,.0f}원
-- RSI: {indicators.get('RSI', 'N/A')}
-- MA20: {indicators.get('MA', 'N/A')}
-- MA 기울기: {indicators.get('ma_slope', 'N/A')}
+        strategy = getattr(ctx, 'strategy', 'SHORT')
+        strategy_label = "LONG 전략" if strategy == "LONG" else "SHORT 전략"
+
+        # 가격 히스토리 (멀티코인이므로 최근 12개로 압축)
+        price_history = ""
+        if ctx.price_history:
+            recent = ctx.price_history[-12:] if len(ctx.price_history) > 12 else ctx.price_history
+            for candle in recent:
+                price_history += f"    {candle.get('timestamp', 'N/A')}: "
+                price_history += f"O={candle.get('open', 0):,.0f} "
+                price_history += f"H={candle.get('high', 0):,.0f} "
+                price_history += f"L={candle.get('low', 0):,.0f} "
+                price_history += f"C={candle.get('close', 0):,.0f} "
+                price_history += f"V={candle.get('volume', 0):,.1f}\n"
+
+        # 지표
+        indicators_text = ""
+        if ctx.indicators:
+            for key, value in ctx.indicators.items():
+                if isinstance(value, float):
+                    indicators_text += f"    {key}: {value:.4f}\n"
+                else:
+                    indicators_text += f"    {key}: {value}\n"
+
+        symbols_blocks += f"""
+--------------------------------------------------------------------------------
+📌 {ctx.symbol} [{strategy_label}]
+--------------------------------------------------------------------------------
+  현재가: {ctx.current_price:,.0f}원
+
+  📈 가격 히스토리 (1시간봉, 최근 12개):
+{price_history}
+  📉 기술적 지표:
+{indicators_text}
+"""
+
+    # 멀티 포지션 컨텍스트 (첫 번째 context에서 가져옴)
+    multi_ctx = ""
+    if contexts and hasattr(contexts[0], 'available_budget') and contexts[0].available_budget is not None:
+        ctx0 = contexts[0]
+        positions_text = "없음"
+        if ctx0.current_positions:
+            positions_text = "\n"
+            for pos in ctx0.current_positions:
+                positions_text += f"    - {pos.get('symbol', 'N/A')}: 진입가 {pos.get('entry_price', 0):,.0f}원\n"
+
+        multi_ctx = f"""
+--------------------------------------------------------------------------------
+💼 포트폴리오 상태
+--------------------------------------------------------------------------------
+  가용 예산: {ctx0.available_budget:,.0f}원
+  보유 원화: {ctx0.balance:,.0f}원
+  예비자금: {ctx0.reserve_fund:,.0f}원 (최대 {ctx0.max_reserve_use*100:.0f}% 사용 가능)
+  현재 보유 포지션: {positions_text}
 """
 
     prompt = f"""
-당신은 암호화폐 포트폴리오 매니저입니다. 아래 여러 종목을 분석하고 각각에 대한 매매 판단을 내려주세요.
+당신은 암호화폐 포트폴리오 매니저입니다.
+여러 종목을 한번에 분석하고, 각각에 대해 독립적으로 매매 판단을 내려주세요.
+특히 SHORT 후보들 사이의 상대적 강약을 비교하여 가장 유리한 타점을 찾아주세요.
+{regime_instruction}
 
 ================================================================================
 📊 분석 대상 종목들
 ================================================================================
-{symbols_info}
+{symbols_blocks}
+{multi_ctx}
+
+================================================================================
+🎯 전략별 판단 기준
+================================================================================
+
+**LONG 전략 (장기 매수 보유)**:
+- 매수: RSI ≤ 35 과매도 + MA60 대비 하락 + 거래량 평균 이상
+- 매도: 장기 추세 꺾임 or 목표가 도달
+- 보수적 접근. 확신 65% 미만이면 HOLD
+
+**SHORT 전략 (단기 매매)**:
+- 매수: 추세 분석 + RSI + 이동평균 + 거래량 종합 판단
+- RSI > 70이면 BUY 금지 (과열)
+- SHORT 후보 중 가장 차트가 깨진(약한) 종목을 우선 추천
+- 확신도 높은 상위 1~2개만 BUY 권고, 나머지는 HOLD
 
 ================================================================================
 🚨 필수 안전 조건
 ================================================================================
 
-1. RSI > 70인 종목은 BUY 금지
-2. 하루에 너무 많은 종목 매수 금지 (최대 2-3개)
-3. 확신 없으면 HOLD
+1. **과열 구간 매수 금지**: RSI > 70이면 절대 BUY 금지
+2. **뉴스 기반 방어**: 호재/악재 뉴스 있으면 BUY 금지
+3. **확신 없으면 HOLD**: 무리한 진입 금지
+4. **상대 비교**: 여러 종목을 보고 있으니, 가장 매력적인 타점만 BUY
+5. **최소 주문**: 10,000원 이상
 
 ================================================================================
-📝 응답 형식 (JSON 배열로 응답)
+🧠 분석 요청
+================================================================================
+
+각 종목별로 독립적으로 분석하되, 시장 전체 흐름도 고려하세요:
+1. 각 종목의 추세, RSI, 이평선, 거래량 분석
+2. SHORT 후보끼리 상대적 강약 비교
+3. BTC/ETH(LONG)의 흐름이 알트(SHORT)에 미치는 영향 판단
+4. 가장 승률 높은 진입 타점 추천
+
+================================================================================
+📝 응답 형식 (반드시 JSON 배열로 응답)
 ================================================================================
 
 ```json
@@ -438,10 +524,28 @@ def get_multi_trading_prompt(contexts: List["MarketContext"]) -> str:
         "action": "BUY" | "SELL" | "HOLD",
         "symbol": "KRW-BTC",
         "confidence": 0.0 ~ 1.0,
-        "reason": "판단 이유"
+        "allocation": 0.0 ~ 1.0,
+        "use_reserve": true | false,
+        "reserve_allocation": 0.0 ~ 0.15,
+        "expected_gain_pct": 0.0 ~ 0.20,
+        "reason": "판단 이유 (한 문장)",
+        "analysis": "상세 분석"
     }},
     ...
 ]
 ```
+
+**필드 설명:**
+- action: "BUY", "SELL", "HOLD" 중 하나
+- symbol: 해당 종목 (반드시 입력된 종목과 동일하게)
+- confidence: 확신도 (0.0~1.0)
+- allocation: 가용 예산 대비 투입 비율 (0.0~1.0)
+- use_reserve: 예비자금 사용 여부 (확신도 80%+ 일 때만 true)
+- reserve_allocation: 예비자금 투입 비율 (최대 0.15)
+- expected_gain_pct: BUY 시 예상 상승폭 (0.0~0.20) - 익절가 설정용
+- reason: 판단 이유
+- analysis: 상세 분석
+
+**주의:** 반드시 입력된 모든 종목에 대해 각각 JSON 객체를 반환하세요.
 """
     return prompt

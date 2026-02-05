@@ -303,29 +303,63 @@ class GeminiProvider(AIProvider):
     def _parse_multi_response(
         self, response_text: str, contexts: List[MarketContext]
     ) -> List[TradingDecision]:
-        """다중 종목 응답 파싱"""
-        decisions = []
+        """다중 종목 응답 파싱 (symbol 기반 매칭)"""
+        import re
 
+        # JSON 배열 추출 시도
+        parsed_list = None
         try:
-            import re
-            json_match = re.search(r'\[.*\]', response_text, re.DOTALL)
+            # ```json ... ``` 블록 내부 추출
+            json_match = re.search(r'```json\s*(\[.*?\])\s*```', response_text, re.DOTALL)
             if json_match:
-                data_list = json.loads(json_match.group())
-                for data, ctx in zip(data_list, contexts):
-                    decisions.append(self._dict_to_decision(data, ctx.symbol))
-                return decisions
+                parsed_list = json.loads(json_match.group(1))
         except Exception:
             pass
 
-        for ctx in contexts:
-            decisions.append(
+        if parsed_list is None:
+            try:
+                # 직접 배열 추출
+                json_match = re.search(r'\[.*\]', response_text, re.DOTALL)
+                if json_match:
+                    parsed_list = json.loads(json_match.group())
+            except Exception:
+                pass
+
+        if not parsed_list or not isinstance(parsed_list, list):
+            print(f"[Gemini] multi_response 파싱 실패 → 전체 HOLD")
+            return [
                 TradingDecision(
                     action=Action.HOLD,
                     symbol=ctx.symbol,
                     confidence=0.0,
-                    reason="응답 파싱 실패",
+                    reason="멀티 응답 파싱 실패",
                 )
-            )
+                for ctx in contexts
+            ]
+
+        # symbol 기반 매칭 (AI 응답 순서가 contexts와 다를 수 있음)
+        symbol_map = {}
+        for data in parsed_list:
+            if isinstance(data, dict):
+                sym = data.get("symbol", "")
+                symbol_map[sym] = data
+
+        decisions = []
+        for ctx in contexts:
+            data = symbol_map.get(ctx.symbol)
+            if data:
+                decisions.append(self._dict_to_decision(data, ctx.symbol))
+            else:
+                print(f"[Gemini] multi_response에서 {ctx.symbol} 누락 → HOLD")
+                decisions.append(
+                    TradingDecision(
+                        action=Action.HOLD,
+                        symbol=ctx.symbol,
+                        confidence=0.0,
+                        reason=f"AI 응답에서 {ctx.symbol} 누락",
+                    )
+                )
+
         return decisions
 
     def get_info(self) -> dict:

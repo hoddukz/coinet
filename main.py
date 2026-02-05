@@ -74,6 +74,9 @@ from src.config import get_long_max_positions, get_short_max_positions
 from src.state.multi_positions import get_short_manager, get_long_manager  # P1-619: 멀티포지션 reconcile
 from src.state import ai_throttle_state  # P1-623: AI 호출 스로틀 + 패닉콜
 
+# 배치 AI: 스캐너 후보 심볼 임시 저장
+_last_scan_top_candidates: list = []
+
 # P1-507: 에러 리포트용 글로벌 컨텍스트
 _error_context = {
     "mode": "UNKNOWN",
@@ -731,7 +734,10 @@ def select_trading_symbol(
     print(f"[SHORT_SCAN] priority={priority_str} exclude={exclude_str}")
 
     # 스캔 실행 (메타정보 포함)
+    global _last_scan_top_candidates
     result: ScanResult = scanner.scan_with_meta()
+    # 배치 AI용: 상위 3개 후보 저장
+    _last_scan_top_candidates = [s.symbol for s in (result.scores[:3] if result.scores else [])]
 
     # 제외 건수 로그
     if result.excluded_count > 0:
@@ -958,6 +964,7 @@ def run_trading_cycle(
     position_manager: PositionManager = None,
     trading_stats: TradingStats = None,
     cycle_source: str = "",
+    short_candidates: list = None,
 ):
     """
     매매 사이클 1회 실행
@@ -1148,10 +1155,98 @@ def run_trading_cycle(
     logger.log_balance(balance, holdings)
 
     # ========================================
+    # 배치 AI 분석 (정기 스케줄 시 LONG + SHORT 전 심볼 일괄 분석)
+    # 결과는 캐시에 저장 → 각 트랙에서 자동으로 캐시 사용
+    # ========================================
+
+    # 총 자산 계산 (배치 + LONG/SHORT 공용)
+    _holdings_value = 0
+    if holdings:
+        for _sym, _qty in holdings.items():
+            _sym_price = pyupbit.get_current_price(_sym) or 0
+            _holdings_value += _qty * _sym_price
+    total_krw = balance + _holdings_value
+
+    # 전략 초기화 (배치 + LONG 공용)
+    long_strategy = get_long_strategy(dry_run=dry_run)
+
+    # 배치 대상 심볼 수집: LONG 심볼 + SHORT 스캐너 후보 (최대 3개)
+    _batch_long_symbols = list(long_strategy.symbols) if long_strategy.is_enabled() else []
+    _batch_short_symbols = list(short_candidates[:3]) if short_candidates else [symbol]
+    _all_batch_symbols = [("LONG", s) for s in _batch_long_symbols] + [("SHORT", s) for s in _batch_short_symbols]
+
+    # 정기 스케줄 체크 (사이클 레벨)
+    is_scheduled, sched_reason = ai_throttle_state.should_run_scheduled_ai()
+
+    print(f"\n[AI_BATCH] scheduled={sched_reason} symbols={[s for _, s in _all_batch_symbols]}")
+
+    if is_scheduled:
+        print(f"[AI_BATCH] 배치 분석 시작 (TIME_SCHEDULED): {len(_all_batch_symbols)}개 심볼")
+
+        # MarketContext 생성
+        _batch_contexts_list = []
+        _batch_context_keys = []
+
+        for _track, _sym in _all_batch_symbols:
+            try:
+                _ma = MarketAnalyzer(symbol=_sym)
+                _ctx = _ma.get_market_context(balance=balance, holdings=holdings, include_news=False)
+                if _ctx:
+                    _ctx.strategy = _track
+                    _multi_ctx = get_multi_position_context(_track, total_krw)
+                    _ctx.available_budget = _multi_ctx["available_budget"]
+                    _ctx.reserve_fund = _multi_ctx["reserve_fund"]
+                    _ctx.max_reserve_use = _multi_ctx["max_reserve_use"]
+                    _ctx.current_positions = _multi_ctx["current_positions"]
+                    _ctx.max_positions = _multi_ctx["max_positions"]
+                    _batch_contexts_list.append(_ctx)
+                    _batch_context_keys.append((_track, _sym))
+            except Exception as e:
+                print(f"[AI_BATCH][WARN] {_track}/{_sym} 컨텍스트 생성 실패: {e}")
+
+        # 배치 AI 호출
+        if _batch_contexts_list:
+            try:
+                print(f"🧠 [AI_BATCH] {ai.name} 배치 분석 요청: {len(_batch_contexts_list)}개 심볼")
+                _batch_decisions = ai.analyze_multiple(_batch_contexts_list)
+
+                # 결과 검증 및 캐시 저장
+                _batch_results = []
+                for _ctx, _dec, (_track, _sym) in zip(_batch_contexts_list, _batch_decisions, _batch_context_keys):
+                    _dec = validate_decision(_dec, balance=balance, min_order_amount=get_min_buy_order_krw())
+                    _batch_results.append({
+                        "track": _track,
+                        "symbol": _sym,
+                        "price": _ctx.current_price,
+                        "decision": {
+                            "action": _dec.action.value,
+                            "confidence": _dec.confidence,
+                            "reason": _dec.reason,
+                            "allocation": _dec.allocation,
+                            "use_reserve": _dec.use_reserve,
+                            "reserve_allocation": _dec.reserve_allocation,
+                            "expected_gain_pct": _dec.expected_gain_pct,
+                            "symbol": _sym,
+                        }
+                    })
+                    print(f"  [{_track}] {_sym}: {_dec.action.value} confidence={_dec.confidence:.0%}")
+
+                ai_throttle_state.record_batch_ai_call(_batch_results, reason="TIME_SCHEDULED")
+                print(f"[AI_BATCH] 배치 분석 완료: {len(_batch_results)}개 결과 캐시됨")
+
+            except Exception as e:
+                print(f"[AI_BATCH][ERROR] 배치 분석 실패: {e}")
+                import traceback
+                traceback.print_exc()
+        else:
+            print(f"[AI_BATCH][WARN] 유효한 컨텍스트 없음 - 배치 스킵")
+    else:
+        print(f"[AI_BATCH] 배치 불필요 - 트랙별 개별 처리")
+
+    # ========================================
     # P1-598: LONG 트랙 통합 (SHORT 전에 실행)
     # P1-598-R01: CLI dry_run 플래그 전달 (환경변수보다 우선)
     # ========================================
-    long_strategy = get_long_strategy(dry_run=dry_run)
 
     if long_strategy.is_enabled():
         print("\n" + "=" * 50)
@@ -1165,13 +1260,7 @@ def run_trading_cycle(
                 print(f"[LONG_CONFIG][BLOCKED] {live_guard_reason}")
                 print("[LONG_CONFIG] LONG 비활성화 → SHORT로 진행")
             else:
-                # 총 자산 계산 (심볼 루프 전에 1회)
-                holdings_value = 0
-                if holdings:
-                    for sym, qty in holdings.items():
-                        sym_price = pyupbit.get_current_price(sym) or 0
-                        holdings_value += qty * sym_price
-                total_krw = balance + holdings_value
+                # total_krw는 배치 AI 섹션에서 이미 계산됨
 
                 # P1-620: LONG 심볼별 독립 체크 (SHORT 스캐너와 무관)
                 print(f"[LONG_CONFIG] checking symbols: {long_strategy.symbols}")
@@ -1627,13 +1716,8 @@ def run_trading_cycle(
         )
 
         # P1-610: 멀티 포지션 컨텍스트 추가 (SHORT)
-        # total_krw 계산
-        short_holdings_value = 0
-        if holdings:
-            for sym, qty in holdings.items():
-                sym_price = pyupbit.get_current_price(sym) or 0
-                short_holdings_value += qty * sym_price
-        short_total_krw = balance + short_holdings_value
+        # total_krw는 배치 AI 섹션에서 이미 계산됨
+        short_total_krw = total_krw
 
         multi_ctx_short = get_multi_position_context("SHORT", short_total_krw)
         context.available_budget = multi_ctx_short["available_budget"]
@@ -2935,6 +3019,7 @@ def main():
                     position_manager=position_manager,
                     trading_stats=trading_stats,
                     cycle_source=cycle_source,
+                    short_candidates=_last_scan_top_candidates,
                 )
                 print(f"⏰ 다음 실행: {args.interval}분 후")
                 time.sleep(args.interval * 60)
@@ -2987,6 +3072,7 @@ def main():
             position_manager=position_manager,
             trading_stats=trading_stats,
             cycle_source=cycle_source,
+            short_candidates=_last_scan_top_candidates,
         )
 
 
