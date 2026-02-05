@@ -123,10 +123,14 @@ def should_run_scheduled_ai() -> Tuple[bool, str]:
 
     batch_entry = state.get(BATCH_KEY, {})
     last_scheduled_slot = batch_entry.get("last_scheduled_slot", "")
-    current_slot = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
 
-    if now.minute in scheduled_minutes and current_slot != last_scheduled_slot:
-        return True, "TIME_SCHEDULED"
+    # 이미 지나간 예정 분 중 처리 안 된 것 감지 (사이클이 정확한 분을 놓칠 수 있음)
+    passed_minutes = [m for m in scheduled_minutes if m <= now.minute]
+    if passed_minutes:
+        target_min = passed_minutes[-1]  # 이번 시간대에서 가장 최근 예정 분
+        target_slot = f"{now.strftime('%Y-%m-%d-%H')}-{target_min:02d}"
+        if target_slot != last_scheduled_slot:
+            return True, "TIME_SCHEDULED"
 
     # 다음 정기 호출까지 남은 시간 계산
     next_minutes = [m for m in scheduled_minutes if m > now.minute]
@@ -276,15 +280,18 @@ def should_run_ai(
         if current_rsi <= config["panic_rsi_lower"]:
             return True, "PANIC_RSI_LOW"
 
-    # 3. 정기 호출: 배치 슬롯 기준
+    # 3. 정기 호출: 배치 슬롯 기준 (지나간 예정 분도 감지)
     now = datetime.now()
     scheduled_minutes = config["scheduled_minutes"]
     batch_entry = state.get(BATCH_KEY, {})
     last_scheduled_slot = batch_entry.get("last_scheduled_slot", "")
-    current_slot = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
 
-    if now.minute in scheduled_minutes and current_slot != last_scheduled_slot:
-        return True, "TIME_SCHEDULED"
+    passed_minutes = [m for m in scheduled_minutes if m <= now.minute]
+    if passed_minutes:
+        target_min = passed_minutes[-1]
+        target_slot = f"{now.strftime('%Y-%m-%d-%H')}-{target_min:02d}"
+        if target_slot != last_scheduled_slot:
+            return True, "TIME_SCHEDULED"
 
     # 4. 해당없음 → 캐시 사용
     next_minutes = [m for m in scheduled_minutes if m > now.minute]
