@@ -68,7 +68,8 @@ class ShortSymbolScanner:
 
     # 기본 제외 심볼 (스테이블코인 등)
     DEFAULT_EXCLUDE = [
-        "KRW-USDT", "KRW-USDC", "KRW-DAI", "KRW-TUSD", "KRW-USD1",
+        "KRW-USDT", "KRW-USDC", "KRW-DAI", "KRW-TUSD", "KRW-USD1", "KRW-USDE",
+        "KRW-BUSD", "KRW-GUSD", "KRW-PAX", "KRW-SUSD",  # 기타 스테이블코인
     ]
 
     # Phase3C BAD_ENTRY 심볼 (Walk-forward 검증됨, short_track.py와 동기화)
