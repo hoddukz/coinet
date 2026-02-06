@@ -31,10 +31,13 @@ NC='\033[0m' # No Color
 BOLD='\033[1m'
 
 # ============================================
-# Docker 명령어 결정 (sudo 필요 시)
+# Docker 명령어 결정 (NAS: /usr/local/bin/docker)
 # ============================================
-DOCKER_CMD="docker"
-if ! docker ps &>/dev/null 2>&1; then
+if /usr/local/bin/docker ps &>/dev/null 2>&1; then
+    DOCKER_CMD="/usr/local/bin/docker"
+elif docker ps &>/dev/null 2>&1; then
+    DOCKER_CMD="docker"
+else
     DOCKER_CMD="sudo docker"
 fi
 

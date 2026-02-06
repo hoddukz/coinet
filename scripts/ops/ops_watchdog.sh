@@ -36,10 +36,13 @@ TODAY=$(date '+%Y%m%d')
 LOG_FILE="${OPS_LOG_DIR}/watchdog_${TODAY}.log"
 
 # ============================================
-# Docker 명령어 결정 (sudo 필요 시)
+# Docker 명령어 결정 (NAS: /usr/local/bin/docker)
 # ============================================
-DOCKER_CMD="docker"
-if ! docker ps &>/dev/null; then
+if /usr/local/bin/docker ps &>/dev/null 2>&1; then
+    DOCKER_CMD="/usr/local/bin/docker"
+elif docker ps &>/dev/null 2>&1; then
+    DOCKER_CMD="docker"
+else
     DOCKER_CMD="sudo docker"
 fi
 
