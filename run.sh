@@ -29,6 +29,7 @@ PROJECT_DIR="/volume2/data1/my_project/coinet"
 ENV_FILE="${PROJECT_DIR}/.env"
 DATA_DIR="${PROJECT_DIR}/data"
 LOGS_DIR="${PROJECT_DIR}/logs"
+ARCHIVE_DIR="${PROJECT_DIR}/archive"  # 상태/DB 저장 디렉토리 (rw 필요)
 CODE_DIR="${PROJECT_DIR}"   # 코드 디렉토리 (main.py 위치)
 IMAGE="coinet:latest"
 NAME="${NAME:-coinet}"
@@ -330,6 +331,7 @@ run_container_loop() {
     -e "OPS_LAUNCHED=$ops_launched" \
     -v "$DATA_DIR":/app/data \
     -v "$LOGS_DIR":/app/logs \
+    -v "$ARCHIVE_DIR":/app/archive \
     -v "$CODE_DIR":/app:ro \
     --network host \
     "$IMAGE" \
