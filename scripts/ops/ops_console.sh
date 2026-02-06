@@ -10,7 +10,12 @@ set -uo pipefail
 # ============================================
 # 설정
 # ============================================
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# 심볼릭 링크 지원: 실제 스크립트 경로 추적
+SCRIPT_PATH="$0"
+if [[ -L "$SCRIPT_PATH" ]]; then
+    SCRIPT_PATH="$(readlink -f "$SCRIPT_PATH" 2>/dev/null || readlink "$SCRIPT_PATH")"
+fi
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"  # scripts/ops → scripts → project root
 ARCHIVE_DIR="$PROJECT_DIR/archive"
 STATE_DIR="$ARCHIVE_DIR/state"
