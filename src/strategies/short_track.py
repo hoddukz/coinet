@@ -26,6 +26,7 @@ from enum import Enum
 from src.state import short_position_state
 from src.utils.alert_dedup import send_deduped_alert  # P1-599
 from src.analysis.volatility_regime import get_regime_manager, VolatilityRegime  # Dynamic Regime
+from src.short_symbol_scanner import ShortSymbolScanner  # Phase3C 블랙리스트 참조
 
 
 class ExitReason(Enum):
@@ -857,7 +858,8 @@ class ShortEngine:
                 vol_pct = 0.0
 
             # (1) 고위험 심볼 차단 (BAD_ENTRY > 50% 일관)
-            bad_entry_symbols = {"TRX", "XRP"}  # Walk-forward 검증됨
+            # 스캐너와 동기화된 블랙리스트 사용 (KRW- 접두사 제거하여 비교)
+            bad_entry_symbols = {s.replace("KRW-", "") for s in ShortSymbolScanner.PHASE3C_BAD_ENTRY_SYMBOLS}
             if base_symbol in bad_entry_symbols:
                 print(f"[Short][P3C] BAD_ENTRY_SYMBOL: {base_symbol} in {bad_entry_symbols}")
                 print(f"[Short] decision=SKIP reason=phase3c_bad_symbol")

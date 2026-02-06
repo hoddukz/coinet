@@ -71,13 +71,18 @@ class ShortSymbolScanner:
         "KRW-USDT", "KRW-USDC", "KRW-DAI", "KRW-TUSD",
     ]
 
+    # Phase3C BAD_ENTRY 심볼 (Walk-forward 검증됨, short_track.py와 동기화)
+    PHASE3C_BAD_ENTRY_SYMBOLS = [
+        "KRW-TRX", "KRW-XRP",
+    ]
+
     def __init__(self):
         # 환경변수 파싱
         self.enabled = self._parse_bool("SHORT_SCAN_ENABLED", False)
         self.top_n = self._parse_int("SHORT_SCAN_TOP_N", 20)
         self.lookback_hours = self._parse_int("SHORT_SCAN_LOOKBACK_HOURS", 24)
         self.priority_symbols = self._parse_list("SHORT_PRIORITY_SYMBOLS", [])
-        self.exclude_symbols = self._parse_list("SHORT_EXCLUDE_SYMBOLS", []) + self.DEFAULT_EXCLUDE
+        self.exclude_symbols = self._parse_list("SHORT_EXCLUDE_SYMBOLS", []) + self.DEFAULT_EXCLUDE + self.PHASE3C_BAD_ENTRY_SYMBOLS
         # P1-607: LONG 심볼 자동 제외 (LONG/SHORT 동일 심볼 충돌 방지)
         self._long_symbols = self._parse_list("LONG_SYMBOLS", [])
         if self._long_symbols:
