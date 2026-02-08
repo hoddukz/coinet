@@ -2955,21 +2955,35 @@ def main():
             except Exception:
                 pass
 
+            # 실제 업비트 잔고 조회
+            try:
+                _report_trader = Trader(dry_run=dry_run)
+                _real_balance = _report_trader.get_balance("KRW")
+                _real_holdings = _report_trader.get_holdings()
+                _holdings_val = 0
+                if _real_holdings:
+                    for _h_sym, _h_qty in _real_holdings.items():
+                        _h_price = pyupbit.get_current_price(_h_sym) or 0
+                        _holdings_val += _h_qty * _h_price
+                _real_total = _real_balance + _holdings_val
+            except Exception as e:
+                print(f"[DAILY_REPORT] 잔고 조회 실패, fallback 사용: {e}")
+                _real_total = 0
+
             # 어제 통계 가져오기
             yesterday = (now - timedelta(days=1)).date().isoformat()
-            if yesterday in trading_stats.daily_stats:
-                stats = trading_stats.daily_stats[yesterday]
+            stats = trading_stats.daily_stats.get(yesterday, {})
 
-                # 텔레그램 발송
-                notifier.send_daily_report(
-                    total_value=stats.get("ending_balance", 500000),
-                    daily_pnl=stats.get("total_pnl", 0),
-                    daily_pnl_pct=stats.get("total_pnl_pct", 0) * 100,
-                    trade_count=stats.get("trade_count", 0),
-                    wins=stats.get("wins", 0),
-                    losses=stats.get("losses", 0),
-                )
-                print(f"📊 데일리 리포트 발송 완료 ({yesterday})")
+            # 텔레그램 발송
+            notifier.send_daily_report(
+                total_value=_real_total if _real_total > 0 else stats.get("ending_balance", 0),
+                daily_pnl=stats.get("total_pnl", 0),
+                daily_pnl_pct=stats.get("total_pnl_pct", 0) * 100,
+                trade_count=stats.get("trade_count", 0),
+                wins=stats.get("wins", 0),
+                losses=stats.get("losses", 0),
+            )
+            print(f"📊 데일리 리포트 발송 완료 ({yesterday}, 실잔고: {_real_total:,.0f}원)")
 
             # 발송 여부와 무관하게 오늘 날짜 기록 (stats 없어도 재시도 방지)
             try:
