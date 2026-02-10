@@ -103,6 +103,21 @@ def _make_key(track: str, symbol: str) -> str:
     return f"{track}_{symbol}"
 
 
+def _compute_scheduled_slot() -> str:
+    """
+    현재 시간 기준 정기 호출 슬롯 문자열 계산.
+    체크 함수(should_run_*)와 기록 함수(record_*)에서 동일한 형식을 보장.
+
+    예: AI_SCHEDULED_MINUTE=1, 현재 분=5 → "2026-02-08-15-01" (예정 분 기준)
+    """
+    config = _get_config()
+    now = datetime.now()
+    scheduled_minutes = config["scheduled_minutes"]
+    passed_minutes = [m for m in scheduled_minutes if m <= now.minute]
+    slot_min = passed_minutes[-1] if passed_minutes else now.minute
+    return f"{now.strftime('%Y-%m-%d-%H')}-{slot_min:02d}"
+
+
 # =============================================================================
 # 배치 AI 호출 (정기 스케줄)
 # =============================================================================
@@ -229,7 +244,7 @@ def record_batch_ai_call(results: List[Dict], reason: str = "") -> bool:
     # TIME_SCHEDULED이면 배치 슬롯 갱신
     if reason == "TIME_SCHEDULED":
         batch_entry = state.get(BATCH_KEY, {})
-        batch_entry["last_scheduled_slot"] = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+        batch_entry["last_scheduled_slot"] = _compute_scheduled_slot()
         batch_entry["last_batch_time"] = now.isoformat()
         batch_entry["batch_size"] = len(results)
         state[BATCH_KEY] = batch_entry
@@ -336,9 +351,8 @@ def record_ai_call(
 
     # TIME_SCHEDULED일 때만 배치 슬롯 기록
     if reason == "TIME_SCHEDULED":
-        now = datetime.now()
         batch_entry = state.get(BATCH_KEY, {})
-        batch_entry["last_scheduled_slot"] = f"{now.strftime('%Y-%m-%d-%H')}-{now.minute:02d}"
+        batch_entry["last_scheduled_slot"] = _compute_scheduled_slot()
         state[BATCH_KEY] = batch_entry
 
     state[key] = existing
