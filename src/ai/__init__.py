@@ -23,6 +23,7 @@ from .base_provider import (
     create_fallback_decision,
 )
 from .gemini_provider import GeminiProvider
+from .groq_provider import GroqProvider
 from .openai_provider import OpenAIProvider
 from .disabled_provider import DisabledProvider
 
@@ -30,6 +31,7 @@ __all__ = [
     'AIProvider',
     'TradingDecision',
     'GeminiProvider',
+    'GroqProvider',
     'OpenAIProvider',
     'DisabledProvider',
     'validate_decision',
@@ -38,13 +40,11 @@ __all__ = [
 
 # P1-508: 지원 Provider 목록 (단일 진입점)
 PROVIDERS = {
+    "groq": GroqProvider,
     "gemini": GeminiProvider,
     "openai": OpenAIProvider,
     "gpt": OpenAIProvider,
     "disabled": DisabledProvider,
-    # 향후 추가 예정:
-    # "ollama": OllamaProvider,
-    # "claude": ClaudeProvider,
 }
 
 # 기본 Provider (폴백)
