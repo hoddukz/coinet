@@ -1586,9 +1586,22 @@ def run_trading_cycle(
                                 long_final_amount = long_alloc_result.total_amount
                                 print(f"[LONG_ALLOC] AI 배분={ai_alloc:.0%} base={long_alloc_result.base_amount:,.0f} reserve={long_alloc_result.reserve_amount:,.0f} total={long_final_amount:,.0f}")
                             else:
-                                # AI allocation 불가 시 기본값 사용
-                                long_final_amount = long_decision_amount
-                                print(f"[LONG_ALLOC] fallback to default={long_final_amount:,.0f} reason={long_alloc_result.reason}")
+                                # AI allocation 불가 시 allocation=1.0으로 재시도 (트랙 비율 예산 사용)
+                                retry_result = calculate_buy_amount_from_decision(
+                                    track="LONG",
+                                    total_krw=total_krw,
+                                    allocation=1.0,
+                                    use_reserve=False,
+                                    reserve_allocation=0.0,
+                                    ai_confidence=ai_conf,
+                                    min_order_krw=get_min_buy_order_krw(),
+                                )
+                                if retry_result.can_buy:
+                                    long_final_amount = retry_result.total_amount
+                                    print(f"[LONG_ALLOC] ratio fallback={long_final_amount:,.0f}")
+                                else:
+                                    long_final_amount = long_decision_amount
+                                    print(f"[LONG_ALLOC] ORDER_KRW fallback={long_final_amount:,.0f}")
 
                             print(f"[LONG_ENTRY] 주문 금액: {long_final_amount:,.0f}원")
 
@@ -2170,10 +2183,22 @@ def run_trading_cycle(
                 print(f"\n🟢 SHORT 진입 (AI 배분 {decision.allocation:.0%})")
                 print(f"[SHORT_ALLOC] base={alloc_result.base_amount:,.0f} reserve={alloc_result.reserve_amount:,.0f} total={final_amount:,.0f}")
             else:
-                # AI allocation으로 계산 불가 시 엔진 기본값 사용
-                final_amount = engine_amount
-                print(f"\n🟢 SHORT 엔진 진입 (기본): {final_amount:,.0f}원")
-                print(f"[SHORT_ALLOC] fallback reason={alloc_result.reason}")
+                # AI allocation 불가 시 allocation=1.0으로 재시도 (트랙 비율 예산 사용)
+                retry_result = calculate_buy_amount_from_decision(
+                    track="SHORT",
+                    total_krw=short_total_krw,
+                    allocation=1.0,
+                    use_reserve=False,
+                    reserve_allocation=0.0,
+                    ai_confidence=decision.confidence,
+                    min_order_krw=get_min_buy_order_krw(),
+                )
+                if retry_result.can_buy:
+                    final_amount = retry_result.total_amount
+                    print(f"[SHORT_ALLOC] ratio fallback={final_amount:,.0f}")
+                else:
+                    final_amount = engine_amount
+                    print(f"[SHORT_ALLOC] ORDER_KRW fallback={final_amount:,.0f}")
 
             result = trader.execute_buy(symbol, final_amount)
 

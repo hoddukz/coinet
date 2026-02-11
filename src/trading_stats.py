@@ -124,15 +124,34 @@ class TradingStats:
         """오늘 날짜 문자열"""
         return date.today().isoformat()
 
+    def _get_previous_ending_balance(self) -> float:
+        """전일 ending_balance 조회 (없으면 initial_balance 사용)"""
+        if not self.daily_stats:
+            return self.initial_balance
+
+        today = self._get_today()
+        prev_dates = sorted(
+            [d for d in self.daily_stats.keys() if d < today],
+            reverse=True
+        )
+        if prev_dates:
+            prev = self.daily_stats[prev_dates[0]]
+            eb = prev.get("ending_balance", 0)
+            if eb > 0:
+                return eb
+
+        return self.initial_balance
+
     def _get_today_stats(self) -> dict:
         """오늘 통계 가져오기 (없으면 생성)"""
         today = self._get_today()
 
         if today not in self.daily_stats:
+            starting = self._get_previous_ending_balance()
             self.daily_stats[today] = {
                 "date": today,
-                "starting_balance": self.initial_balance,
-                "ending_balance": self.initial_balance,
+                "starting_balance": starting,
+                "ending_balance": starting,
                 "total_pnl": 0,
                 "total_pnl_pct": 0,
                 "trade_count": 0,
