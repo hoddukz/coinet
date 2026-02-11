@@ -93,10 +93,10 @@ def get_trading_prompt(context: "MarketContext") -> str:
 
 def _format_common_data(context: "MarketContext"):
     """공통 데이터 포맷팅 (SHORT/LONG 공용)"""
-    # 가격 히스토리 포맷팅 (최근 24개 = 4일치)
+    # 가격 히스토리 포맷팅 (최근 12개 = 4시간봉 2일치)
     price_history = ""
     if context.price_history:
-        recent = context.price_history[-24:] if len(context.price_history) > 24 else context.price_history
+        recent = context.price_history[-12:] if len(context.price_history) > 12 else context.price_history
         for candle in recent:
             price_history += f"  - {candle.get('timestamp', 'N/A')}: "
             price_history += f"시가 {candle.get('open', 0):,.0f}, "
@@ -177,7 +177,7 @@ def _get_short_trading_prompt(context: "MarketContext") -> str:
 {multi_position_text}
 
 --------------------------------------------------------------------------------
-📈 가격 히스토리 (1시간봉, 최근 24개)
+📈 가격 히스토리 (4시간봉, 최근 12개)
 --------------------------------------------------------------------------------
 {price_history}
 
@@ -285,7 +285,7 @@ def _get_long_trading_prompt(context: "MarketContext") -> str:
 {multi_position_text}
 
 --------------------------------------------------------------------------------
-📈 가격 히스토리 (1시간봉, 최근 24개)
+📈 가격 히스토리 (4시간봉, 최근 12개)
 --------------------------------------------------------------------------------
 {price_history}
 
@@ -414,10 +414,10 @@ def get_multi_trading_prompt(contexts: List["MarketContext"]) -> str:
         strategy = getattr(ctx, 'strategy', 'SHORT')
         strategy_label = "LONG 전략" if strategy == "LONG" else "SHORT 전략"
 
-        # 가격 히스토리 (멀티코인이므로 최근 12개로 압축)
+        # 가격 히스토리 (멀티코인이므로 최근 6개로 압축)
         price_history = ""
         if ctx.price_history:
-            recent = ctx.price_history[-12:] if len(ctx.price_history) > 12 else ctx.price_history
+            recent = ctx.price_history[-6:] if len(ctx.price_history) > 6 else ctx.price_history
             for candle in recent:
                 price_history += f"    {candle.get('timestamp', 'N/A')}: "
                 price_history += f"O={candle.get('open', 0):,.0f} "
@@ -441,7 +441,7 @@ def get_multi_trading_prompt(contexts: List["MarketContext"]) -> str:
 --------------------------------------------------------------------------------
   현재가: {ctx.current_price:,.0f}원
 
-  📈 가격 히스토리 (1시간봉, 최근 12개):
+  📈 가격 히스토리 (4시간봉, 최근 6개):
 {price_history}
   📉 기술적 지표:
 {indicators_text}

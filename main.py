@@ -1165,7 +1165,13 @@ def run_trading_cycle(
         for _sym, _qty in holdings.items():
             _sym_price = pyupbit.get_current_price(_sym) or 0
             _holdings_value += _qty * _sym_price
-    total_krw = balance + _holdings_value
+
+    if dry_run:
+        # DRY RUN: trading_stats의 ending_balance 사용 (실제 누적 잔고)
+        _stats_balance = trading_stats._get_today_stats().get("ending_balance", balance)
+        total_krw = _stats_balance + _holdings_value
+    else:
+        total_krw = balance + _holdings_value
 
     # 전략 초기화 (배치 + LONG 공용)
     long_strategy = get_long_strategy(dry_run=dry_run)
