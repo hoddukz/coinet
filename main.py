@@ -2480,17 +2480,17 @@ def run_trading_cycle(
                 return
 
         # P1-503: BudgetContext 로그
-        effective_limit = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
+        effective_limit = "RATIO" if (total_krw * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
         # P1-507: 에러 컨텍스트 업데이트
         _error_context["budget_context"] = {
-            "total_krw": balance,
+            "total_krw": total_krw,
             "max_buy_ratio": max_buy_ratio,
             "max_buy_krw": max_buy_krw,
             "effective_buy_krw": amount,
             "limit_applied": effective_limit,
         }
         print("\n[BudgetContext]")
-        print(f"  total_krw={balance:,.0f}")
+        print(f"  total_krw={total_krw:,.0f}")
         print(f"  max_buy_ratio={max_buy_ratio}")
         print(f"  max_buy_krw={max_buy_krw:,.0f}")
         print(f"  effective_buy_krw={amount:,.0f}")
@@ -2664,14 +2664,14 @@ def run_trading_cycle(
 
         # P1-503/P1-504: BudgetContext 로그 (참고용)
         max_buy_ratio = LIVE_TEST_PARAMS.get('max_buy_ratio', 0.5) if LIVE_TEST_PARAMS.get('enabled', False) else 0.5
-        max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', balance) if LIVE_TEST_PARAMS.get('enabled', False) else balance
+        max_buy_krw = LIVE_TEST_PARAMS.get('max_buy_krw', total_krw) if LIVE_TEST_PARAMS.get('enabled', False) else total_krw
         min_order = get_min_buy_order_krw()
-        effective_buy = min(balance * max_buy_ratio, max_buy_krw)
-        limit_applied = "RATIO" if (balance * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
+        effective_buy = min(total_krw * max_buy_ratio, max_buy_krw)
+        limit_applied = "RATIO" if (total_krw * max_buy_ratio) < max_buy_krw else "ABSOLUTE"
         can_buy = effective_buy >= min_order
 
         print("\n[BudgetContext]")
-        print(f"  total_krw={balance:,.0f}")
+        print(f"  total_krw={total_krw:,.0f}")
         print(f"  max_buy_ratio={max_buy_ratio}")
         print(f"  max_buy_krw={max_buy_krw:,.0f}")
         print(f"  effective_buy_krw={effective_buy:,.0f}")
