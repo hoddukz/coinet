@@ -1231,8 +1231,18 @@ def run_trading_cycle(
                     })
                     print(f"  [{_track}] {_sym}: {_dec.action.value} confidence={_dec.confidence:.0%}")
 
-                ai_throttle_state.record_batch_ai_call(_batch_results, reason="TIME_SCHEDULED")
-                print(f"[AI_BATCH] 배치 분석 완료: {len(_batch_results)}개 결과 캐시됨")
+                # 에러 응답(confidence=0 + API 오류) 필터링 - 캐시에 저장하지 않음
+                _valid_results = [
+                    r for r in _batch_results
+                    if not (r["decision"]["confidence"] == 0.0 and "오류" in r["decision"].get("reason", ""))
+                ]
+                _error_count = len(_batch_results) - len(_valid_results)
+                if _error_count > 0:
+                    print(f"[AI_BATCH] 에러 응답 {_error_count}개 캐시 제외")
+
+                if _valid_results:
+                    ai_throttle_state.record_batch_ai_call(_valid_results, reason="TIME_SCHEDULED")
+                print(f"[AI_BATCH] 배치 분석 완료: {len(_valid_results)}/{len(_batch_results)}개 캐시됨")
 
             except Exception as e:
                 print(f"[AI_BATCH][ERROR] 배치 분석 실패: {e}")
