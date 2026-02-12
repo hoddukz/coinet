@@ -880,10 +880,19 @@ fn_ops_stop_internal() {
 
 fn_ops_restart() {
     print_submenu_header "봇 재시작"
+    echo -e "${YELLOW}⚠️  주의: .env 변경 시 '중지 후 시작'을 사용하세요.${NC}"
+    echo -e "${YELLOW}   재시작은 기존 환경변수를 그대로 유지합니다.${NC}"
+    echo ""
     if confirm_action "봇을 재시작합니다"; then
         echo "재시작 중..."
         $DOCKER_CMD restart "$CONTAINER_NAME"
-        echo "완료"
+        sleep 3
+        if $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
+            echo -e "${GREEN}재시작 완료${NC}"
+            fn_quick_status_line
+        else
+            echo -e "${RED}재시작 실패 - 컨테이너 상태를 확인하세요${NC}"
+        fi
     fi
     press_enter
 }
@@ -1147,7 +1156,7 @@ fn_interactive_config() {
 fn_config_env() {
     fn_interactive_config \
         "전체 환경변수" \
-        "LONG|SHORT|DRY_RUN|UPBIT|TELEGRAM|GEMINI|TRADE|ENGINE" \
+        "LONG|SHORT|DRY_RUN|UPBIT|TELEGRAM|GEMINI|GROQ|TRADE|ENGINE" \
         "주요 환경변수를 확인하고 편집합니다"
 }
 
@@ -1168,7 +1177,7 @@ fn_config_short() {
 fn_config_general() {
     fn_interactive_config \
         "일반 설정" \
-        "^DRY_RUN|^UPBIT|^TELEGRAM|^GEMINI" \
+        "^DRY_RUN|^UPBIT|^TELEGRAM|^GEMINI|^GROQ" \
         "API 키, 모드 등 일반 설정을 확인하고 편집합니다"
 }
 

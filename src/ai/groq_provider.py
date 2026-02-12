@@ -6,7 +6,7 @@ Groq AI Provider
 - Groq API를 사용한 매매 판단 (Llama 3.3 70B 등)
 - 무료 티어: 카드 미등록 시 과금 불가, 한도 초과 시 429 에러
 - 429/503 에러 시 텔레그램 알림 발송
-- 쿨타임 기반 키 관리 (GeminiProvider와 동일 패턴)
+- P2-REFACTOR Phase1: 멀티키 라운드 로빈 (GeminiProvider 동일 패턴)
 """
 
 import os
@@ -60,14 +60,18 @@ def _send_groq_alert(message: str):
 class GroqProvider(AIProvider):
     """
     Groq API Provider (Llama 3.3 70B 등 오픈소스 모델)
+    P2-REFACTOR Phase1: 멀티키 라운드 로빈 + 키별 독립 쿨타임
 
     환경변수:
-        GROQ_API_KEY: API 키 (console.groq.com에서 발급)
+        GROQ_API_KEY: 기본 API 키 (호환성 유지)
+        GROQ_API_KEY_1, GROQ_API_KEY_2, ...: 추가 API 키들
         GROQ_MODEL: 사용할 모델 (기본: llama-3.3-70b-versatile)
         GROQ_COOLDOWN_SEC: 429 에러 시 쿨타임 (기본: 60초)
     """
 
-    _key_cooldown: Dict[str, Dict] = {}
+    # 클래스 변수 (인스턴스 간 공유)
+    _current_key_index = 0
+    _key_cooldown: Dict[int, Dict] = {}  # {index: {"cooldown_until": datetime, "last_error": str}}
     _alert_sent: Dict[str, datetime] = {}  # 알림 중복 방지
 
     COOLDOWN_SECONDS = _parse_cooldown_seconds()
@@ -78,18 +82,43 @@ class GroqProvider(AIProvider):
         self.name = "Groq"
         self.model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
-        self.api_key = os.getenv("GROQ_API_KEY", "").strip()
-        if not self.api_key:
+        # 멀티키 수집
+        self.api_keys = self._collect_api_keys()
+
+        if not self.api_keys:
             raise ValueError("GROQ_API_KEY 환경변수가 설정되지 않았습니다.")
 
         # Groq SDK 임포트
         try:
             from groq import Groq
-            self._client = Groq(api_key=self.api_key)
+            self._Groq = Groq
         except ImportError:
             raise ImportError("groq 패키지를 설치해주세요: pip install groq")
 
-        print(f"[Groq] 초기화 완료 (model={self.model})")
+        print(f"[Groq] {len(self.api_keys)}개의 API 키 로드됨 (라운드 로빈, model={self.model})")
+
+    def _collect_api_keys(self) -> List[str]:
+        """환경변수에서 모든 API 키 수집"""
+        keys = []
+
+        # GROQ_API_KEY_1, _2, _3, ... 형태로 수집
+        for i in range(1, 10):  # 최대 9개까지
+            key = os.getenv(f"GROQ_API_KEY_{i}", "").strip()
+            if key:
+                keys.append(key)
+
+        # GROQ_API_KEY도 추가 (있으면, 중복 제거)
+        default_key = os.getenv("GROQ_API_KEY", "").strip()
+        if default_key and default_key not in keys:
+            keys.insert(0, default_key)
+
+        return keys
+
+    def _get_client(self, api_key: str):
+        """API 키로 Groq 클라이언트 생성"""
+        return self._Groq(api_key=api_key)
+
+    # --- 쿨타임 관련 메서드 (GeminiProvider 동일 패턴) ---
 
     def _is_cooldown_error(self, error_msg: str) -> bool:
         """쿨타임 진입 조건 에러인지 확인"""
@@ -100,34 +129,66 @@ class GroqProvider(AIProvider):
         ]
         return any(pattern in error_lower for pattern in cooldown_patterns)
 
-    def _is_in_cooldown(self) -> bool:
-        """쿨타임 상태인지 확인"""
-        info = GroqProvider._key_cooldown.get("main")
-        if not info:
-            return False
-        if datetime.now() < info["cooldown_until"]:
-            return True
-        # 쿨타임 만료 → 해제
-        del GroqProvider._key_cooldown["main"]
-        print(f"[Groq][RECOVER] 쿨타임 해제")
-        return False
-
-    def _set_cooldown(self, error_msg: str):
-        """쿨타임 설정 + 텔레그램 알림"""
+    def _set_cooldown(self, key_index: int, error_msg: str):
+        """키를 쿨타임 상태로 설정 + 텔레그램 알림"""
         cooldown_until = datetime.now() + timedelta(seconds=self.COOLDOWN_SECONDS)
-        GroqProvider._key_cooldown["main"] = {
+        GroqProvider._key_cooldown[key_index] = {
             "cooldown_until": cooldown_until,
             "last_error": error_msg,
         }
         minutes = self.COOLDOWN_SECONDS / 60
         err_summary = error_msg[:120] if len(error_msg) > 120 else error_msg
-        print(f"[Groq][COOLDOWN] {minutes:.1f}분 쿨타임 (err=\"{err_summary}\")")
+        print(f"[Groq][COOLDOWN] API key #{key_index + 1} disabled for {minutes:.1f}m (err=\"{err_summary}\")")
 
         # 텔레그램 알림 (중복 방지)
         self._send_deduped_alert(
             "rate_limit",
-            f"Rate Limit 발생 → {minutes:.0f}분 쿨타임\n{err_summary}"
+            f"API key #{key_index + 1} Rate Limit → {minutes:.0f}분 쿨타임\n{err_summary}"
         )
+
+    def _is_in_cooldown(self, key_index: int) -> bool:
+        """키가 쿨타임 상태인지 확인"""
+        if key_index not in GroqProvider._key_cooldown:
+            return False
+        cooldown_info = GroqProvider._key_cooldown[key_index]
+        return datetime.now() < cooldown_info["cooldown_until"]
+
+    def _get_remaining_cooldown_seconds(self, key_index: int) -> int:
+        """남은 쿨타임 시간(초) 반환"""
+        if key_index not in GroqProvider._key_cooldown:
+            return 0
+        cooldown_info = GroqProvider._key_cooldown[key_index]
+        remaining = (cooldown_info["cooldown_until"] - datetime.now()).total_seconds()
+        return max(0, int(remaining))
+
+    def _clear_cooldown(self, key_index: int):
+        """키의 쿨타임 해제"""
+        if key_index in GroqProvider._key_cooldown:
+            del GroqProvider._key_cooldown[key_index]
+            print(f"[Groq][RECOVER] API key #{key_index + 1} 쿨타임 해제")
+
+    def _get_next_key(self) -> Optional[str]:
+        """쿨타임을 고려한 다음 API 키 반환 (모든 키 쿨타임이면 None)"""
+        checked = 0
+
+        while checked < len(self.api_keys):
+            key_index = GroqProvider._current_key_index
+            GroqProvider._current_key_index = (GroqProvider._current_key_index + 1) % len(self.api_keys)
+
+            # 쿨타임 만료 체크 → 자동 해제
+            if key_index in GroqProvider._key_cooldown:
+                if not self._is_in_cooldown(key_index):
+                    self._clear_cooldown(key_index)
+                else:
+                    remaining_sec = self._get_remaining_cooldown_seconds(key_index)
+                    print(f"[Groq][SKIP] API key #{key_index + 1} in cooldown (remaining={remaining_sec}s)")
+                    checked += 1
+                    continue
+
+            return self.api_keys[key_index]
+
+        # 모든 키가 쿨타임
+        return None
 
     def _send_deduped_alert(self, alert_type: str, message: str):
         """중복 방지 텔레그램 알림"""
@@ -138,91 +199,127 @@ class GroqProvider(AIProvider):
         GroqProvider._alert_sent[alert_type] = now
         _send_groq_alert(message)
 
-    def _call_api(self, prompt: str) -> Optional[str]:
-        """Groq API 호출 (쿨타임 체크 포함)"""
-        if self._is_in_cooldown():
-            info = GroqProvider._key_cooldown.get("main", {})
-            remaining = (info.get("cooldown_until", datetime.now()) - datetime.now()).total_seconds()
-            print(f"[Groq][SKIP] 쿨타임 중 (remaining={int(max(0, remaining))}s)")
-            return None
-
-        try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.3,
-                max_tokens=4096,
-            )
-            return response.choices[0].message.content
-
-        except Exception as e:
-            error_msg = str(e)
-            if self._is_cooldown_error(error_msg):
-                self._set_cooldown(error_msg)
-            else:
-                print(f"[Groq] API 오류: {error_msg}")
-                self._send_deduped_alert(
-                    "api_error",
-                    f"API 오류 발생\n{error_msg[:200]}"
-                )
-            raise
+    # --- 분석 메서드 (멀티키 라운드 로빈) ---
 
     def analyze(self, context: MarketContext) -> TradingDecision:
-        """단일 종목 분석"""
+        """단일 종목 분석 (멀티키 라운드 로빈 + 쿨타임 폴백)"""
         prompt = self._build_prompt(context)
 
-        try:
-            response_text = self._call_api(prompt)
-            if response_text is None:
-                # 쿨타임 중 → HOLD 폴백
+        last_error = None
+        for attempt in range(len(self.api_keys)):
+            api_key = self._get_next_key()
+
+            # 모든 키가 쿨타임이면 HOLD 폴백
+            if api_key is None:
+                print(f"[Groq] 모든 API 키가 쿨타임 상태입니다")
                 return TradingDecision(
                     action=Action.HOLD,
                     symbol=context.symbol,
                     confidence=0.0,
-                    reason="Groq 쿨타임 (HOLD 폴백)",
+                    reason="모든 Groq API 키 쿨타임 (HOLD 폴백)",
                 )
-            print(f"[Groq] 분석 완료 ({context.symbol})")
-            return self._parse_response(response_text, context.symbol)
 
-        except Exception as e:
-            print(f"[Groq] 분석 실패: {e}")
-            return TradingDecision(
-                action=Action.HOLD,
-                symbol=context.symbol,
-                confidence=0.0,
-                reason=f"Groq API 오류: {str(e)[:100]}",
-            )
+            key_index = self.api_keys.index(api_key)
+            key_num = key_index + 1
+
+            try:
+                client = self._get_client(api_key)
+                response = client.chat.completions.create(
+                    model=self.model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3,
+                    max_tokens=4096,
+                )
+                response_text = response.choices[0].message.content
+                print(f"[Groq] API 키 #{key_num} 사용 성공 ({context.symbol})")
+                return self._parse_response(response_text, context.symbol)
+
+            except Exception as e:
+                error_msg = str(e)
+                last_error = e
+
+                if self._is_cooldown_error(error_msg):
+                    self._set_cooldown(key_index, error_msg)
+                    continue
+                else:
+                    print(f"[Groq] API 키 #{key_num} 오류: {e}")
+                    self._send_deduped_alert(
+                        "api_error",
+                        f"API 오류 발생\n{error_msg[:200]}"
+                    )
+                    break
+
+        # 모든 키 실패
+        print(f"[Groq] 모든 API 키 실패: {last_error}")
+        return TradingDecision(
+            action=Action.HOLD,
+            symbol=context.symbol,
+            confidence=0.0,
+            reason=f"Groq API 오류: {str(last_error)[:100]}",
+        )
 
     def analyze_multiple(self, contexts: List[MarketContext]) -> List[TradingDecision]:
-        """여러 종목 한 번에 분석"""
+        """여러 종목 한 번에 분석 (멀티키 라운드 로빈 + 쿨타임 폴백)"""
         prompt = self._build_multi_prompt(contexts)
 
-        try:
-            response_text = self._call_api(prompt)
-            if response_text is None:
+        last_error = None
+        for attempt in range(len(self.api_keys)):
+            api_key = self._get_next_key()
+
+            # 모든 키가 쿨타임이면 HOLD 폴백
+            if api_key is None:
+                print(f"[Groq] 모든 API 키가 쿨타임 상태입니다")
                 return [
                     TradingDecision(
                         action=Action.HOLD,
                         symbol=ctx.symbol,
                         confidence=0.0,
-                        reason="Groq 쿨타임 (HOLD 폴백)",
+                        reason="모든 Groq API 키 쿨타임 (HOLD 폴백)",
                     )
                     for ctx in contexts
                 ]
-            print(f"[Groq] 배치 분석 완료 ({len(contexts)}개 심볼)")
-            return self._parse_multi_response(response_text, contexts)
 
-        except Exception as e:
-            print(f"[Groq] 배치 분석 실패: {e}")
-            return [
-                TradingDecision(
-                    action=Action.HOLD,
-                    symbol=ctx.symbol,
-                    confidence=0.0,
-                    reason=f"Groq API 오류: {str(e)[:100]}",
+            key_index = self.api_keys.index(api_key)
+            key_num = key_index + 1
+
+            try:
+                client = self._get_client(api_key)
+                response = client.chat.completions.create(
+                    model=self.model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3,
+                    max_tokens=4096,
                 )
-                for ctx in contexts
-            ]
+                response_text = response.choices[0].message.content
+                print(f"[Groq] API 키 #{key_num} 배치 분석 완료 ({len(contexts)}개 심볼)")
+                return self._parse_multi_response(response_text, contexts)
+
+            except Exception as e:
+                error_msg = str(e)
+                last_error = e
+
+                if self._is_cooldown_error(error_msg):
+                    self._set_cooldown(key_index, error_msg)
+                    continue
+                else:
+                    print(f"[Groq] API 키 #{key_num} 오류: {e}")
+                    self._send_deduped_alert(
+                        "api_error",
+                        f"API 오류 발생\n{error_msg[:200]}"
+                    )
+                    break
+
+        # 모든 키 실패
+        print(f"[Groq] 모든 API 키 실패: {last_error}")
+        return [
+            TradingDecision(
+                action=Action.HOLD,
+                symbol=ctx.symbol,
+                confidence=0.0,
+                reason=f"Groq API 오류: {str(last_error)[:100]}",
+            )
+            for ctx in contexts
+        ]
 
     def _build_prompt(self, context: MarketContext) -> str:
         """단일 종목 분석용 프롬프트 생성"""
@@ -297,5 +394,6 @@ class GroqProvider(AIProvider):
         return {
             "name": self.name,
             "model": self.model,
-            "in_cooldown": self._is_in_cooldown(),
+            "api_keys_count": len(self.api_keys),
+            "current_key_index": GroqProvider._current_key_index,
         }

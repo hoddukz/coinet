@@ -419,6 +419,111 @@ def set_trailing_active(active: bool = True) -> bool:
     return False
 
 
+# ============================================
+# P2-REFACTOR Phase 4: DCA 분할매수 상태 관리
+# ============================================
+
+def init_dca_info(total_tranches: int = 3, first_price: float = 0, first_quantity: float = 0, first_amount_krw: float = 0) -> bool:
+    """
+    DCA 최초 진입 시 dca 정보 초기화
+
+    Args:
+        total_tranches: 총 트랜치 수
+        first_price: 1차 진입가
+        first_quantity: 1차 수량
+        first_amount_krw: 1차 투입 금액
+
+    Returns:
+        bool: 성공 여부
+    """
+    try:
+        data = load_position()
+        if not data:
+            print("[LONG_DCA] init failed: no position")
+            return False
+
+        data["dca"] = {
+            "tranche_filled": 1,
+            "total_tranches": total_tranches,
+            "avg_price": first_price,
+            "total_invested": first_amount_krw,
+            "history": [
+                {
+                    "tranche": 1,
+                    "price": first_price,
+                    "quantity": first_quantity,
+                    "amount_krw": first_amount_krw,
+                    "time": datetime.now().isoformat(),
+                }
+            ],
+        }
+        result = _save_raw(data)
+        if result:
+            print(f"[LONG_DCA] init ok tranches=1/{total_tranches} avg={first_price:,.0f}")
+        return result
+    except Exception as e:
+        print(f"[LONG_DCA] init failed error={e}")
+        return False
+
+
+def record_dca_fill(tranche: int, price: float, quantity: float, amount_krw: float) -> bool:
+    """
+    DCA 추가 매수 체결 기록
+
+    평균단가 + 총수량 + 총투자금을 재계산하여 state에 반영.
+
+    Args:
+        tranche: 트랜치 번호 (2, 3, ...)
+        price: 체결가
+        quantity: 체결 수량
+        amount_krw: 투입 금액
+
+    Returns:
+        bool: 성공 여부
+    """
+    try:
+        data = load_position()
+        if not data:
+            print("[LONG_DCA] record_fill failed: no position")
+            return False
+
+        dca = data.get("dca", {})
+        history = dca.get("history", [])
+
+        # 히스토리 추가
+        history.append({
+            "tranche": tranche,
+            "price": price,
+            "quantity": quantity,
+            "amount_krw": amount_krw,
+            "time": datetime.now().isoformat(),
+        })
+
+        # 평균단가 재계산 (가중평균)
+        total_qty = sum(h["quantity"] for h in history)
+        total_cost = sum(h["price"] * h["quantity"] for h in history)
+        avg_price = total_cost / total_qty if total_qty > 0 else price
+        total_invested = sum(h.get("amount_krw", 0) for h in history)
+
+        dca["tranche_filled"] = tranche
+        dca["avg_price"] = round(avg_price, 2)
+        dca["total_invested"] = round(total_invested, 0)
+        dca["history"] = history
+        data["dca"] = dca
+
+        # 메인 state에도 총수량 + 평균단가 동기화
+        data["quantity"] = total_qty
+        data["entry_price"] = round(avg_price, 2)
+
+        result = _save_raw(data)
+        if result:
+            print(f"[LONG_DCA] fill ok tranche={tranche}/{dca.get('total_tranches', 3)} avg={avg_price:,.0f} total_qty={total_qty:.8f}")
+        return result
+    except Exception as e:
+        print(f"[LONG_DCA] record_fill failed error={e}")
+        return False
+
+
 def has_position() -> bool:
     """현재 LONG 포지션이 있는지 확인"""
     try:

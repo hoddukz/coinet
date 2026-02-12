@@ -152,6 +152,15 @@ class LongTrackStrategy:
                 self.test_force_enter = False
                 self.test_force_exit = False
 
+        # P2-REFACTOR Phase 4: LONG DCA 분할매수
+        self.dca_enabled = self._parse_bool(os.getenv("LONG_DCA_ENABLED", "false"))
+        self.dca_tranches = int(self._parse_float(os.getenv("LONG_DCA_TRANCHES", "3"), 3))
+        self.dca_drop_pct_2 = self._parse_float(os.getenv("LONG_DCA_DROP_PCT_2", "0.02"), 0.02)
+        self.dca_drop_pct_3 = self._parse_float(os.getenv("LONG_DCA_DROP_PCT_3", "0.04"), 0.04)
+        self.dca_ratio_1 = self._parse_float(os.getenv("LONG_DCA_RATIO_1", "0.4"), 0.4)
+        self.dca_ratio_2 = self._parse_float(os.getenv("LONG_DCA_RATIO_2", "0.3"), 0.3)
+        self.dca_ratio_3 = self._parse_float(os.getenv("LONG_DCA_RATIO_3", "0.3"), 0.3)
+
         # 포트폴리오 비율
         self.reserve_ratio = self._parse_float(os.getenv("RESERVE_RATIO", "0.30"), 0.30)
         self.short_ratio = self._parse_float(os.getenv("SHORT_TRACK_RATIO", "0.40"), 0.40)
@@ -209,6 +218,11 @@ class LongTrackStrategy:
         # 테스트 플래그
         if self.test_force_enter or self.test_force_exit:
             print(f"[LONG_CONFIG] TEST: force_enter={self.test_force_enter} force_exit={self.test_force_exit}")
+
+        # P2-REFACTOR: DCA 설정 로그
+        if self.dca_enabled:
+            print(f"[LONG_CONFIG] DCA: enabled={self.dca_enabled} tranches={self.dca_tranches}")
+            print(f"[LONG_CONFIG] DCA: ratios=[{self.dca_ratio_1:.0%},{self.dca_ratio_2:.0%},{self.dca_ratio_3:.0%}] drops=[0%,-{self.dca_drop_pct_2*100:.0f}%,-{self.dca_drop_pct_3*100:.0f}%]")
 
     def _parse_symbols(self, value: str) -> list:
         """심볼 리스트 파싱"""
@@ -504,11 +518,13 @@ class LongTrackStrategy:
             )
 
         # 8. 모든 조건 충족 → BUY (RSI + AI 동시)
+        # P2-REFACTOR: DCA 시 트랜치 1 금액 사용
+        buy_amount = self.get_initial_buy_amount()
         return LongDecision(
             action=LongAction.BUY,
             reason=f"RSI+AI 동시 충족 (RSI={rsi_1d:.1f}≤{effective_rsi_threshold}, AI={ai_decision} conf={ai_confidence:.0f}) regime={current_regime}",
             symbol=symbol,
-            amount_krw=self.order_krw,
+            amount_krw=buy_amount,
             rsi_1d=rsi_1d,
             budget_available=available,
         )
@@ -542,6 +558,82 @@ class LongTrackStrategy:
         """
         self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
         return self._dynamic_config.get("regime", "STANDARD")
+
+    # ========================================
+    # P2-REFACTOR Phase 4: LONG DCA 분할매수
+    # ========================================
+
+    def get_dca_tranche_amount(self, tranche: int) -> float:
+        """DCA 트랜치별 주문 금액 반환 (order_krw 기준)"""
+        ratios = [self.dca_ratio_1, self.dca_ratio_2, self.dca_ratio_3]
+        if tranche < 1 or tranche > len(ratios):
+            return 0
+        return self.order_krw * ratios[tranche - 1]
+
+    def get_initial_buy_amount(self) -> float:
+        """최초 진입 금액 (DCA 시 트랜치 1, 아닐 시 전액)"""
+        if self.dca_enabled:
+            return self.get_dca_tranche_amount(1)
+        return self.order_krw
+
+    def evaluate_dca(
+        self,
+        symbol: str,
+        current_price: float,
+        long_state: dict,
+    ) -> Optional[LongDecision]:
+        """
+        P2-REFACTOR: DCA 추가 매수 평가
+
+        포지션 보유 중 가격이 진입가 대비 일정 비율 하락하면
+        미체결 트랜치를 추가 매수.
+
+        Args:
+            symbol: 심볼
+            current_price: 현재가
+            long_state: long_position_state.load_position() 결과
+
+        Returns:
+            LongDecision(BUY) 또는 None (매수 불필요)
+        """
+        if not self.dca_enabled:
+            return None
+
+        if not long_state or long_state.get("symbol") != symbol:
+            return None
+
+        dca_info = long_state.get("dca", {})
+        tranche_filled = dca_info.get("tranche_filled", 1)
+
+        if tranche_filled >= self.dca_tranches:
+            return None  # 모든 트랜치 채워짐
+
+        entry_price = long_state.get("entry_price", 0)
+        if entry_price <= 0 or current_price <= 0:
+            return None
+
+        drop_pct = (current_price - entry_price) / entry_price  # 음수 = 하락
+
+        # 다음 트랜치 확인
+        next_tranche = tranche_filled + 1
+        drop_thresholds = {2: self.dca_drop_pct_2, 3: self.dca_drop_pct_3}
+        target_drop = drop_thresholds.get(next_tranche)
+
+        if target_drop is None:
+            return None
+
+        if drop_pct <= -target_drop:
+            amount = self.get_dca_tranche_amount(next_tranche)
+            print(f"[LONG_DCA] tranche {next_tranche}/{self.dca_tranches} triggered: drop={drop_pct*100:+.2f}% <= -{target_drop*100:.0f}%")
+            print(f"[LONG_DCA] amount={amount:,.0f} entry_price={entry_price:,.0f} current={current_price:,.0f}")
+            return LongDecision(
+                action=LongAction.BUY,
+                reason=f"DCA tranche {next_tranche} (drop={drop_pct*100:+.2f}%)",
+                symbol=symbol,
+                amount_krw=amount,
+            )
+
+        return None
 
     def record_buy(self, symbol: str, price: float, reason: str):
         """매수 기록"""

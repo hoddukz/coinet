@@ -163,6 +163,9 @@ class Trader:
         # P1-590-R01: 테스트 모드 (DRY_RUN에서도 주문 흐름 시뮬레이션)
         self.test_mode = os.getenv("TRADER_TEST_MODE", "").lower() in ("1", "true", "yes")
 
+        # P2-REFACTOR: DRY RUN 잔고 추적 (매수/매도 시 실시간 차감/복원)
+        self._dry_run_balance = float(os.getenv("DRY_RUN_BALANCE", 500000)) if self.dry_run else 0
+
     def _simulate_buy(
         self,
         symbol: str,
@@ -522,6 +525,8 @@ class Trader:
 
         if self.dry_run and not self.test_mode:
             # Dry Run 모드 (테스트 모드 아님)
+            # P2-REFACTOR: 잔고 차감
+            self._dry_run_balance -= amount
             result = TradeResult(
                 success=True,
                 order_type="BUY",
@@ -530,7 +535,7 @@ class Trader:
                 quantity=quantity,
                 amount=amount,
                 fee=fee,
-                message="[DRY RUN] 매수 시뮬레이션 완료",
+                message=f"[DRY RUN] 매수 시뮬레이션 완료 (잔고: {self._dry_run_balance:,.0f}원)",
                 timestamp=timestamp,
                 is_dry_run=True,
             )
@@ -771,6 +776,9 @@ class Trader:
 
         if self.dry_run and not self.test_mode:
             # Dry Run 모드 (테스트 모드 아님)
+            # P2-REFACTOR: 매도 금액(수수료 제외) 잔고 복원
+            net_amount = amount - fee
+            self._dry_run_balance += net_amount
             result = TradeResult(
                 success=True,
                 order_type="SELL",
@@ -779,7 +787,7 @@ class Trader:
                 quantity=quantity,
                 amount=amount,
                 fee=fee,
-                message="[DRY RUN] 매도 시뮬레이션 완료",
+                message=f"[DRY RUN] 매도 시뮬레이션 완료 (잔고: {self._dry_run_balance:,.0f}원)",
                 timestamp=timestamp,
                 is_dry_run=True,
             )
@@ -1471,8 +1479,8 @@ class Trader:
     def get_balance(self, currency: str = "KRW") -> float:
         """원화 잔고 조회"""
         if self.dry_run:
-            # Dry Run 모드에서는 환경변수 또는 기본값 사용
-            return float(os.getenv("DRY_RUN_BALANCE", 500000))
+            # P2-REFACTOR: DRY RUN 잔고 추적 (매수/매도 반영)
+            return self._dry_run_balance
 
         try:
             balances = self.upbit.get_balances()
