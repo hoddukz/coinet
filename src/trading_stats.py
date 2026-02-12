@@ -226,9 +226,10 @@ class TradingStats:
         stats["trade_count"] += 1
         stats["total_pnl"] += pnl
         stats["total_pnl_pct"] = stats["total_pnl"] / stats["starting_balance"]
-        # 매도 금액을 잔고에 더함 (매수 시 차감된 상태에서 복원)
-        sell_amount = exit_price * quantity
-        stats["ending_balance"] += sell_amount
+        # 매수 시 차감했던 원금(수수료 포함) 복원 + PnL 반영
+        open_costs = stats.get("open_buy_costs", {})
+        buy_cost = open_costs.pop(symbol, entry_price * quantity)
+        stats["ending_balance"] += buy_cost + pnl
         stats["trades"].append(asdict(trade))
 
         if pnl >= 0:
@@ -245,6 +246,10 @@ class TradingStats:
         """매수 기록 - 잔고에서 매수 금액 차감"""
         stats = self._get_today_stats()
         stats["ending_balance"] -= amount
+        # 미청산 매수 원금 추적 (매도 시 복원용)
+        if "open_buy_costs" not in stats:
+            stats["open_buy_costs"] = {}
+        stats["open_buy_costs"][symbol] = stats["open_buy_costs"].get(symbol, 0) + amount
         self._save_data()
         print(f"[TradingStats] 매수 기록: {symbol} -{amount:,.0f}원 (잔고: {stats['ending_balance']:,.0f}원)")
 
