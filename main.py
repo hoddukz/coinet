@@ -1507,6 +1507,15 @@ def run_trading_cycle(
                                 else:
                                     print(f"[LONG_MULTI][WARN] position not found for {long_symbol}")
 
+                                # 거래 기록 (잔고 반영)
+                                trading_stats.record_trade(
+                                    symbol=long_symbol,
+                                    entry_price=exit_decision.entry_price,
+                                    exit_price=result.price,
+                                    quantity=result.quantity,
+                                    exit_reason=exit_reason_str,
+                                )
+
                                 # long_state 청산 기록
                                 long_strategy.state_manager.record_sell(
                                     symbol=long_symbol,
