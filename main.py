@@ -1468,8 +1468,12 @@ def run_trading_cycle(
                             # P1-608: CLOSING 상태 전환 (매도 주문 전)
                             long_position_state.set_closing(reason=exit_reason_str)
 
-                            # 청산 실행
-                            result = trader.execute_sell(long_symbol, sell_all=True)
+                            # 청산 실행 (DRY RUN: position_state에서 수량 조회)
+                            _sell_qty = long_state.get("quantity", 0) if long_state else 0
+                            if dry_run and _sell_qty > 0:
+                                result = trader.execute_sell(long_symbol, quantity=_sell_qty)
+                            else:
+                                result = trader.execute_sell(long_symbol, sell_all=True)
 
                             if result.success:
                                 pnl = (result.price - exit_decision.entry_price) * result.quantity
@@ -1689,7 +1693,7 @@ def run_trading_cycle(
                                 # 로그 기록
                                 logger.log_trade_execution(
                                     "BUY", long_symbol, result.price, result.quantity,
-                                    long_decision_amount, True,
+                                    result.amount, True,
                                     f"[LONG_ENTRY] {long_decision_reason}"
                                 )
 
@@ -1700,7 +1704,7 @@ def run_trading_cycle(
                                         symbol=long_symbol,
                                         price=result.price,
                                         quantity=result.quantity,
-                                        amount=long_decision_amount,
+                                        amount=result.amount,
                                         reason=f"[LONG] {long_decision_reason}",
                                     )
 
@@ -2289,7 +2293,7 @@ def run_trading_cycle(
                 # P1-575: SHORT 진입 기록
                 trading_stats.record_short_entry()
 
-                logger.log_trade_execution("BUY", symbol, result.price, result.quantity, engine_amount, True)
+                logger.log_trade_execution("BUY", symbol, result.price, result.quantity, result.amount, True)
 
                 if notifier:
                     notifier.send_trade_alert(
@@ -2297,7 +2301,7 @@ def run_trading_cycle(
                         symbol=symbol,
                         price=result.price,
                         quantity=result.quantity,
-                        amount=engine_amount,
+                        amount=result.amount,
                         reason=f"[SHORT_ENGINE] {entry_reason}",
                     )
                 # P1-568: 사이클 요약
@@ -2548,7 +2552,7 @@ def run_trading_cycle(
                 print(f"[SHORT][META_DEBUG] norm_rsi={_rsi} norm_egp={_egp}")
                 short_engine.open_position(symbol, result.price, result.quantity, entry_meta=entry_meta)
 
-            logger.log_trade_execution("BUY", symbol, result.price, result.quantity, amount, True)
+            logger.log_trade_execution("BUY", symbol, result.price, result.quantity, result.amount, True)
             # 텔레그램 알림
             if notifier:
                 notifier.send_trade_alert(
@@ -2556,7 +2560,7 @@ def run_trading_cycle(
                     symbol=symbol,
                     price=result.price,
                     quantity=result.quantity,
-                    amount=amount,
+                    amount=result.amount,
                     reason=decision.reason,
                 )
         else:
