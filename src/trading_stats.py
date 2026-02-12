@@ -226,7 +226,9 @@ class TradingStats:
         stats["trade_count"] += 1
         stats["total_pnl"] += pnl
         stats["total_pnl_pct"] = stats["total_pnl"] / stats["starting_balance"]
-        stats["ending_balance"] = stats["starting_balance"] + stats["total_pnl"]
+        # 매도 금액을 잔고에 더함 (매수 시 차감된 상태에서 복원)
+        sell_amount = exit_price * quantity
+        stats["ending_balance"] += sell_amount
         stats["trades"].append(asdict(trade))
 
         if pnl >= 0:
@@ -238,6 +240,13 @@ class TradingStats:
 
         print(f"[TradingStats] 거래 기록: {symbol} {pnl:+,.0f}원 ({pnl_pct*100:+.2f}%)")
         print(f"[TradingStats] 오늘 누적: {stats['total_pnl']:+,.0f}원 ({stats['total_pnl_pct']*100:+.2f}%)")
+
+    def record_buy(self, symbol: str, amount: float):
+        """매수 기록 - 잔고에서 매수 금액 차감"""
+        stats = self._get_today_stats()
+        stats["ending_balance"] -= amount
+        self._save_data()
+        print(f"[TradingStats] 매수 기록: {symbol} -{amount:,.0f}원 (잔고: {stats['ending_balance']:,.0f}원)")
 
     # ========================================
     # P1-575: SHORT 운영 지표 기록

@@ -50,10 +50,9 @@ def _parse_cooldown_seconds() -> int:
 def _send_groq_alert(message: str):
     """Groq 에러 시 텔레그램 알림 (import 지연으로 순환 참조 방지)"""
     try:
-        from src.notification import get_notifier
-        notifier = get_notifier()
-        if notifier:
-            notifier.send_message(f"⚠️ [Groq] {message}")
+        from src.utils.telegram_bot import TelegramNotifier
+        notifier = TelegramNotifier()
+        notifier.send_message(f"⚠️ [Groq] {message}")
     except Exception as e:
         print(f"[Groq][ALERT] 텔레그램 알림 실패: {e}")
 

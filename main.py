@@ -1627,6 +1627,9 @@ def run_trading_cycle(
                             if result.success:
                                 print(f"[LONG_TRADE] side=BUY symbol={long_symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={long_final_amount:,.0f}")
 
+                                # 잔고 차감 기록
+                                trading_stats.record_buy(long_symbol, result.amount)
+
                                 # P1-595: long_position_state 저장 (P1-622: entry_time 통일)
                                 long_position_state.save_position(
                                     symbol=long_symbol,
@@ -2220,6 +2223,8 @@ def run_trading_cycle(
 
             if result.success:
                 print(f"✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
+                # 잔고 차감 기록
+                trading_stats.record_buy(symbol, result.amount)
                 # P1-567: 표준 거래 로그
                 fee = getattr(result, 'fee', 0) or 0
                 order_id = getattr(result, 'order_id', 'N/A') or 'N/A'
@@ -2514,6 +2519,9 @@ def run_trading_cycle(
 
         if result.success:
             print(f"✅ 매수 완료: {result.quantity:.8f} @ {result.price:,.0f}원")
+
+            # 잔고 차감 기록
+            trading_stats.record_buy(symbol, result.amount)
 
             # P0-103: 진입 성공 기록 (동일 4시간봉 재진입 방지)
             record_entry_attempt(symbol, candle_key, success=True)
@@ -2974,30 +2982,57 @@ def main():
                 return args.symbol
 
     def send_daily_report_if_needed():
-        """자정에 데일리 리포트 자동 발송 (파일 기반 중복 방지)"""
+        """오전/오후 데일리 리포트 자동 발송 (파일 기반 중복 방지, 하루 2회)"""
         from src.paths import get_state_path
         import json as _json
 
         now = datetime.now()
         report_state_file = get_state_path("daily_report_state.json")
 
-        # 00:00 ~ 00:30 사이에만 체크
-        if now.hour == 0 and now.minute < 30:
-            today = now.date().isoformat()
+        # 오전(00:00~00:30) 또는 오후(12:00~12:30)에 체크
+        is_am_window = (now.hour == 0 and now.minute < 30)
+        is_pm_window = (now.hour == 12 and now.minute < 30)
 
-            # 파일에서 마지막 발송 날짜 확인
-            try:
-                if os.path.exists(report_state_file):
-                    with open(report_state_file, "r") as f:
-                        report_state = _json.load(f)
-                    if report_state.get("last_report_date") == today:
-                        return  # 오늘 이미 발송
+        if not (is_am_window or is_pm_window):
+            return
 
-            except Exception:
-                pass
+        today = now.date().isoformat()
+        period = "AM" if is_am_window else "PM"
+        dedup_key = f"{today}_{period}"
 
-            # 실제 업비트 잔고 조회
-            try:
+        # 파일에서 마지막 발송 키 확인
+        try:
+            if os.path.exists(report_state_file):
+                with open(report_state_file, "r") as f:
+                    report_state = _json.load(f)
+                sent_list = report_state.get("sent_reports", [])
+                if dedup_key in sent_list:
+                    return  # 이미 발송됨
+        except Exception:
+            pass
+
+        # 잔고 조회 + 보유 현황
+        _report_holdings = {}
+        try:
+            if dry_run:
+                _today_stats = trading_stats._get_today_stats()
+                _real_balance = _today_stats.get("ending_balance", float(os.getenv("INITIAL_BALANCE", 500000)))
+                # DRY RUN: position_manager + short_engine에서 보유 현황 조회
+                _holdings_val = 0
+                for _p_sym in position_manager.get_active_positions():
+                    _p = position_manager.positions[_p_sym]
+                    _h_price = pyupbit.get_current_price(_p_sym) or 0
+                    _h_val = _p.quantity * _h_price
+                    _holdings_val += _h_val
+                    _report_holdings[_p_sym] = _p.quantity
+                _se = get_short_engine()
+                _se_pos = _se.get_position()
+                if _se_pos and _se_pos.symbol not in _report_holdings:
+                    _h_price = pyupbit.get_current_price(_se_pos.symbol) or 0
+                    _holdings_val += _se_pos.quantity * _h_price
+                    _report_holdings[_se_pos.symbol] = _se_pos.quantity
+                _real_total = _real_balance + _holdings_val
+            else:
                 _report_trader = Trader(dry_run=dry_run)
                 _real_balance = _report_trader.get_balance("KRW")
                 _real_holdings = _report_trader.get_holdings()
@@ -3006,32 +3041,47 @@ def main():
                     for _h_sym, _h_qty in _real_holdings.items():
                         _h_price = pyupbit.get_current_price(_h_sym) or 0
                         _holdings_val += _h_qty * _h_price
+                        _report_holdings[_h_sym] = _h_qty
                 _real_total = _real_balance + _holdings_val
-            except Exception as e:
-                print(f"[DAILY_REPORT] 잔고 조회 실패, fallback 사용: {e}")
-                _real_total = 0
+        except Exception as e:
+            print(f"[DAILY_REPORT] 잔고 조회 실패, fallback 사용: {e}")
+            _real_total = 0
 
-            # 어제 통계 가져오기
-            yesterday = (now - timedelta(days=1)).date().isoformat()
-            stats = trading_stats.daily_stats.get(yesterday, {})
+        # 통계 가져오기: 오전은 전일, 오후는 당일
+        if is_am_window:
+            stat_date = (now - timedelta(days=1)).date().isoformat()
+            report_label = f"전일 리포트 ({stat_date})"
+        else:
+            stat_date = today
+            report_label = f"오후 리포트 ({stat_date})"
+        stats = trading_stats.daily_stats.get(stat_date, {})
 
-            # 텔레그램 발송
-            notifier.send_daily_report(
-                total_value=_real_total if _real_total > 0 else stats.get("ending_balance", 0),
-                daily_pnl=stats.get("total_pnl", 0),
-                daily_pnl_pct=stats.get("total_pnl_pct", 0) * 100,
-                trade_count=stats.get("trade_count", 0),
-                wins=stats.get("wins", 0),
-                losses=stats.get("losses", 0),
-            )
-            print(f"📊 데일리 리포트 발송 완료 ({yesterday}, 실잔고: {_real_total:,.0f}원)")
+        # 텔레그램 발송
+        notifier.send_daily_report(
+            total_value=_real_total if _real_total > 0 else stats.get("ending_balance", 0),
+            daily_pnl=stats.get("total_pnl", 0),
+            daily_pnl_pct=stats.get("total_pnl_pct", 0) * 100,
+            trade_count=stats.get("trade_count", 0),
+            wins=stats.get("wins", 0),
+            losses=stats.get("losses", 0),
+            holdings=_report_holdings if _report_holdings else None,
+        )
+        print(f"📊 데일리 리포트 발송 완료 ({report_label}, 실잔고: {_real_total:,.0f}원)")
 
-            # 발송 여부와 무관하게 오늘 날짜 기록 (stats 없어도 재시도 방지)
-            try:
-                with open(report_state_file, "w") as f:
-                    _json.dump({"last_report_date": today}, f)
-            except Exception as e:
-                print(f"[DAILY_REPORT] state save error: {e}")
+        # 발송 키 기록 (최근 10개만 유지)
+        try:
+            report_state = {}
+            if os.path.exists(report_state_file):
+                with open(report_state_file, "r") as f:
+                    report_state = _json.load(f)
+            sent_list = report_state.get("sent_reports", [])
+            sent_list.append(dedup_key)
+            sent_list = sent_list[-10:]  # 최근 10개만 유지
+            report_state["sent_reports"] = sent_list
+            with open(report_state_file, "w") as f:
+                _json.dump(report_state, f)
+        except Exception as e:
+            print(f"[DAILY_REPORT] state save error: {e}")
 
     if args.loop:
         # 반복 실행 모드
