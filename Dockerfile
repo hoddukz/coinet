@@ -20,5 +20,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # 6. 무한 실행 루프 (실전/장기 테스트용)
-# stdout → Docker logs + logs/stdout_YYYYMMDD.log 동시 저장
-CMD ["bash", "-lc", "mkdir -p /app/logs && while true; do python main.py --symbol KRW-BTC 2>&1 | tee -a /app/logs/stdout_$(date +%Y%m%d).log; sleep ${INTERVAL_SEC}; done"]
+CMD ["bash", "-lc", "while true; do python main.py --symbol KRW-BTC; sleep ${INTERVAL_SEC}; done"]

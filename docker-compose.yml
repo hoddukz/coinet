@@ -8,6 +8,12 @@ services:
     env_file: .env
     volumes:
       - .:/app
+    command: >
+      bash -lc "mkdir -p /app/logs &&
+      while true; do
+        python main.py --symbol KRW-BTC 2>&1 | tee -a /app/logs/stdout_$$(date +%Y%m%d).log;
+        sleep $${INTERVAL_SEC};
+      done"
     logging:
       driver: json-file
       options:
