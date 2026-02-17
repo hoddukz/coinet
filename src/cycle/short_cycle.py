@@ -131,38 +131,44 @@ def run(ctx: CycleContext) -> TrackResult:
 
     # 포지션 정합성 체크
     if short_engine.enabled:
-        holdings = ctx.trader.get_holdings()
-        holdings_detail = ctx.trader.get_holdings_detail()
-        ctx.holdings = holdings
-        ctx.holdings_detail = holdings_detail
+        if ctx.dry_run:
+            # DRY RUN: 실제 거래소 잔고가 없으므로 reconcile 스킵 (내부 상태만 신뢰)
+            ctx.holdings = {}
+            ctx.holdings_detail = {}
+            print("[SHORT_RECONCILE] decision=KEEP reason=dry_run_skip")
+        else:
+            holdings = ctx.trader.get_holdings()
+            holdings_detail = ctx.trader.get_holdings_detail()
+            ctx.holdings = holdings
+            ctx.holdings_detail = holdings_detail
 
-        recent_sell_price_short = 0.0
-        short_state = short_position_state.load_position()
-        short_state_symbol = short_state.get("symbol") if short_state else None
-        if short_state_symbol and holdings.get(short_state_symbol, 0) == 0:
-            recent_sell_price_short = ctx.trader.get_recent_sell_price(short_state_symbol, lookback_hours=24) or 0.0
-            print(f"[P1-619] short recent_sell_price lookup: symbol={short_state_symbol} price={recent_sell_price_short}")
+            recent_sell_price_short = 0.0
+            short_state = short_position_state.load_position()
+            short_state_symbol = short_state.get("symbol") if short_state else None
+            if short_state_symbol and holdings.get(short_state_symbol, 0) == 0:
+                recent_sell_price_short = ctx.trader.get_recent_sell_price(short_state_symbol, lookback_hours=24) or 0.0
+                print(f"[P1-619] short recent_sell_price lookup: symbol={short_state_symbol} price={recent_sell_price_short}")
 
-        reconcile_result = short_engine.reconcile_position(
-            holdings, dry_run=ctx.dry_run, notifier=ctx.notifier, holdings_detail=holdings_detail,
-            recent_sell_price=recent_sell_price_short
-        )
-        if reconcile_result == "CLEARED":
-            ctx.trading_stats.record_short_reconcile_clear()
-        if reconcile_result == "ADOPTED":
-            print(f"[SHORT_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
-
-        # SHORT 멀티포지션 reconcile
-        short_multi_manager = get_short_manager()
-        if short_multi_manager.get_open_positions():
-            multi_results = short_multi_manager.reconcile_all(
-                holdings=holdings,
-                get_recent_sell_price_func=ctx.trader.get_recent_sell_price,
+            reconcile_result = short_engine.reconcile_position(
+                holdings, dry_run=ctx.dry_run, notifier=ctx.notifier, holdings_detail=holdings_detail,
+                recent_sell_price=recent_sell_price_short
             )
-            for pos_id, result in multi_results.items():
-                if result == "CLEARED":
-                    ctx.trading_stats.record_short_reconcile_clear()
-                    print(f"[SHORT_MULTI_RECONCILE] CLEARED id={pos_id}")
+            if reconcile_result == "CLEARED":
+                ctx.trading_stats.record_short_reconcile_clear()
+            if reconcile_result == "ADOPTED":
+                print(f"[SHORT_RECONCILE] 포지션 이어받기 완료 - 추가 매수 없이 청산 로직 편입")
+
+            # SHORT 멀티포지션 reconcile
+            short_multi_manager = get_short_manager()
+            if short_multi_manager.get_open_positions():
+                multi_results = short_multi_manager.reconcile_all(
+                    holdings=holdings,
+                    get_recent_sell_price_func=ctx.trader.get_recent_sell_price,
+                )
+                for pos_id, result in multi_results.items():
+                    if result == "CLEARED":
+                        ctx.trading_stats.record_short_reconcile_clear()
+                        print(f"[SHORT_MULTI_RECONCILE] CLEARED id={pos_id}")
 
     # 포지션 상태 업데이트
     if short_engine.has_position():

@@ -102,24 +102,30 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
         long_exposure_krw = state_qty * state_price
 
     # Reconcile (state vs 실제 잔고)
-    actual_long_qty = ctx.holdings.get(long_symbol, 0) if ctx.holdings else 0
-    actual_avg_price = 0
-    if ctx.holdings_detail and long_symbol in ctx.holdings_detail:
-        actual_avg_price = ctx.holdings_detail[long_symbol].get("avg_buy_price", 0)
-    if actual_avg_price == 0 and actual_long_qty > 0:
-        actual_avg_price = long_analyzer.get_current_price()
+    if ctx.dry_run:
+        # DRY RUN: 실제 거래소 잔고가 없으므로 reconcile 스킵 (내부 상태만 신뢰)
+        reconcile_result = long_position_state.ReconcileResult.KEEP
+        reconcile_reason = "dry_run_skip"
+        print(f"[LONG_RECONCILE] result=KEEP reason=dry_run_skip")
+    else:
+        actual_long_qty = ctx.holdings.get(long_symbol, 0) if ctx.holdings else 0
+        actual_avg_price = 0
+        if ctx.holdings_detail and long_symbol in ctx.holdings_detail:
+            actual_avg_price = ctx.holdings_detail[long_symbol].get("avg_buy_price", 0)
+        if actual_avg_price == 0 and actual_long_qty > 0:
+            actual_avg_price = long_analyzer.get_current_price()
 
-    recent_sell_price = 0.0
-    if actual_long_qty == 0 and long_state and long_state.get("symbol") == long_symbol:
-        recent_sell_price = ctx.trader.get_recent_sell_price(long_symbol, lookback_hours=24) or 0.0
+        recent_sell_price = 0.0
+        if actual_long_qty == 0 and long_state and long_state.get("symbol") == long_symbol:
+            recent_sell_price = ctx.trader.get_recent_sell_price(long_symbol, lookback_hours=24) or 0.0
 
-    reconcile_result, reconcile_reason = long_position_state.reconcile_position(
-        actual_qty=actual_long_qty,
-        actual_symbol=long_symbol,
-        actual_avg_price=actual_avg_price,
-        dry_run=ctx.dry_run,
-        recent_sell_price=recent_sell_price,
-    )
+        reconcile_result, reconcile_reason = long_position_state.reconcile_position(
+            actual_qty=actual_long_qty,
+            actual_symbol=long_symbol,
+            actual_avg_price=actual_avg_price,
+            dry_run=ctx.dry_run,
+            recent_sell_price=recent_sell_price,
+        )
 
     if reconcile_result != long_position_state.ReconcileResult.KEEP:
         long_state = long_position_state.load_position()
