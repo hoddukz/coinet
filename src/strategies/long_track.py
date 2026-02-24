@@ -103,7 +103,7 @@ class LongTrackStrategy:
         self.enabled = self._parse_bool(os.getenv("LONG_TRACK_ENABLED", "false"))
         self.symbols = self._parse_symbols(os.getenv("LONG_SYMBOLS", "KRW-BTC"))
         self.order_krw = self._parse_float(os.getenv("LONG_ORDER_KRW", "10000"), 10000)
-        self.rsi_threshold = self._parse_float(os.getenv("LONG_BUY_RSI_THRESHOLD", "35"), 35)
+        self.rsi_threshold = self._parse_float(os.getenv("LONG_BUY_RSI_THRESHOLD", "45"), 45)
         self.cooldown_hours = self._parse_float(os.getenv("LONG_BUY_COOLDOWN_HOURS", "24"), 24)
 
         # P1-596 + P1-598-R01: LIVE 가드
@@ -151,6 +151,13 @@ class LongTrackStrategy:
                 print("[LONG_CONFIG][WARN] test flags ignored in LIVE mode")
                 self.test_force_enter = False
                 self.test_force_exit = False
+
+        # B안: Crash Guard (추세 필터 대체 - 급락 시에만 진입 차단)
+        self.crash_guard_enabled = self._parse_bool(os.getenv("LONG_CRASH_GUARD_ENABLED", "true"))
+        self.crash_guard_24h_pct = self._parse_float(os.getenv("LONG_CRASH_GUARD_24H_PCT", "-0.08"), -0.08)
+
+        # B안: AI 필수조건 (false=제거, true=기존 유지)
+        self.require_ai_buy = self._parse_bool(os.getenv("LONG_REQUIRE_AI_BUY", "false"))
 
         # P2-REFACTOR Phase 4: LONG DCA 분할매수
         self.dca_enabled = self._parse_bool(os.getenv("LONG_DCA_ENABLED", "false"))
@@ -204,7 +211,10 @@ class LongTrackStrategy:
         trail_str = f"on={self.trail_on_pct*100:.1f}%/off={self.trail_off_pct*100:.1f}%" if self.trail_on_pct and self.trail_off_pct else "OFF"
         max_hold_str = f"{self.max_hold_minutes}m" if self.max_hold_minutes else "OFF"
         print(f"[LONG_CONFIG] exit: TP={tp_str} SL={sl_str} Trail={trail_str} MaxHold={max_hold_str}")
-        print(f"[LONG_CONFIG] AI: entry_min_conf={self.entry_min_ai_conf} exit_min_conf={self.exit_min_ai_conf}")
+        ai_mode = "REQUIRED" if self.require_ai_buy else "OPTIONAL"
+        print(f"[LONG_CONFIG] AI: mode={ai_mode} entry_min_conf={self.entry_min_ai_conf} exit_min_conf={self.exit_min_ai_conf}")
+        guard_str = f"24h≤{self.crash_guard_24h_pct*100:.0f}%" if self.crash_guard_enabled else "OFF"
+        print(f"[LONG_CONFIG] CrashGuard: {guard_str} (trend_filter={'OFF' if self.crash_guard_enabled else 'ON'})")
 
         # P1-598-R01: dry_run_source 로그
         mode_str = "DRY" if self.dry_run else "LIVE"
@@ -300,27 +310,44 @@ class LongTrackStrategy:
         Returns:
             float: RSI 값 (None이면 조회 실패)
         """
+        rsi, _ = self.get_rsi_and_change(symbol)
+        return rsi
+
+    def get_rsi_and_change(self, symbol: str) -> tuple:
+        """
+        1일봉 RSI + 24h 변화율 동시 조회 (API 호출 1회)
+
+        Returns:
+            tuple: (rsi_1d: float|None, change_24h_pct: float|None)
+        """
         try:
-            # pyupbit에서 일봉 데이터 수집
             df = pyupbit.get_ohlcv(
                 ticker=symbol,
                 interval="day",
-                count=30,  # RSI 계산에 충분한 기간
+                count=30,
             )
 
             if df is None or df.empty:
                 print(f"[LONG] RSI 1D 조회 실패: 데이터 없음 ({symbol})")
-                return None
+                return None, None
 
             # RSI 계산
             rsi = self._calculate_rsi(df['close'], period=14)
             latest_rsi = float(rsi.iloc[-1])
 
-            return latest_rsi
+            # 24h 변화율 (crash guard용)
+            change_24h = None
+            if len(df) >= 2:
+                prev_close = float(df.iloc[-2]["close"])
+                curr_close = float(df.iloc[-1]["close"])
+                if prev_close > 0:
+                    change_24h = (curr_close - prev_close) / prev_close
+
+            return latest_rsi, change_24h
 
         except Exception as e:
-            print(f"[LONG] RSI 1D 조회 실패: {e}")
-            return None
+            print(f"[LONG] RSI/change 조회 실패: {e}")
+            return None, None
 
     def _calculate_rsi(self, prices: pd.Series, period: int = 14) -> pd.Series:
         """RSI 계산"""
@@ -394,37 +421,47 @@ class LongTrackStrategy:
             )
 
         # ========================================
-        # Phase 1: 추세 필터 (하락장 브레이크)
-        # Dynamic Regime: SCALPING 모드(filter_skip=True)에서는 완화
+        # B안: Crash Guard (급락 시에만 진입 차단)
+        # 기존 추세 필터(MA20/MA60≥0.95) 대신 24h 급락 체크
+        # RSI도 동시 조회하여 API 호출 최소화
         # ========================================
-        try:
-            from src.filters import trend_filter_daily, TrendFilterState
-            trend_state = trend_filter_daily.evaluate()
+        _cached_rsi = None  # 아래 RSI 체크에서 재사용
 
-            # SCALPING 모드에서는 추세 필터 완화 (BLOCK → HOLD 경고만)
-            if trend_state != TrendFilterState.ALLOW:
-                if dynamic_filter_skip:
-                    # SCALPING 모드: 추세 필터 경고만 출력하고 진입 허용
-                    print(f"[Long][TREND] WARNING: {trend_state.value} but FilterSkip=True (Mode: {current_regime})")
-                else:
-                    # STANDARD/DEFENSE 모드: 추세 필터 적용
-                    self._log_entry_block(symbol, f"trend_{trend_state.value}")
-                    return LongDecision(
-                        action=LongAction.HOLD,
-                        reason=f"[TREND_BLOCK] BTC 하락추세 (state={trend_state.value})",
-                        symbol=symbol,
-                    )
-        except Exception as e:
-            print(f"[Long][TREND_FILTER] error={e}")
-            # 필터 오류 시 안전하게 BLOCK (SCALPING 모드에서도)
-            if not dynamic_filter_skip:
+        if self.crash_guard_enabled:
+            _cached_rsi, change_24h = self.get_rsi_and_change(symbol)
+            if change_24h is not None and change_24h <= self.crash_guard_24h_pct:
+                self._log_entry_block(symbol, f"crash_guard (24h={change_24h*100:.1f}%)")
                 return LongDecision(
                     action=LongAction.HOLD,
-                    reason=f"[TREND_BLOCK] 필터 오류: {e}",
+                    reason=f"[CRASH_GUARD] 급락 감지 (24h={change_24h*100:.1f}% ≤ {self.crash_guard_24h_pct*100:.0f}%)",
                     symbol=symbol,
                 )
-            else:
-                print(f"[Long][TREND] Filter error but FilterSkip=True, continuing...")
+            if change_24h is not None:
+                print(f"[Long][CRASH_GUARD] OK (24h={change_24h*100:.1f}%)")
+        else:
+            # crash_guard 비활성 시 기존 추세 필터 사용
+            try:
+                from src.filters import trend_filter_daily, TrendFilterState
+                trend_state = trend_filter_daily.evaluate()
+
+                if trend_state != TrendFilterState.ALLOW:
+                    if dynamic_filter_skip:
+                        print(f"[Long][TREND] WARNING: {trend_state.value} but FilterSkip=True (Mode: {current_regime})")
+                    else:
+                        self._log_entry_block(symbol, f"trend_{trend_state.value}")
+                        return LongDecision(
+                            action=LongAction.HOLD,
+                            reason=f"[TREND_BLOCK] BTC 하락추세 (state={trend_state.value})",
+                            symbol=symbol,
+                        )
+            except Exception as e:
+                print(f"[Long][TREND_FILTER] error={e}")
+                if not dynamic_filter_skip:
+                    return LongDecision(
+                        action=LongAction.HOLD,
+                        reason=f"[TREND_BLOCK] 필터 오류: {e}",
+                        symbol=symbol,
+                    )
 
         # 3. 예산 체크
         available = self.calculate_long_available(total_krw, long_exposure_krw)
@@ -448,8 +485,8 @@ class LongTrackStrategy:
                 budget_available=available,
             )
 
-        # 5. RSI 조회
-        rsi_1d = self.get_rsi_1d(symbol)
+        # 5. RSI 조회 (crash guard에서 이미 조회한 경우 캐시 사용)
+        rsi_1d = _cached_rsi if _cached_rsi is not None else self.get_rsi_1d(symbol)
         if rsi_1d is None:
             return LongDecision(
                 action=LongAction.HOLD,
@@ -495,34 +532,40 @@ class LongTrackStrategy:
         # RSI 돌파 확인됨 - 진입 가능
         print(f"[LONG_RSI] cross_confirmed symbol={symbol} rsi={rsi_1d:.1f}")
 
-        # 7. P1-606: AI BUY 동시 충족 체크 (Dynamic Regime 적용)
-        # 동적 확신도 임계값 사용
+        # 7. AI 체크 (B안: 선택 사항, require_ai_buy=false 시 스킵)
         effective_min_conf = dynamic_min_confidence
+        ai_info = ""
 
-        if ai_decision != "BUY":
-            return LongDecision(
-                action=LongAction.HOLD,
-                reason=f"AI BUY 미충족 (RSI={rsi_1d:.1f}✓, AI={ai_decision}✗) regime={current_regime}",
-                symbol=symbol,
-                rsi_1d=rsi_1d,
-                budget_available=available,
-            )
+        if self.require_ai_buy:
+            if ai_decision != "BUY":
+                return LongDecision(
+                    action=LongAction.HOLD,
+                    reason=f"AI BUY 미충족 (RSI={rsi_1d:.1f}✓, AI={ai_decision}✗) regime={current_regime}",
+                    symbol=symbol,
+                    rsi_1d=rsi_1d,
+                    budget_available=available,
+                )
 
-        if ai_confidence < effective_min_conf:
-            return LongDecision(
-                action=LongAction.HOLD,
-                reason=f"AI 확신도 부족 (RSI={rsi_1d:.1f}✓, AI={ai_decision} conf={ai_confidence:.0f}<{effective_min_conf:.0f}) regime={current_regime}",
-                symbol=symbol,
-                rsi_1d=rsi_1d,
-                budget_available=available,
-            )
+            if ai_confidence < effective_min_conf:
+                return LongDecision(
+                    action=LongAction.HOLD,
+                    reason=f"AI 확신도 부족 (RSI={rsi_1d:.1f}✓, AI={ai_decision} conf={ai_confidence:.0f}<{effective_min_conf:.0f}) regime={current_regime}",
+                    symbol=symbol,
+                    rsi_1d=rsi_1d,
+                    budget_available=available,
+                )
+            ai_info = f", AI={ai_decision} conf={ai_confidence:.0f}"
+        else:
+            # AI 참고 정보만 로그 (차단 안 함)
+            if ai_decision == "SELL" and ai_confidence >= 70:
+                print(f"[Long][AI_REF] AI=SELL conf={ai_confidence:.0f}% (참고용, 차단 안 함)")
+            ai_info = f", AI={ai_decision}(참고)"
 
-        # 8. 모든 조건 충족 → BUY (RSI + AI 동시)
-        # P2-REFACTOR: DCA 시 트랜치 1 금액 사용
+        # 8. 모든 조건 충족 → BUY
         buy_amount = self.get_initial_buy_amount()
         return LongDecision(
             action=LongAction.BUY,
-            reason=f"RSI+AI 동시 충족 (RSI={rsi_1d:.1f}≤{effective_rsi_threshold}, AI={ai_decision} conf={ai_confidence:.0f}) regime={current_regime}",
+            reason=f"RSI 충족 (RSI={rsi_1d:.1f}≤{effective_rsi_threshold}{ai_info}) regime={current_regime}",
             symbol=symbol,
             amount_krw=buy_amount,
             rsi_1d=rsi_1d,

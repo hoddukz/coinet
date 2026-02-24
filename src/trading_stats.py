@@ -243,13 +243,21 @@ class TradingStats:
         print(f"[TradingStats] 오늘 누적: {stats['total_pnl']:+,.0f}원 ({stats['total_pnl_pct']*100:+.2f}%)")
 
     def record_buy(self, symbol: str, amount: float):
-        """매수 기록 - 잔고에서 매수 금액 차감"""
+        """매수 기록 - 잔고에서 매수 금액 차감
+
+        open_buy_costs는 symbol 키 기반 누적.
+        DCA 매수 시 누적은 정상 (전량 매도 시 전체 복원).
+        크로스 트랙 동일 심볼 매수는 LONG_SYMBOLS 가드로 방지됨.
+        """
         stats = self._get_today_stats()
         stats["ending_balance"] -= amount
         # 미청산 매수 원금 추적 (매도 시 복원용)
         if "open_buy_costs" not in stats:
             stats["open_buy_costs"] = {}
-        stats["open_buy_costs"][symbol] = stats["open_buy_costs"].get(symbol, 0) + amount
+        existing = stats["open_buy_costs"].get(symbol, 0)
+        if existing > 0:
+            print(f"[TradingStats][WARN] open_buy_costs 누적: {symbol} 기존={existing:,.0f} +{amount:,.0f} (DCA 정상 또는 크로스트랙 주의)")
+        stats["open_buy_costs"][symbol] = existing + amount
         self._save_data()
         print(f"[TradingStats] 매수 기록: {symbol} -{amount:,.0f}원 (잔고: {stats['ending_balance']:,.0f}원)")
 

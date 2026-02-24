@@ -117,6 +117,11 @@ class OrderExecutor:
         """
         track = track.upper()
 
+        # GENERAL 트랙의 실제 포지션 타입 결정 (multi_position, position_history 기록용)
+        effective_track = track
+        if track == "GENERAL":
+            effective_track = "SHORT" if (short_engine and short_engine.enabled) else "LONG"
+
         # 1. trader.execute_buy()
         result = self.trader.execute_buy(symbol, amount_krw)
 
@@ -148,7 +153,7 @@ class OrderExecutor:
         # 4. position_manager 등록 (LONG, GENERAL만 — SHORT는 short_engine SSOT)
         if track in ("LONG", "GENERAL"):
             try:
-                pos_type = "LONG" if track == "LONG" else "SHORT"
+                pos_type = effective_track  # GENERAL → 실제 타입(SHORT/LONG)
                 self.position_manager.open_position(
                     symbol=symbol,
                     entry_price=result.price,
@@ -158,36 +163,34 @@ class OrderExecutor:
             except Exception as e:
                 print(f"[OrderExecutor][{track}][WARN] PositionManager register failed: {e}")
 
-        # 5. multi_position 기록 (LONG, SHORT만)
-        if track in ("LONG", "SHORT"):
-            try:
-                from src.strategies.multi_position_helper import record_position_opened
-                record_position_opened(
-                    track=track,
-                    symbol=symbol,
-                    entry_price=result.price,
-                    quantity=result.quantity,
-                    entry_reason=entry_reason,
-                    allocation_pct=allocation_pct,
-                    used_reserve=used_reserve,
-                    reserve_pct=reserve_pct,
-                )
-            except Exception as e:
-                print(f"[OrderExecutor][{track}][WARN] multi_position record failed: {e}")
+        # 5. multi_position 기록 (모든 트랙)
+        try:
+            from src.strategies.multi_position_helper import record_position_opened
+            record_position_opened(
+                track=effective_track,
+                symbol=symbol,
+                entry_price=result.price,
+                quantity=result.quantity,
+                entry_reason=entry_reason,
+                allocation_pct=allocation_pct,
+                used_reserve=used_reserve,
+                reserve_pct=reserve_pct,
+            )
+        except Exception as e:
+            print(f"[OrderExecutor][{track}][WARN] multi_position record failed: {e}")
 
-        # 6. position_history 기록
-        if track in ("LONG", "SHORT"):
-            try:
-                from src.state.position_history import record_entry
-                record_entry(
-                    track=track,
-                    symbol=symbol,
-                    entry_price=result.price,
-                    quantity=result.quantity,
-                    entry_reason=entry_reason,
-                )
-            except Exception as e:
-                print(f"[OrderExecutor][{track}][WARN] position_history record failed: {e}")
+        # 6. position_history 기록 (모든 트랙)
+        try:
+            from src.state.position_history import record_entry
+            record_entry(
+                track=effective_track,
+                symbol=symbol,
+                entry_price=result.price,
+                quantity=result.quantity,
+                entry_reason=entry_reason,
+            )
+        except Exception as e:
+            print(f"[OrderExecutor][{track}][WARN] position_history record failed: {e}")
 
         # 7. SHORT 통계 기록
         if track == "SHORT":
@@ -510,12 +513,30 @@ class OrderExecutor:
     def _cleanup_halt_sell(self, symbol, result, exit_reason):
         """HALT(긴급 손절) 매도 후 상태 정리"""
         from src.position_manager import ExitReason
+        from src.state import long_position_state, short_position_state
 
-        # PositionManager 정리
+        # PositionManager에서 포지션 타입 확인 후 정리
         exit_enum = ExitReason.STOP_LOSS
         if "trailing" in exit_reason.lower():
             exit_enum = ExitReason.TRAILING_STOP
+
+        pos = self.position_manager.get_position(symbol)
+        halt_track = "LONG" if (pos and pos.is_long) else "SHORT"
         self.position_manager.close_position(symbol, exit_enum)
+
+        # 포지션 상태 파일 정리
+        long_state = long_position_state.load_position()
+        if long_state and long_state.get("symbol") == symbol:
+            long_position_state.close_position(reason=exit_reason, exit_price=result.price)
+            halt_track = "LONG"
+
+        short_state = short_position_state.load_position()
+        if short_state and short_state.get("symbol") == symbol:
+            short_position_state.close_position(reason=exit_reason, exit_price=result.price)
+            halt_track = "SHORT"
+
+        # 멀티 포지션 매니저 정리
+        self._close_multi_position(halt_track, symbol, result.price, result.quantity, exit_reason)
 
     def _close_multi_position(self, track, symbol, exit_price, exit_quantity, reason):
         """멀티 포지션 매니저에서 포지션 정리"""

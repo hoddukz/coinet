@@ -1269,33 +1269,39 @@ class ShortEngine:
                 self._limit_tp_uuid = result.uuid
                 self._limit_tp_price = target_price
 
-                # PendingOrderManager에 등록
-                from src.orders.pending_orders import get_pending_order_manager
-                pending_manager = get_pending_order_manager()
-                pending_manager.add_order(
-                    uuid=result.uuid,
-                    symbol=symbol,
-                    side="SELL",
-                    price=target_price,
-                    quantity=quantity,
-                    expire_minutes=self.ai_tp_expire_min,
-                    fallback=self.ai_tp_fallback,
-                    track="SHORT",
-                    metadata={"type": "limit_take_profit", "entry_price": self._position.entry_price},
-                )
+                # 상태 파일에 UUID 즉시 저장 (유실 방지 - 다른 작업보다 우선)
+                try:
+                    short_position_state.save_position(
+                        symbol=self._position.symbol,
+                        entry_price=self._position.entry_price,
+                        entry_time=self._position.entry_time,
+                        quantity=self._position.quantity,
+                        highest_price=self._position.highest_price,
+                        trailing_active=self._position.trailing_active,
+                        mode=self.entry_mode,
+                        limit_tp_uuid=result.uuid,
+                        limit_tp_price=target_price,
+                    )
+                except Exception as save_err:
+                    print(f"[SHORT_LIMIT_TP][WARN] state save failed (UUID in memory only): {save_err}")
 
-                # 상태 파일에 지정가 정보 저장
-                short_position_state.save_position(
-                    symbol=self._position.symbol,
-                    entry_price=self._position.entry_price,
-                    entry_time=self._position.entry_time,
-                    quantity=self._position.quantity,
-                    highest_price=self._position.highest_price,
-                    trailing_active=self._position.trailing_active,
-                    mode=self.entry_mode,
-                    limit_tp_uuid=result.uuid,
-                    limit_tp_price=target_price,
-                )
+                # PendingOrderManager에 등록 (실패해도 UUID는 이미 저장됨)
+                try:
+                    from src.orders.pending_orders import get_pending_order_manager
+                    pending_manager = get_pending_order_manager()
+                    pending_manager.add_order(
+                        uuid=result.uuid,
+                        symbol=symbol,
+                        side="SELL",
+                        price=target_price,
+                        quantity=quantity,
+                        expire_minutes=self.ai_tp_expire_min,
+                        fallback=self.ai_tp_fallback,
+                        track="SHORT",
+                        metadata={"type": "limit_take_profit", "entry_price": self._position.entry_price},
+                    )
+                except Exception as pm_err:
+                    print(f"[SHORT_LIMIT_TP][WARN] PendingManager register failed: {pm_err}")
 
                 print(f"[SHORT_LIMIT_TP] REGISTERED uuid={result.uuid} target={target_price:,.0f}")
                 return result.uuid

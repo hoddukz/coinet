@@ -8,6 +8,34 @@
 
 ---
 
+## 오류/수정사항 (리팩토링 시 수정)
+
+### 리포트/통계 버그
+- [ ] **PnL 수수료 미반영** — `pnl = (exit - entry) * qty`로 가격 차이만 계산. 매수/매도 수수료 미포함. 본전 거래(매수가=매도가)가 PnL=0 → "승"으로 잡힘 (실제로는 수수료만큼 손실)
+- [ ] **일일 손익 vs 총 자산 불일치** — 일일 손익은 실현(매도 완료)만 집계, 총 자산은 미실현(보유 코인 평가) 포함. "1승 +0원인데 총 자산 감소" 같은 혼동 유발
+- [ ] **PnL=0 승/패 분류** — `pnl >= 0`이면 무조건 승. 본전(0원)도 승 처리됨. 무승부 분리 또는 수수료 반영 후 재판정 필요
+
+### LONG 진입 조건 과잉 제한 → ✅ B안 적용 완료 (2026-02-24)
+- [x] **트렌드 필터 → Crash Guard 교체** — MA20/MA60≥0.95 대신 24h 급락(-8%) 시에만 차단
+- [x] **RSI 임계값 완화** — 35 → 45로 상향 (DCA 트랜치별 가격 기반)
+- [x] **AI 필수조건 제거** — LONG_REQUIRE_AI_BUY=false (기본값), 환경변수로 복원 가능
+
+### P2-REFACTOR 전면 리팩토링
+- [x] Phase 1: Groq 멀티키 라운드 로빈 ✅ 코드 완료 (배포 필요)
+- [x] Phase 2: OrderExecutor 통합 ✅ 완료
+- [x] Phase 3: main.py 사이클 분리 ✅ 완료 (long_cycle, short_cycle, general_cycle)
+- [x] Phase 4: LONG DCA 분할매수 ✅ 코드 완료 + B안 진입조건 완화 적용
+- [ ] Phase 5: SHORT 멀티심볼 분산 진입 (스캐너 상위 2~3개 종목)
+
+### P0 버그 수정 (2026-02-24)
+- [x] **HALT multi_position 누락** — `_cleanup_halt_sell()`에서 multi_position close + state close 추가
+- [x] **GENERAL BUY 기록 누락** — multi_position, position_history에 모든 트랙 기록 추가
+- [x] **GENERAL pos_type 하드코딩** — "SHORT" → effective_track 동적 결정
+- [x] **open_buy_costs 경고** — 같은 심볼 누적 시 경고 로그 추가 (DCA 정상, 크로스트랙 주의)
+- [x] **Limit TP UUID 유실 방어** — state 파일 저장을 PendingManager 등록보다 우선 처리
+
+---
+
 ## ⚠️ 중요: LIVE 모니터링 확인 필요 사항
 
 ### 1. NAS Cron 경로 확인 (필수)
@@ -60,6 +88,27 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ---
 
 ## 완료된 작업
+
+### 2026-02-17 - 버그 수정 + Groq 멀티키 + 리팩토링 계획
+
+#### 버그 수정 (이전 세션)
+- [x] 리포트 AM/PM 2회 발송 — `send_daily_report_if_needed()` 오전(00:00)/오후(12:00) 윈도우
+- [x] DRY RUN 리포트 잔고 — `Trader.get_balance()` 대신 `trading_stats.ending_balance` 사용
+- [x] 리포트 보유 현황 표시 — `position_manager` + `short_engine`에서 조회
+- [x] 잔고 추적 시스템 — `record_buy()` 매수 차감, `open_buy_costs` 원금 추적, 매도 시 복원
+- [x] LONG EXIT `record_trade()` 누락 — LONG 매도 경로에 거래 기록 추가
+- [x] 텔레그램 알림 금액 오류 — 3개 매수 경로 `long_decision_amount` → `result.amount`
+- [x] DRY RUN LONG 매도 실패 — `quantity=long_state.get("quantity")` 명시 전달
+- [x] Groq import 오류 — `from src.notification` → `from src.utils.telegram_bot`
+- [x] `.gitignore` 오타 — `gh#` → `#` 수정
+
+#### Groq 멀티키 (Phase 1 코드 작성)
+- [x] `src/ai/groq_provider.py` — GeminiProvider 패턴 복제 (멀티키 라운드 로빈 + 키별 독립 쿨타임)
+
+#### 리포트 버그 발견
+- PnL 수수료 미반영, 일일 손익 vs 총 자산 불일치, PnL=0 승 처리 — 리팩토링 시 수정 예정
+
+---
 
 ### 2026-02-04 - Walk-forward 롤링 + 레짐 분리 테스트
 
