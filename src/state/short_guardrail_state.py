@@ -30,7 +30,7 @@ DAILY_LOSS_LIMIT_PCT = -0.01      # 일 손실 한도 -1%
 WEEKLY_LOSS_LIMIT_PCT = -0.03    # 주 손실 한도 -3%
 CONSECUTIVE_SL_LIMIT = 2          # 연속 SL 한도
 SL_COOLDOWN_HOURS = 24            # SL 쿨다운 (시간)
-DAILY_TRADE_LIMIT = 2             # 하루 최대 거래 수
+DAILY_TRADE_LIMIT = 5             # 하루 최대 거래 수
 
 
 def _get_today_key() -> str:
