@@ -27,6 +27,8 @@ import argparse
 import time
 import json
 import re
+import signal
+import requests
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 
@@ -36,6 +38,26 @@ from dotenv import load_dotenv
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pyupbit
+
+# === pyupbit 타임아웃 패치 (hang 방지) ===
+import pyupbit.request_api as _pyupbit_req
+
+_original_call_get = _pyupbit_req._call_get
+_original_call_post = _pyupbit_req._call_post
+
+@_pyupbit_req.error_handler
+def _patched_call_get(url, **kwargs):
+    kwargs.setdefault('timeout', 15)
+    return requests.get(url, **kwargs)
+
+@_pyupbit_req.error_handler
+def _patched_call_post(url, **kwargs):
+    kwargs.setdefault('timeout', 15)
+    return requests.post(url, **kwargs)
+
+_pyupbit_req._call_get = _patched_call_get
+_pyupbit_req._call_post = _patched_call_post
+print("[PATCH] pyupbit HTTP 타임아웃 15초 설정 완료")
 
 from src.ai import get_ai_provider, TradingDecision, validate_decision
 from src.ai.base_provider import Action
@@ -1295,6 +1317,12 @@ def main():
     # P1-507: uncaught exception 자동 저장용 excepthook 설치
     install_excepthook(context_provider=get_error_context)
 
+    # === 사이클 레벨 타임아웃 (5분) ===
+    def _cycle_timeout_handler(signum, frame):
+        raise TimeoutError("[CYCLE_TIMEOUT] 사이클이 5분을 초과하여 강제 종료")
+
+    signal.signal(signal.SIGALRM, _cycle_timeout_handler)
+
     # 환경변수 로드
     load_dotenv()
 
@@ -1679,16 +1707,23 @@ def main():
                 print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
                 print(f"[CYCLE] pinned_symbol={trading_symbol} (cycle-fixed)")
 
-                run_trading_cycle(
-                    symbol=trading_symbol,
-                    ai_provider_name=args.ai,
-                    dry_run=dry_run,
-                    notifier=notifier,
-                    position_manager=position_manager,
-                    trading_stats=trading_stats,
-                    cycle_source=cycle_source,
-                    short_candidates=_last_scan_top_candidates,
-                )
+                try:
+                    signal.alarm(300)  # 5분 타임아웃
+                    run_trading_cycle(
+                        symbol=trading_symbol,
+                        ai_provider_name=args.ai,
+                        dry_run=dry_run,
+                        notifier=notifier,
+                        position_manager=position_manager,
+                        trading_stats=trading_stats,
+                        cycle_source=cycle_source,
+                        short_candidates=_last_scan_top_candidates,
+                    )
+                except TimeoutError as e:
+                    print(f"\n⚠️ {e}")
+                    print("[CYCLE_TIMEOUT] 다음 사이클에서 재시도합니다")
+                finally:
+                    signal.alarm(0)  # 타이머 해제
                 print(f"⏰ 다음 실행: {args.interval}분 후")
                 time.sleep(args.interval * 60)
             except KeyboardInterrupt:
@@ -1732,16 +1767,23 @@ def main():
         print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
         print(f"[CYCLE] pinned_symbol={trading_symbol} (cycle-fixed)")
 
-        run_trading_cycle(
-            symbol=trading_symbol,
-            ai_provider_name=args.ai,
-            dry_run=dry_run,
-            notifier=notifier,
-            position_manager=position_manager,
-            trading_stats=trading_stats,
-            cycle_source=cycle_source,
-            short_candidates=_last_scan_top_candidates,
-        )
+        try:
+            signal.alarm(300)  # 5분 타임아웃
+            run_trading_cycle(
+                symbol=trading_symbol,
+                ai_provider_name=args.ai,
+                dry_run=dry_run,
+                notifier=notifier,
+                position_manager=position_manager,
+                trading_stats=trading_stats,
+                cycle_source=cycle_source,
+                short_candidates=_last_scan_top_candidates,
+            )
+        except TimeoutError as e:
+            print(f"\n⚠️ {e}")
+            print("[CYCLE_TIMEOUT] 사이클 타임아웃 발생")
+        finally:
+            signal.alarm(0)  # 타이머 해제
 
 
 if __name__ == "__main__":
