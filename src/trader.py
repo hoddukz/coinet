@@ -319,12 +319,18 @@ class Trader:
                 created_at = order.get("created_at", "")
                 if created_at:
                     try:
-                        # ISO 형식 파싱
-                        order_time = datetime.fromisoformat(created_at.replace("Z", "+00:00").replace("+09:00", ""))
+                        # 업비트 API는 KST(+09:00) 또는 UTC(Z) 반환
+                        order_time = datetime.fromisoformat(created_at)
+                        # timezone-aware → naive 변환 (로컬 시간 기준)
+                        if order_time.tzinfo is not None:
+                            order_time = order_time.replace(tzinfo=None)
+                            # UTC(Z)이면 +9시간 보정 (로컬이 KST 기준)
+                            if "+09:00" not in created_at and "Z" in created_at:
+                                order_time = order_time + timedelta(hours=9)
                         if order_time < cutoff:
                             continue
-                    except:
-                        pass
+                    except Exception as parse_err:
+                        print(f"[TRADE_CONFIRM][WARN] time parse failed: {created_at} err={parse_err}")
 
                 # 체결된 주문 발견
                 filled_qty = float(order.get("executed_volume", 0))
@@ -339,6 +345,13 @@ class Trader:
 
                     if avg_price > 0:
                         uuid = order.get("uuid", "")
+                        # 이중 체크: 우리 봇이 주문한 시간 범위 내인지
+                        key = f"{side}:{symbol}"
+                        if key in self._last_order_time:
+                            our_order_time = self._last_order_time[key]
+                            if (now - our_order_time).total_seconds() > since_seconds * 2:
+                                print(f"[TRADE_CONFIRM][WARN] recovered fill too old for our order, skipping uuid={uuid}")
+                                continue
                         print(f"[TRADE_CONFIRM] recovered from recent fills: uuid={uuid} price={avg_price:,.0f} qty={filled_qty:.8f}")
                         return (avg_price, filled_qty, uuid)
 
