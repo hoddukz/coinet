@@ -58,16 +58,25 @@ def _backup_corrupt_file():
 
 
 def _save_raw(data: dict) -> bool:
-    """내부용: state 파일에 직접 쓰기"""
+    """내부용: state 파일에 직접 쓰기 (atomic write)"""
     try:
         _ensure_data_dir()
         data["last_update_at"] = datetime.now().isoformat()
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        from src.utils.state_utils import atomic_write_json
+        if not atomic_write_json(STATE_FILE, data):
+            raise Exception("atomic_write_json failed")
         return True
     except Exception as e:
         print(f"[SHORT_STATE] _save_raw failed error={e}")
-        return False
+        # fallback: 직접 쓰기 시도
+        try:
+            with open(STATE_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            print(f"[SHORT_STATE] _save_raw fallback OK")
+            return True
+        except Exception as e2:
+            print(f"[SHORT_STATE] _save_raw fallback also failed error={e2}")
+            return False
 
 
 def load_position() -> Optional[dict]:
@@ -101,8 +110,8 @@ def load_position() -> Optional[dict]:
             if version == 1:
                 data = _migrate_v1_to_v2(data)
             # 마이그레이션 후 저장
-            with open(STATE_FILE, "w", encoding="utf-8") as wf:
-                json.dump(data, wf, indent=2, ensure_ascii=False)
+            from src.utils.state_utils import atomic_write_json
+            atomic_write_json(STATE_FILE, data)
 
         # P1-608: status 필드 기본값 보장
         data.setdefault("status", "OPEN")
@@ -188,8 +197,8 @@ def save_position(
             "limit_tp_uuid": limit_tp_uuid,
             "limit_tp_price": limit_tp_price,
         }
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        from src.utils.state_utils import atomic_write_json
+        atomic_write_json(STATE_FILE, data)
         # P1-584 R4: 표준 로그
         limit_info = f" limit_tp={limit_tp_price:,.0f}" if limit_tp_uuid else ""
         be_info = " be_guard=ON" if breakeven_guard_active else ""
@@ -396,9 +405,7 @@ def update_highest_price(new_high: float) -> bool:
         if data:
             data["highest_price"] = new_high
             data["saved_at"] = datetime.now().isoformat()
-            with open(STATE_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            return True
+            return _save_raw(data)
     except Exception as e:
         print(f"[SHORT_STATE][ERROR] update_highest failed: {e}")
     return False
@@ -416,9 +423,7 @@ def set_trailing_active(active: bool = True) -> bool:
         if data:
             data["trailing_active"] = active
             data["saved_at"] = datetime.now().isoformat()
-            with open(STATE_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            return True
+            return _save_raw(data)
     except Exception as e:
         print(f"[SHORT_STATE][ERROR] set_trailing_active failed: {e}")
     return False
