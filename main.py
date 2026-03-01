@@ -1681,6 +1681,20 @@ def main():
             print(f"🔍 멀티 코인 모드: 상위 {args.scan_count}개 스캔, 최소 점수 {args.min_score}")
         print("중지하려면 Ctrl+C를 누르세요.\n")
 
+        # AUDIT-P0A: PriceWatcher 초기화 (SHORT 포지션 실시간 감시)
+        from src.price_watcher import PriceWatcher
+        _watcher_trader = Trader(dry_run=dry_run)
+        _watcher_executor = OrderExecutor(_watcher_trader, trading_stats, position_manager, notifier)
+        price_watcher = PriceWatcher(
+            short_engine=get_short_engine(),
+            order_executor=_watcher_executor,
+            trader=_watcher_trader,
+            trading_stats=trading_stats,
+            notifier=notifier,
+            dry_run=dry_run,
+        )
+        price_watcher.start()
+
         # 시작 알림
         mode = "DRY RUN" if dry_run else "실거래"
         symbol_info = f"{default_symbol} (멀티 코인 모드)" if args.multi else f"{default_symbol} (SHORT 스캐너: {'ON' if short_scanner.enabled else 'OFF'})"
@@ -1728,6 +1742,7 @@ def main():
                 time.sleep(args.interval * 60)
             except KeyboardInterrupt:
                 print("\n\n👋 종료됩니다.")
+                price_watcher.stop()
                 notifier.send_shutdown_message("사용자 중지 (Ctrl+C)")
                 break
             except Exception as e:
