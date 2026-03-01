@@ -231,6 +231,11 @@ def set_closing(reason: str = "") -> bool:
             print("[SHORT_STATE] set_closing failed reason=no_position")
             return False
 
+        # 이미 CLOSING이면 거부 (PriceWatcher/메인 사이클 중복 방지)
+        if data.get("status") == "CLOSING":
+            print(f"[SHORT_STATE] set_closing rejected reason=already_closing")
+            return False
+
         data["status"] = "CLOSING"
         data["exit_reason"] = reason
         result = _save_raw(data)
