@@ -164,7 +164,7 @@ class Trader:
         self.test_mode = os.getenv("TRADER_TEST_MODE", "").lower() in ("1", "true", "yes")
 
         # P2-REFACTOR: DRY RUN 잔고 추적 (매수/매도 시 실시간 차감/복원)
-        self._dry_run_balance = float(os.getenv("DRY_RUN_BALANCE", 500000)) if self.dry_run else 0
+        self._dry_run_balance = float(os.getenv("INITIAL_BALANCE", os.getenv("DRY_RUN_BALANCE", 500000))) if self.dry_run else 0
 
     def _simulate_buy(
         self,

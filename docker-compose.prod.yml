@@ -1,0 +1,28 @@
+# Tag: config
+# Path: /Users/hodduk/Documents/git/coinet/docker-compose.prod.yml
+#
+# 운영 배포용 docker-compose (코드를 이미지에 포함, 최소 볼륨)
+# 사용법: docker compose -f docker-compose.prod.yml up -d
+# 주의: 코드 변경 시 docker build 필요
+version: '3.8'
+services:
+  bot:
+    image: coinet_bot
+    build: .
+    container_name: coinet
+    network_mode: host
+    env_file: .env
+    volumes:
+      - ./archive:/app/archive
+      - ./logs:/app/logs
+    command: >
+      bash -lc "mkdir -p /app/logs &&
+      while true; do
+        python main.py --symbol KRW-BTC 2>&1 | tee -a /app/logs/stdout_$$(date +%Y%m%d).log;
+        sleep $${INTERVAL_SEC};
+      done"
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
