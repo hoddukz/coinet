@@ -33,7 +33,7 @@ from src.paths import get_db_path, get_state_path
 # 한글 폰트 설정
 try:
     plt.rcParams['font.family'] = 'AppleGothic'
-except:
+except Exception:
     plt.rcParams['font.family'] = 'DejaVu Sans'
 plt.rcParams['axes.unicode_minus'] = False
 
@@ -79,7 +79,7 @@ class TelegramCommandBot:
                 return None
             with open(state_file, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except:
+        except Exception:
             return None
 
     def _load_long_position(self) -> Optional[dict]:
@@ -90,7 +90,7 @@ class TelegramCommandBot:
                 return None
             with open(state_file, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except:
+        except Exception:
             return None
 
     def _get_closed_trades(self, records: List[dict]) -> List[dict]:
@@ -108,7 +108,7 @@ class TelegramCommandBot:
                 trade_date = datetime.fromisoformat(exit_time).date()
                 if start_date <= trade_date <= end_date:
                     result.append(t)
-            except:
+            except Exception:
                 pass
         return result
 
@@ -215,7 +215,7 @@ class TelegramCommandBot:
         try:
             requests.post(url, json=payload, timeout=5)
             return True
-        except:
+        except Exception:
             return False
 
     # ========================================
@@ -408,7 +408,7 @@ class TelegramCommandBot:
                     try:
                         entry_dt = datetime.fromisoformat(pos["entry_time"])
                         entry_str = entry_dt.strftime("%m/%d %H:%M")
-                    except:
+                    except Exception:
                         entry_str = pos["entry_time"][:16]
 
                 message += f"""{i}. {track_emoji} <b>{pos['track']}</b> {coin_name}
@@ -648,7 +648,7 @@ Profit Factor: {stats['profit_factor']:.2f}
                 dates.append(trade_date)
                 running_total += trade.get("pnl", 0)
                 cumulative_pnl.append(running_total)
-            except:
+            except Exception:
                 continue
 
         if len(dates) < 2:
@@ -699,7 +699,7 @@ Profit Factor: {stats['profit_factor']:.2f}
                 if date_str not in daily_pnl:
                     daily_pnl[date_str] = 0
                 daily_pnl[date_str] += trade.get("pnl", 0)
-            except:
+            except Exception:
                 continue
 
         if len(daily_pnl) < 1:

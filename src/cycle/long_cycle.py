@@ -360,7 +360,7 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
                 ai_use_reserve = long_decision_ai.use_reserve if long_decision_ai else False
                 ai_reserve_alloc = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
                 ai_conf = long_decision_ai.confidence if long_decision_ai else 0.0
-            except:
+            except Exception:
                 ai_alloc, ai_use_reserve, ai_reserve_alloc, ai_conf = 1.0, False, 0.0, 0.0
 
             long_alloc_result = calculate_buy_amount_from_decision(
@@ -400,7 +400,7 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
                 alloc_pct = long_decision_ai.allocation if long_decision_ai else 1.0
                 use_rsv = long_decision_ai.use_reserve if long_decision_ai else False
                 rsv_pct = long_decision_ai.reserve_allocation if long_decision_ai else 0.0
-            except:
+            except Exception:
                 alloc_pct, use_rsv, rsv_pct = 1.0, False, 0.0
 
             long_buy_result = executor.execute_buy(

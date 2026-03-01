@@ -327,7 +327,7 @@ def load_entry_state(auto_cleanup: bool = True) -> Dict:
                 try:
                     expires_at = get_4h_candle_end(old_candle_key)
                     expires_at_str = expires_at.isoformat()
-                except:
+                except Exception:
                     expires_at_str = None
 
             if not expires_at_str:

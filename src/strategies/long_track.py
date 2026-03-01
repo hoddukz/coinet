@@ -754,7 +754,7 @@ class LongTrackStrategy:
             try:
                 opened_at = datetime.fromisoformat(opened_at_str.replace("Z", "+00:00"))
                 hold_minutes = int((datetime.now() - opened_at.replace(tzinfo=None)).total_seconds() / 60)
-            except:
+            except Exception:
                 pass
 
         # 기본 결과

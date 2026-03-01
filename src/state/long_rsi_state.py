@@ -202,7 +202,7 @@ def get_armed_info(symbol: str) -> Optional[dict]:
         armed_at = datetime.fromisoformat(armed_at_str)
         elapsed = datetime.now() - armed_at
         elapsed_min = int(elapsed.total_seconds() / 60)
-    except:
+    except Exception:
         elapsed_min = 0
 
     ttl_hours = int(os.getenv("LONG_RSI_ARM_TTL_HOURS", "24"))

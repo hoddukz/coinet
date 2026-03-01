@@ -15,24 +15,12 @@
 - [ ] **일일 손익 vs 총 자산 불일치** — 일일 손익은 실현(매도 완료)만 집계, 총 자산은 미실현(보유 코인 평가) 포함. "1승 +0원인데 총 자산 감소" 같은 혼동 유발
 - [ ] **PnL=0 승/패 분류** — `pnl >= 0`이면 무조건 승. 본전(0원)도 승 처리됨. 무승부 분리 또는 수수료 반영 후 재판정 필요
 
-### LONG 진입 조건 과잉 제한 → ✅ B안 적용 완료 (2026-02-24)
-- [x] **트렌드 필터 → Crash Guard 교체** — MA20/MA60≥0.95 대신 24h 급락(-8%) 시에만 차단
-- [x] **RSI 임계값 완화** — 35 → 45로 상향 (DCA 트랜치별 가격 기반)
-- [x] **AI 필수조건 제거** — LONG_REQUIRE_AI_BUY=false (기본값), 환경변수로 복원 가능
-
 ### P2-REFACTOR 전면 리팩토링
-- [x] Phase 1: Groq 멀티키 라운드 로빈 ✅ 코드 완료 (배포 필요)
+- [x] Phase 1: Groq 멀티키 라운드 로빈 ✅ 완료 + NAS 배포 완료 (2026-02-24)
 - [x] Phase 2: OrderExecutor 통합 ✅ 완료
 - [x] Phase 3: main.py 사이클 분리 ✅ 완료 (long_cycle, short_cycle, general_cycle)
 - [x] Phase 4: LONG DCA 분할매수 ✅ 코드 완료 + B안 진입조건 완화 적용
 - [ ] Phase 5: SHORT 멀티심볼 분산 진입 (스캐너 상위 2~3개 종목)
-
-### P0 버그 수정 (2026-02-24)
-- [x] **HALT multi_position 누락** — `_cleanup_halt_sell()`에서 multi_position close + state close 추가
-- [x] **GENERAL BUY 기록 누락** — multi_position, position_history에 모든 트랙 기록 추가
-- [x] **GENERAL pos_type 하드코딩** — "SHORT" → effective_track 동적 결정
-- [x] **open_buy_costs 경고** — 같은 심볼 누적 시 경고 로그 추가 (DCA 정상, 크로스트랙 주의)
-- [x] **Limit TP UUID 유실 방어** — state 파일 저장을 PendingManager 등록보다 우선 처리
 
 ---
 
@@ -88,6 +76,30 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ---
 
 ## 완료된 작업
+
+### 2026-02-24 - P0 버그 수정 + LONG B안 + NAS 배포
+
+#### P0 버그 수정
+- [x] **HALT multi_position 누락** — `_cleanup_halt_sell()`에서 multi_position close + state close 추가
+- [x] **GENERAL BUY 기록 누락** — multi_position, position_history에 모든 트랙 기록 추가
+- [x] **GENERAL pos_type 하드코딩** — "SHORT" → effective_track 동적 결정
+- [x] **open_buy_costs 경고** — 같은 심볼 누적 시 경고 로그 추가 (DCA 정상, 크로스트랙 주의)
+- [x] **Limit TP UUID 유실 방어** — state 파일 저장을 PendingManager 등록보다 우선 처리
+
+#### LONG 진입조건 B안 적용
+- [x] **트렌드 필터 → Crash Guard 교체** — MA20/MA60≥0.95 대신 24h 급락(-8%) 시에만 차단
+- [x] **RSI 임계값 완화** — 35 → 45로 상향 (.env 반영 완료)
+- [x] **AI 필수조건 제거** — LONG_REQUIRE_AI_BUY=false (기본값), 환경변수로 복원 가능
+
+#### NAS 배포 + 1시간 안정성 검증 (17:14)
+- 컨테이너: Up ~1시간, 3사이클 완료, 오류 0건
+- Groq 멀티키: #1 3회, #2 1회 (라운드 로빈 정상)
+- Crash Guard: 6회 체크 전부 통과 (BTC -2.5~-2.9%, ETH -1.9~-2.4%)
+- LONG: BTC RSI=30.1, ETH RSI=31.5 → 둘 다 ARMED (돌파 대기)
+- SHORT: KRW-ENSO AI=HOLD → SKIP
+- 잔고: 506,073원 유지
+
+---
 
 ### 2026-02-17 - 버그 수정 + Groq 멀티키 + 리팩토링 계획
 

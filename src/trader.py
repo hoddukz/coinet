@@ -1337,7 +1337,7 @@ class Trader:
                     created_at = datetime.fromisoformat(
                         created_at_str.replace('Z', '+00:00').replace('+09:00', '')
                     )
-                except:
+                except Exception:
                     pass
 
             return OrderStatusResult(
@@ -1462,7 +1462,7 @@ class Trader:
                             order_time = order_time.replace(tzinfo=None)
                         if order_time < cutoff:
                             continue
-                    except:
+                    except Exception:
                         pass
 
                 # 체결 수량/금액

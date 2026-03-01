@@ -185,7 +185,7 @@ def safe_load_json(file_path: Path, default: Any = None) -> tuple:
         # 손상 파일 삭제
         try:
             file_path.unlink()
-        except:
+        except Exception:
             pass
         return default, "corrupt"
 

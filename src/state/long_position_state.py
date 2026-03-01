@@ -285,7 +285,7 @@ def close_position(
             try:
                 with open(STATE_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
-            except:
+            except Exception:
                 pass
 
         # 히스토리 기록
@@ -365,7 +365,7 @@ def is_closing() -> bool:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data.get("status") == "CLOSING"
-    except:
+    except Exception:
         return False
 
 
@@ -532,7 +532,7 @@ def has_position() -> bool:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         return bool(data and data.get("symbol") and data.get("quantity", 0) > 0)
-    except:
+    except Exception:
         return False
 
 
@@ -545,7 +545,7 @@ def get_position_symbol() -> Optional[str]:
             data = json.load(f)
         if data and data.get("quantity", 0) > 0:
             return data.get("symbol")
-    except:
+    except Exception:
         pass
     return None
 

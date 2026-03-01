@@ -269,7 +269,7 @@ def close_position(
             try:
                 with open(STATE_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
-            except:
+            except Exception:
                 pass
 
         # 히스토리 기록
@@ -372,7 +372,7 @@ def is_closing() -> bool:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data.get("status") == "CLOSING"
-    except:
+    except Exception:
         return False
 
 
