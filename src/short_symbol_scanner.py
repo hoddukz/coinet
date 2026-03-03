@@ -96,7 +96,7 @@ class ShortSymbolScanner:
 
         # P1-544: 안전 필터 환경변수
         self.max_volatility_pct = self._parse_float("SHORT_SCAN_MAX_VOLATILITY_PCT", 0)  # 0 = 비활성
-        self.min_volume_krw = self._parse_float("SHORT_SCAN_MIN_VOLUME_KRW", 0)  # 0 = 비활성
+        self.min_volume_krw = self._parse_float("SHORT_SCAN_MIN_VOLUME_KRW", 0) * 1e8  # 억 단위 입력 (100 = 100억)
         self.exclude_stables = self._parse_bool("SHORT_SCAN_EXCLUDE_STABLES", True)
         self.allowlist = self._parse_list("SHORT_SCAN_ALLOWLIST", [])  # 빈 리스트 = 비활성
 
