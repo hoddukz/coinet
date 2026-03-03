@@ -881,10 +881,31 @@ Profit Factor: {stats['profit_factor']:.2f}
     # ========================================
     # 봇 실행 (데몬 스레드)
     # ========================================
+    def _register_commands(self):
+        """텔레그램 메뉴 버튼에 명령어 목록 등록 (setMyCommands)"""
+        url = f"https://api.telegram.org/bot{self.bot_token}/setMyCommands"
+        commands = [
+            {"command": "stats", "description": "현재 보유 현황 + 잔고"},
+            {"command": "report", "description": "기간별 리포트 (일/주/월/년)"},
+            {"command": "dashboard", "description": "대시보드 이미지"},
+            {"command": "chart", "description": "차트 (누적/일별/승률)"},
+            {"command": "status", "description": "봇 상태"},
+            {"command": "help", "description": "명령어 목록"},
+        ]
+        try:
+            resp = requests.post(url, json={"commands": commands}, timeout=10)
+            if resp.status_code == 200:
+                print("[CommandBot] menu commands registered")
+            else:
+                print(f"[CommandBot] setMyCommands failed: HTTP {resp.status_code}")
+        except Exception as e:
+            print(f"[CommandBot] setMyCommands error: {e}")
+
     def start(self):
         """데몬 스레드로 시작 (main.py --loop 에서 호출)"""
         if self._running:
             return
+        self._register_commands()
         self._running = True
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
         self._thread.start()
