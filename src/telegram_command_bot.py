@@ -6,7 +6,7 @@
 - /stats: 현재 보유 현황
 - /report: 기간별 리포트 메뉴
 - /chart: 차트 메뉴
-- /dashboard: HTML 대시보드 생성 및 전송
+- /dashboard: 대시보드 이미지 생성 및 전송
 - /status: 봇 상태
 - /help: 명령어 목록
 """
@@ -350,7 +350,7 @@ class TelegramCommandBot:
 
 <b>📊 리포트</b>
 /report - 기간별 리포트 (일/주/월/년/전체)
-/dashboard - HTML 대시보드 파일 전송
+/dashboard - 대시보드 이미지 전송
 
 <b>📈 차트</b>
 /chart - 차트 (누적/일별/승률)
@@ -502,33 +502,35 @@ class TelegramCommandBot:
     # /dashboard - HTML 대시보드
     # ========================================
     def cmd_dashboard(self, chat_id: str):
-        """HTML 대시보드 생성 및 전송"""
+        """대시보드 PNG 이미지 생성 및 전송"""
         self.send_message(chat_id, "Dashboard generating...")
         try:
             project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             script_path = os.path.join(project_root, "scripts", "report", "generate_dashboard.py")
             result = subprocess.run(
                 [sys.executable, script_path],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=60,
                 cwd=project_root,
             )
             if result.returncode != 0:
                 self.send_message(chat_id, f"Dashboard error:\n{result.stderr[:500]}")
                 return
 
-            # archive/reports 디렉토리에서 가장 최근 HTML 파일 찾기
-            output_dir = os.path.join(project_root, "archive", "reports")
-            html_files = sorted(
-                [f for f in os.listdir(output_dir) if f.startswith("dashboard_") and f.endswith(".html")],
-                reverse=True,
-            )
-            if not html_files:
+            # stdout에서 출력 파일 경로 읽기
+            png_path = result.stdout.strip()
+            if not png_path or not os.path.exists(png_path):
                 self.send_message(chat_id, "Dashboard file not found.")
                 return
 
-            html_path = os.path.join(output_dir, html_files[0])
-            if not self.send_document(chat_id, html_path, f"Trading Dashboard ({html_files[0]})"):
-                self.send_message(chat_id, "Dashboard file upload failed.")
+            # PNG를 BytesIO로 읽어서 send_photo
+            with open(png_path, "rb") as f:
+                buf = io.BytesIO(f.read())
+
+            date_str = os.path.basename(png_path).replace("dashboard_", "").replace(".png", "")
+            if not self.send_photo(chat_id, buf, f"Trading Dashboard ({date_str})"):
+                self.send_message(chat_id, "Dashboard image upload failed.")
+        except subprocess.TimeoutExpired:
+            self.send_message(chat_id, "Dashboard generation timed out.")
         except Exception as e:
             self.send_message(chat_id, f"Dashboard error: {e}")
 
