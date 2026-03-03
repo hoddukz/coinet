@@ -364,20 +364,44 @@ class TelegramCommandBot:
     # ========================================
     # /stats - 현재 보유 현황
     # ========================================
+    def _get_cash_balance(self) -> Optional[float]:
+        """현금 잔고 조회 (DRY_RUN: trading_stats, LIVE: upbit API)"""
+        dry_run = os.getenv("DRY_RUN", "true").lower() in ("true", "1", "yes")
+
+        if dry_run:
+            # trading_stats.json에서 ending_balance (드라이런 시뮬레이션 잔고)
+            stats_file = get_db_path("trading_stats.json")
+            try:
+                if not os.path.exists(stats_file):
+                    return None
+                with open(stats_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                daily = data.get("daily_stats", {})
+                if not daily:
+                    return None
+                latest_date = sorted(daily.keys())[-1]
+                return float(daily[latest_date].get("ending_balance", 0))
+            except Exception as e:
+                print(f"[Stats] 드라이런 잔고 조회 실패: {e}")
+                return None
+        else:
+            # LIVE: 업비트 실계좌 조회
+            try:
+                import pyupbit
+                access_key = os.getenv("UPBIT_ACCESS_KEY")
+                secret_key = os.getenv("UPBIT_SECRET_KEY")
+                if access_key and secret_key:
+                    upbit = pyupbit.Upbit(access_key, secret_key)
+                    return float(upbit.get_balance("KRW"))
+            except Exception as e:
+                print(f"[Stats] KRW 잔고 조회 실패: {e}")
+            return None
+
     def cmd_stats(self, chat_id: str):
         """현재 보유 현황 (SHORT/LONG 포지션) + 계좌 잔고"""
         import pyupbit
 
-        # KRW 현금 잔고 조회
-        krw_cash = None
-        try:
-            access_key = os.getenv("UPBIT_ACCESS_KEY")
-            secret_key = os.getenv("UPBIT_SECRET_KEY")
-            if access_key and secret_key:
-                upbit = pyupbit.Upbit(access_key, secret_key)
-                krw_cash = float(upbit.get_balance("KRW"))
-        except Exception as e:
-            print(f"[Stats] KRW 잔고 조회 실패: {e}")
+        krw_cash = self._get_cash_balance()
 
         short_pos = self._load_short_position()
         long_pos = self._load_long_position()
