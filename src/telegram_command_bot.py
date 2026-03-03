@@ -365,8 +365,19 @@ class TelegramCommandBot:
     # /stats - 현재 보유 현황
     # ========================================
     def cmd_stats(self, chat_id: str):
-        """현재 보유 현황 (SHORT/LONG 포지션)"""
+        """현재 보유 현황 (SHORT/LONG 포지션) + 계좌 잔고"""
         import pyupbit
+
+        # KRW 현금 잔고 조회
+        krw_cash = None
+        try:
+            access_key = os.getenv("UPBIT_ACCESS_KEY")
+            secret_key = os.getenv("UPBIT_SECRET_KEY")
+            if access_key and secret_key:
+                upbit = pyupbit.Upbit(access_key, secret_key)
+                krw_cash = float(upbit.get_balance("KRW"))
+        except Exception as e:
+            print(f"[Stats] KRW 잔고 조회 실패: {e}")
 
         short_pos = self._load_short_position()
         long_pos = self._load_long_position()
@@ -394,14 +405,10 @@ class TelegramCommandBot:
             })
 
         if not positions:
-            message = f"""
-<b>📊 보유 현황</b>
-━━━━━━━━━━━━━━━━━━
-
-보유 중인 포지션이 없습니다.
-
-⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
-"""
+            message = "<b>📊 보유 현황</b>\n━━━━━━━━━━━━━━━━━━\n\n보유 중인 포지션이 없습니다.\n"
+            if krw_cash is not None:
+                message += f"\n💰 <b>현금 잔고</b>: {krw_cash:,.0f}원\n"
+            message += f"\n⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
             self.send_message(chat_id, message)
             return
 
@@ -447,19 +454,24 @@ class TelegramCommandBot:
             except Exception as e:
                 print(f"[Stats] {pos['symbol']} 조회 실패: {e}")
 
-        # 총 평가
+        # 총 평가 + 잔고
+        message += "━━━━━━━━━━━━━━━━━━\n"
         if total_invested > 0:
             total_pnl = total_value - total_invested
             total_pnl_pct = total_pnl / total_invested * 100
             pnl_emoji = "📈" if total_pnl >= 0 else "📉"
 
-            message += f"""━━━━━━━━━━━━━━━━━━
-💰 <b>총 투자금</b>: {total_invested:,.0f}원
+            message += f"""💰 <b>총 투자금</b>: {total_invested:,.0f}원
 💵 <b>총 평가금</b>: {total_value:,.0f}원
 {pnl_emoji} <b>총 손익</b>: {total_pnl_pct:+.2f}% ({total_pnl:+,.0f}원)
 """
 
-        message += f"\n⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+        if krw_cash is not None:
+            message += f"\n🏦 <b>현금 잔고</b>: {krw_cash:,.0f}원\n"
+            total_account = (krw_cash or 0) + total_value
+            message += f"💎 <b>총 자산</b>: {total_account:,.0f}원"
+
+        message += f"\n\n⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
         self.send_message(chat_id, message)
 
     # ========================================

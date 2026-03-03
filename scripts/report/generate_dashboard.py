@@ -11,6 +11,7 @@ Usage:
 import json
 import os
 import sys
+import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -18,6 +19,33 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DB_PATH = PROJECT_ROOT / "archive" / "db" / "position_history.json"
 OUTPUT_DIR = PROJECT_ROOT / "archive" / "reports"
+
+CHARTJS_URL = "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"
+CHARTJS_ADAPTER_URL = "https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"
+CHARTJS_CACHE_DIR = PROJECT_ROOT / "archive" / "reports" / ".cache"
+
+
+def fetch_js(url: str, name: str) -> str:
+    """JS를 CDN에서 가져와 캐시, 실패 시 CDN 태그 반환"""
+    CHARTJS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_file = CHARTJS_CACHE_DIR / name
+
+    # 캐시 있으면 재사용
+    if cache_file.exists():
+        return cache_file.read_text(encoding="utf-8")
+
+    # CDN에서 다운로드
+    try:
+        print(f"[Dashboard] Fetching {name} from CDN...")
+        req = urllib.request.Request(url, headers={"User-Agent": "coinet-dashboard/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            js_content = resp.read().decode("utf-8")
+        cache_file.write_text(js_content, encoding="utf-8")
+        print(f"[Dashboard] Cached {name} ({len(js_content) // 1024}KB)")
+        return js_content
+    except Exception as e:
+        print(f"[Dashboard] CDN fetch failed ({name}): {e}")
+        return None
 
 
 def load_records():
@@ -87,6 +115,19 @@ def records_to_json(records):
 
 def generate_html(records):
     """HTML 대시보드 생성"""
+    # Chart.js 인라인 임베드 (텔레그램 뷰어 등 오프라인 대응)
+    chartjs_code = fetch_js(CHARTJS_URL, "chart.umd.min.js")
+    adapter_code = fetch_js(CHARTJS_ADAPTER_URL, "chartjs-adapter-date-fns.bundle.min.js")
+
+    if chartjs_code and adapter_code:
+        chartjs_tags = f"<script>{chartjs_code}</script>\n<script>{adapter_code}</script>"
+    else:
+        # 인라인 실패 시 CDN 폴백
+        chartjs_tags = (
+            '<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>\n'
+            '<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>'
+        )
+
     stats_all = calc_stats(records)
     short_records = [r for r in records if r.get("track") == "SHORT"]
     long_records = [r for r in records if r.get("track") == "LONG"]
@@ -111,8 +152,7 @@ def generate_html(records):
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>coinet Trading Dashboard</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+{chartjs_tags}
 <style>
 * {{ margin: 0; padding: 0; box-sizing: border-box; }}
 body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f1117; color: #e1e5ee; padding: 20px; }}
