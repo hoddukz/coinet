@@ -67,6 +67,9 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 - [ ] rsi_slope 계산 로직 추가 (ohlcv_cache 연동)
 - [ ] LIVE 데이터 20~30건 축적 후 Phase 4 분석 시작
 - [ ] expected_gain_pct가 AI에서 None 반환 시 대응 (현재 BUY 시에만 제공됨)
+- [ ] **LONG 분할매수/분할익절 전략 설계 검토** — 설계문서: `docs/work_order/P3-LONG-DCA-TP.md`
+  - DCA 활성화 + Scaled TP 구현 전 설계 리뷰 필요
+  - 기존 DCA 프레임워크: `src/strategies/long_track.py` (162-169줄, LONG_DCA_ENABLED=false)
 
 ## TODO (백테스트 추가 분석)
 - [ ] 나머지 심볼 수집: OP, POL, ADA, BCH, XLM, TRX, ETC

@@ -1681,6 +1681,18 @@ def main():
             print(f"🔍 멀티 코인 모드: 상위 {args.scan_count}개 스캔, 최소 점수 {args.min_score}")
         print("중지하려면 Ctrl+C를 누르세요.\n")
 
+        # TelegramCommandBot 데몬 스레드 (명령어 수신)
+        cmd_bot = None
+        try:
+            from src.telegram_command_bot import TelegramCommandBot
+            cmd_bot = TelegramCommandBot()
+            cmd_bot.start()
+        except ValueError as e:
+            # TELEGRAM_BOT_TOKEN 미설정 등 설정 오류
+            print(f"[CommandBot] 설정 오류 (봇 비활성): {e}")
+        except Exception as e:
+            print(f"[CommandBot] 초기화 실패 (봇 비활성): {type(e).__name__}: {e}")
+
         # AUDIT-P0A: PriceWatcher 초기화 (SHORT 포지션 실시간 감시)
         from src.price_watcher import PriceWatcher
         _watcher_trader = Trader(dry_run=dry_run)
@@ -1743,6 +1755,8 @@ def main():
             except KeyboardInterrupt:
                 print("\n\n👋 종료됩니다.")
                 price_watcher.stop()
+                if cmd_bot:
+                    cmd_bot.stop()
                 notifier.send_shutdown_message("사용자 중지 (Ctrl+C)")
                 break
             except Exception as e:

@@ -6,6 +6,7 @@
 - /stats: 현재 보유 현황
 - /report: 기간별 리포트 메뉴
 - /chart: 차트 메뉴
+- /dashboard: HTML 대시보드 생성 및 전송
 - /status: 봇 상태
 - /help: 명령어 목록
 """
@@ -15,6 +16,8 @@ import sys
 import io
 import json
 import time
+import threading
+import subprocess
 import requests
 from datetime import datetime, timedelta, date
 from dotenv import load_dotenv
@@ -30,11 +33,8 @@ import matplotlib.dates as mdates
 
 from src.paths import get_db_path, get_state_path
 
-# 한글 폰트 설정
-try:
-    plt.rcParams['font.family'] = 'AppleGothic'
-except Exception:
-    plt.rcParams['font.family'] = 'DejaVu Sans'
+# Docker(Linux) 호환 폰트 설정 (영문 라벨 사용)
+plt.rcParams['font.family'] = 'DejaVu Sans'
 plt.rcParams['axes.unicode_minus'] = False
 
 
@@ -49,11 +49,11 @@ class TelegramCommandBot:
             if cid.strip()
         ]
         self.last_update_id = 0
+        self._running = False
+        self._thread = None
 
         if not self.bot_token:
             raise ValueError("TELEGRAM_BOT_TOKEN이 설정되지 않았습니다.")
-
-        print(f"[CommandBot] 시작됨. 허용된 사용자: {len(self.allowed_chat_ids)}명")
 
     # ========================================
     # 데이터 로드 함수
@@ -123,7 +123,7 @@ class TelegramCommandBot:
                 "total_pnl": 0,
                 "avg_win": 0,
                 "avg_loss": 0,
-                "profit_factor": 0,
+                "profit_factor": 0,  # no data → 0 (표시 시 "N/A" 등으로 처리 가능)
             }
 
         wins = [t for t in trades if t.get("pnl", 0) > 0]
@@ -131,6 +131,14 @@ class TelegramCommandBot:
 
         total_win = sum(t.get("pnl", 0) for t in wins)
         total_loss = abs(sum(t.get("pnl", 0) for t in losses))
+
+        # profit_factor: 승 없으면 0.00, 패 없으면 INF
+        if total_loss > 0:
+            pf = total_win / total_loss
+        elif total_win > 0:
+            pf = float("inf")
+        else:
+            pf = 0
 
         return {
             "total_trades": len(trades),
@@ -140,7 +148,7 @@ class TelegramCommandBot:
             "total_pnl": sum(t.get("pnl", 0) for t in trades),
             "avg_win": total_win / len(wins) if wins else 0,
             "avg_loss": -total_loss / len(losses) if losses else 0,
-            "profit_factor": total_win / total_loss if total_loss > 0 else 0,
+            "profit_factor": pf,
         }
 
     # ========================================
@@ -191,6 +199,21 @@ class TelegramCommandBot:
             print(f"[CommandBot] 이미지 전송 실패: {e}")
             return False
 
+    def send_document(self, chat_id: str, file_path: str, caption: str = "") -> bool:
+        """파일 전송"""
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendDocument"
+        try:
+            with open(file_path, "rb") as f:
+                files = {"document": (os.path.basename(file_path), f, "text/html")}
+                data = {"chat_id": chat_id, "caption": caption}
+                response = requests.post(url, files=files, data=data, timeout=30)
+                if response.status_code != 200:
+                    print(f"[CommandBot] 파일 전송 실패: HTTP {response.status_code}")
+                return response.status_code == 200
+        except Exception as e:
+            print(f"[CommandBot] 파일 전송 실패: {e}")
+            return False
+
     def send_message_with_buttons(self, chat_id: str, text: str, buttons: list) -> bool:
         """인라인 키보드 버튼과 함께 메시지 전송"""
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
@@ -223,7 +246,7 @@ class TelegramCommandBot:
     # ========================================
     def handle_command(self, command: str, chat_id: str):
         """명령어 처리"""
-        command = command.lower().strip()
+        command = command.lower().strip().split("@")[0]  # /cmd@botname → /cmd
 
         if command == "/start" or command == "/help":
             self.cmd_help(chat_id)
@@ -233,6 +256,8 @@ class TelegramCommandBot:
             self.cmd_report_menu(chat_id)
         elif command == "/chart":
             self.cmd_chart_menu(chat_id)
+        elif command == "/dashboard":
+            self.cmd_dashboard(chat_id)
         elif command == "/status":
             self.cmd_status(chat_id)
         elif command == "/daily":
@@ -325,6 +350,7 @@ class TelegramCommandBot:
 
 <b>📊 리포트</b>
 /report - 기간별 리포트 (일/주/월/년/전체)
+/dashboard - HTML 대시보드 파일 전송
 
 <b>📈 차트</b>
 /chart - 차트 (누적/일별/승률)
@@ -435,6 +461,40 @@ class TelegramCommandBot:
 
         message += f"\n⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
         self.send_message(chat_id, message)
+
+    # ========================================
+    # /dashboard - HTML 대시보드
+    # ========================================
+    def cmd_dashboard(self, chat_id: str):
+        """HTML 대시보드 생성 및 전송"""
+        self.send_message(chat_id, "Dashboard generating...")
+        try:
+            project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            script_path = os.path.join(project_root, "scripts", "report", "generate_dashboard.py")
+            result = subprocess.run(
+                [sys.executable, script_path],
+                capture_output=True, text=True, timeout=30,
+                cwd=project_root,
+            )
+            if result.returncode != 0:
+                self.send_message(chat_id, f"Dashboard error:\n{result.stderr[:500]}")
+                return
+
+            # archive/reports 디렉토리에서 가장 최근 HTML 파일 찾기
+            output_dir = os.path.join(project_root, "archive", "reports")
+            html_files = sorted(
+                [f for f in os.listdir(output_dir) if f.startswith("dashboard_") and f.endswith(".html")],
+                reverse=True,
+            )
+            if not html_files:
+                self.send_message(chat_id, "Dashboard file not found.")
+                return
+
+            html_path = os.path.join(output_dir, html_files[0])
+            if not self.send_document(chat_id, html_path, f"Trading Dashboard ({html_files[0]})"):
+                self.send_message(chat_id, "Dashboard file upload failed.")
+        except Exception as e:
+            self.send_message(chat_id, f"Dashboard error: {e}")
 
     # ========================================
     # /status - 봇 상태
@@ -663,14 +723,14 @@ Profit Factor: {stats['profit_factor']:.2f}
 
         ax.fill_between(dates, cumulative_pnl, 0,
                         where=[p >= 0 for p in cumulative_pnl],
-                        color='green', alpha=0.3, label='수익')
+                        color='green', alpha=0.3, label='Profit')
         ax.fill_between(dates, cumulative_pnl, 0,
                         where=[p < 0 for p in cumulative_pnl],
-                        color='red', alpha=0.3, label='손실')
+                        color='red', alpha=0.3, label='Loss')
 
-        ax.set_title('누적 손익 추이', fontsize=14, fontweight='bold')
-        ax.set_xlabel('날짜')
-        ax.set_ylabel('누적 손익 (원)')
+        ax.set_title('Cumulative PnL', fontsize=14, fontweight='bold')
+        ax.set_xlabel('Date')
+        ax.set_ylabel('Cumulative PnL (KRW)')
         ax.legend()
         ax.grid(True, alpha=0.3)
 
@@ -682,7 +742,7 @@ Profit Factor: {stats['profit_factor']:.2f}
         plt.savefig(buf, format='png', dpi=100)
         plt.close()
 
-        caption = f"📈 누적 손익: {running_total:+,.0f}원 ({len(trades)}건 거래)"
+        caption = f"Cumulative PnL: {running_total:+,.0f} KRW ({len(trades)} trades)"
         self.send_photo(chat_id, buf, caption)
 
     def cmd_chart_daily(self, chat_id: str):
@@ -718,9 +778,9 @@ Profit Factor: {stats['profit_factor']:.2f}
         ax.bar(dates, pnls, color=colors, alpha=0.7, edgecolor='black')
         ax.axhline(y=0, color='gray', linestyle='-', linewidth=0.5)
 
-        ax.set_title('일별 손익', fontsize=14, fontweight='bold')
-        ax.set_xlabel('날짜')
-        ax.set_ylabel('손익 (원)')
+        ax.set_title('Daily PnL', fontsize=14, fontweight='bold')
+        ax.set_xlabel('Date')
+        ax.set_ylabel('PnL (KRW)')
         ax.grid(True, alpha=0.3, axis='y')
 
         ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d'))
@@ -732,7 +792,7 @@ Profit Factor: {stats['profit_factor']:.2f}
         plt.close()
 
         total = sum(pnls)
-        caption = f"📊 일별 손익 ({len(dates)}일) | 합계: {total:+,.0f}원"
+        caption = f"Daily PnL ({len(dates)} days) | Total: {total:+,.0f} KRW"
         self.send_photo(chat_id, buf, caption)
 
     def cmd_chart_pie(self, chat_id: str):
@@ -751,7 +811,7 @@ Profit Factor: {stats['profit_factor']:.2f}
         # 차트 생성
         fig, ax = plt.subplots(figsize=(8, 8))
 
-        labels = ['승리', '패배']
+        labels = ['Win', 'Loss']
         sizes = [wins, losses]
         colors = ['#2ecc71', '#e74c3c']
         explode = (0.05, 0.05)
@@ -762,10 +822,10 @@ Profit Factor: {stats['profit_factor']:.2f}
             textprops={'fontsize': 14}
         )
 
-        ax.set_title(f'승/패 비율 (총 {wins + losses}건)', fontsize=14, fontweight='bold')
+        ax.set_title(f'Win/Loss Ratio ({wins + losses} trades)', fontsize=14, fontweight='bold')
 
         ax.legend(
-            [f'승리: {wins}건', f'패배: {losses}건'],
+            [f'Win: {wins}', f'Loss: {losses}'],
             loc='lower center',
             bbox_to_anchor=(0.5, -0.05)
         )
@@ -777,19 +837,33 @@ Profit Factor: {stats['profit_factor']:.2f}
         plt.close()
 
         win_rate = wins / (wins + losses) * 100
-        caption = f"📊 승률: {win_rate:.1f}% ({wins}승 {losses}패)"
+        caption = f"Win Rate: {win_rate:.1f}% ({wins}W {losses}L)"
         self.send_photo(chat_id, buf, caption)
 
     # ========================================
-    # 봇 실행
+    # 봇 실행 (데몬 스레드)
     # ========================================
-    def run(self):
-        """봇 실행 (폴링)"""
-        print("[CommandBot] 명령어 대기 중... (Ctrl+C로 종료)")
+    def start(self):
+        """데몬 스레드로 시작 (main.py --loop 에서 호출)"""
+        if self._running:
+            return
+        self._running = True
+        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._thread.start()
+        print(f"[CommandBot] started (daemon thread, {len(self.allowed_chat_ids)} users)")
 
-        while True:
+    def stop(self):
+        """스레드 중지 (daemon=True이므로 join 불필요, 프로세스 종료 시 자동 정리)"""
+        self._running = False
+        print("[CommandBot] stopped")
+
+    def _poll_loop(self):
+        """폴링 루프 (스레드 내부)"""
+        _consecutive_errors = 0
+        while self._running:
             try:
                 updates = self.get_updates()
+                _consecutive_errors = 0  # 성공 시 리셋
 
                 for update in updates:
                     self.last_update_id = update["update_id"]
@@ -827,12 +901,21 @@ Profit Factor: {stats['profit_factor']:.2f}
 
                 time.sleep(1)
 
-            except KeyboardInterrupt:
-                print("\n[CommandBot] 종료됨")
-                break
             except Exception as e:
-                print(f"[CommandBot] 오류: {e}")
-                time.sleep(5)
+                _consecutive_errors += 1
+                backoff = min(5 * (2 ** (_consecutive_errors - 1)), 300)  # 5s → 10s → 20s → ... → max 5min
+                print(f"[CommandBot] 오류 (#{_consecutive_errors}, retry {backoff}s): {e}")
+                time.sleep(backoff)
+
+    def run(self):
+        """standalone 실행 (하위 호환)"""
+        print("[CommandBot] 명령어 대기 중... (Ctrl+C로 종료)")
+        self._running = True
+        try:
+            self._poll_loop()
+        except KeyboardInterrupt:
+            print("\n[CommandBot] 종료됨")
+            self._running = False
 
 
 if __name__ == "__main__":
