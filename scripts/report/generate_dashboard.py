@@ -319,15 +319,18 @@ def draw_track_pnl(ax, records):
     ax.set_yticklabels(tracks, color=COLOR_TEXT_VALUE, fontsize=9)
     ax.axvline(0, color=COLOR_GRID, linewidth=0.8, linestyle='--')
 
-    # Value labels on bars
+    # Value labels — positive: outside right end, negative: inside bar near 0
     for bar, value in zip(bars, values):
-        x_label = bar.get_width()
-        offset = abs(bar.get_width()) * 0.02 + 1
-        ha = 'left' if value >= 0 else 'right'
-        x_pos = x_label + offset if value >= 0 else x_label - offset
-        ax.text(x_pos, bar.get_y() + bar.get_height() / 2,
-                _fmt_pnl(value), va='center', ha=ha,
-                color=COLOR_TEXT_VALUE, fontsize=8, fontweight='bold')
+        y_center = bar.get_y() + bar.get_height() / 2
+        if value >= 0:
+            ax.text(bar.get_width(), y_center, f'  {_fmt_pnl(value)}',
+                    va='center', ha='left',
+                    color=COLOR_TEXT_VALUE, fontsize=8, fontweight='bold')
+        else:
+            # 바 안쪽 0 근처에 표시 (y축 라벨과 겹침 방지)
+            ax.text(0, y_center, f'{_fmt_pnl(value)}  ',
+                    va='center', ha='right',
+                    color=COLOR_TEXT_VALUE, fontsize=8, fontweight='bold')
 
     ax.tick_params(axis='x', labelsize=7)
     ax.xaxis.set_major_formatter(
