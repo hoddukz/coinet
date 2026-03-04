@@ -186,27 +186,47 @@ def get_short_engine() -> ShortEngine:
     return _short_engine
 
 
-def _recover_closing_state(dry_run: bool = True):
+def _recover_closing_state(dry_run: bool, trading_stats):
     """
     P1-608: 봇 시작 시 CLOSING 상태 복구
 
     컨테이너 다운 등으로 CLOSING 상태에서 멈춘 경우:
-    - 거래소 잔고 확인 → 잔고 0이면 CLOSED 처리
+    - DRY_RUN: state 파일의 quantity 기준 판단 (get_holdings()는 항상 {} 반환하므로 신뢰 불가)
+    - LIVE: 거래소 실잔고 확인 → 잔고 0이면 CLOSED 처리
     - 잔고 있으면 OPEN 복구 (매도 실패로 간주)
+    - CLOSED 처리 시 trading_stats.record_trade() 호출하여 잔고 복원 보장
     """
     # SHORT CLOSING 복구
     if short_position_state.is_closing():
         print("[P1-608] SHORT CLOSING 상태 감지 — 복구 시작")
         try:
-            from src.trader import Trader
-            trader = Trader(dry_run=dry_run)
             data = short_position_state.load_position()
             if data:
                 symbol = data.get("symbol", "")
-                holdings = trader.get_holdings()
-                actual_qty = holdings.get(symbol, 0)
+                entry_price = data.get("entry_price", 0)
+                quantity = data.get("quantity", 0)
+
+                if dry_run:
+                    # DRY_RUN: get_holdings()는 항상 {} → state 파일의 qty 신뢰
+                    # CLOSING 상태 = 매도 진행 중이었음 → 매도 성공으로 간주
+                    actual_qty = 0
+                else:
+                    from src.trader import Trader
+                    trader = Trader(dry_run=False)
+                    actual_qty = trader.get_holdings().get(symbol, 0)
+
                 if actual_qty <= 0:
-                    # 잔고 없음 → 매도 성공으로 간주 → CLOSED
+                    # 매도 성공으로 간주 → 잔고 복원 후 CLOSED 처리
+                    if entry_price > 0 and quantity > 0:
+                        current_price = pyupbit.get_current_price(symbol) or entry_price
+                        trading_stats.record_trade(
+                            symbol=symbol,
+                            entry_price=entry_price,
+                            exit_price=current_price,
+                            quantity=quantity,
+                            exit_reason="RECOVERY_CLOSE",
+                        )
+                        print(f"[P1-608] SHORT {symbol} record_trade 완료 (entry={entry_price:,.0f} exit={current_price:,.0f} qty={quantity:.8f})")
                     print(f"[P1-608] SHORT {symbol} 잔고=0 → CLOSED 처리")
                     short_position_state.close_position(
                         reason=f"recovered_closing_{data.get('exit_reason', 'unknown')}",
@@ -223,14 +243,30 @@ def _recover_closing_state(dry_run: bool = True):
     if long_position_state.is_closing():
         print("[P1-608] LONG CLOSING 상태 감지 — 복구 시작")
         try:
-            from src.trader import Trader
-            trader = Trader(dry_run=dry_run)
             data = long_position_state.load_position()
             if data:
                 symbol = data.get("symbol", "")
-                holdings = trader.get_holdings()
-                actual_qty = holdings.get(symbol, 0)
+                entry_price = data.get("entry_price", 0)
+                quantity = data.get("quantity", 0)
+
+                if dry_run:
+                    actual_qty = 0
+                else:
+                    from src.trader import Trader
+                    trader = Trader(dry_run=False)
+                    actual_qty = trader.get_holdings().get(symbol, 0)
+
                 if actual_qty <= 0:
+                    if entry_price > 0 and quantity > 0:
+                        current_price = pyupbit.get_current_price(symbol) or entry_price
+                        trading_stats.record_trade(
+                            symbol=symbol,
+                            entry_price=entry_price,
+                            exit_price=current_price,
+                            quantity=quantity,
+                            exit_reason="RECOVERY_CLOSE",
+                        )
+                        print(f"[P1-608] LONG {symbol} record_trade 완료 (entry={entry_price:,.0f} exit={current_price:,.0f} qty={quantity:.8f})")
                     print(f"[P1-608] LONG {symbol} 잔고=0 → CLOSED 처리")
                     long_position_state.close_position(
                         reason=f"recovered_closing_{data.get('exit_reason', 'unknown')}",
@@ -1479,8 +1515,11 @@ def main():
     # P1-539: 최소주문금액 설정 출력
     print(f"\n[MIN_ORDER] buy={get_min_buy_order_krw():,} sell={get_min_sell_order_krw():,}")
 
+    # 거래 통계 초기화 (일일 손실 한도, 성과 추적) — recovery보다 먼저 초기화
+    trading_stats = TradingStats()
+
     # P1-608: 봇 시작 시 CLOSING 상태 복구
-    _recover_closing_state(dry_run)
+    _recover_closing_state(dry_run, trading_stats)
 
     # P1-540-R01 + P1-542: SHORT 멀티심볼 스캐너 초기화
     short_scanner = get_short_symbol_scanner()
@@ -1491,9 +1530,6 @@ def main():
 
     # 포지션 매니저 초기화
     position_manager = PositionManager()
-
-    # 거래 통계 초기화 (일일 손실 한도, 성과 추적)
-    trading_stats = TradingStats()
 
     # 멀티 코인 스캐너 초기화
     coin_scanner = None
