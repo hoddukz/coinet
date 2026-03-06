@@ -1090,7 +1090,7 @@ def run_trading_cycle(
             notifier.send_error_alert(str(e), "AI Provider 초기화")
         return
 
-    analyzer = MarketAnalyzer(symbol=symbol)
+    analyzer = MarketAnalyzer(symbol=symbol, ai_provider=ai)
     trader = Trader(dry_run=dry_run)
     db = Database()
 

@@ -32,9 +32,19 @@ class Database:
         self._create_tables()
 
     def _connect(self):
-        """DB 연결"""
-        self.conn = sqlite3.connect(self.db_path)
+        """DB 연결 (WAL 모드 + 타임아웃 설정)"""
+        self.conn = sqlite3.connect(self.db_path, timeout=10)
         self.conn.row_factory = sqlite3.Row  # dict처럼 접근 가능
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
+
+    def _ensure_connection(self):
+        """연결 상태 확인, 끊어졌으면 재연결"""
+        try:
+            self.conn.execute("SELECT 1")
+        except (sqlite3.OperationalError, sqlite3.ProgrammingError, AttributeError):
+            print("[Database] 연결 끊김 감지 — 재연결")
+            self._connect()
 
     def _create_tables(self):
         """테이블 생성"""
@@ -90,6 +100,7 @@ class Database:
         Args:
             data_list: [{timestamp, symbol, open, high, low, close, volume}, ...]
         """
+        self._ensure_connection()
         cursor = self.conn.cursor()
 
         for data in data_list:
@@ -123,6 +134,7 @@ class Database:
         Returns:
             pandas DataFrame
         """
+        self._ensure_connection()
         query = 'SELECT * FROM ohlcv WHERE symbol = ?'
         params = [symbol]
 
@@ -154,6 +166,7 @@ class Database:
 
     def get_latest_timestamp(self, symbol):
         """가장 최근 데이터의 타임스탬프 조회"""
+        self._ensure_connection()
         cursor = self.conn.cursor()
         result = cursor.execute(
             'SELECT MAX(timestamp) FROM ohlcv WHERE symbol = ?',
@@ -164,6 +177,7 @@ class Database:
 
     def count_ohlcv(self, symbol):
         """저장된 데이터 개수 확인"""
+        self._ensure_connection()
         cursor = self.conn.cursor()
         result = cursor.execute(
             'SELECT COUNT(*) FROM ohlcv WHERE symbol = ?',
@@ -184,6 +198,7 @@ class Database:
                 reason, indicator_value, ai_score, news_link, balance_after
             }
         """
+        self._ensure_connection()
         cursor = self.conn.cursor()
 
         cursor.execute('''
@@ -210,6 +225,7 @@ class Database:
 
     def get_trades(self, symbol=None, start_date=None, end_date=None):
         """거래 기록 조회"""
+        self._ensure_connection()
         query = 'SELECT * FROM trade_logs WHERE 1=1'
         params = []
 
@@ -231,6 +247,7 @@ class Database:
 
     def clear_trades(self):
         """거래 기록 전체 삭제 (백테스트 재실행 시)"""
+        self._ensure_connection()
         cursor = self.conn.cursor()
         cursor.execute('DELETE FROM trade_logs')
         self.conn.commit()

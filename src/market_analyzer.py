@@ -32,11 +32,11 @@ class MarketAnalyzer:
     3. AI에게 전달할 MarketContext 생성
     """
 
-    def __init__(self, symbol: str = "KRW-BTC"):
+    def __init__(self, symbol: str = "KRW-BTC", ai_provider=None):
         self.symbol = symbol
         self.db = Database()
         self.collector = Collector(symbol=symbol)
-        self.news_filter = NewsFilter()
+        self.news_filter = NewsFilter(ai_provider=ai_provider)
 
     def get_market_context(
         self,
@@ -262,7 +262,7 @@ class MarketAnalyzer:
         Returns:
             NewsFilterResult: 차단 여부 및 이유
         """
-        return self.news_filter.check(symbol=self.symbol, hours=hours, use_ai=False)
+        return self.news_filter.check(symbol=self.symbol, hours=hours, use_ai=True)
 
     def get_current_price(self) -> float:
         """현재가 조회"""

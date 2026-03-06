@@ -4,7 +4,7 @@
 # coinet 워크로그
 
 ## 긴급 처리 필요 (없음)
-현재 긴급 이슈 없음
+현재 긴급 이슈 없음 (Phase 0 핫픽스 적용 완료)
 
 ---
 
@@ -15,12 +15,36 @@
 - [ ] **일일 손익 vs 총 자산 불일치** — 일일 손익은 실현(매도 완료)만 집계, 총 자산은 미실현(보유 코인 평가) 포함. "1승 +0원인데 총 자산 감소" 같은 혼동 유발
 - [ ] **PnL=0 승/패 분류** — `pnl >= 0`이면 무조건 승. 본전(0원)도 승 처리됨. 무승부 분리 또는 수수료 반영 후 재판정 필요
 
-### P2-REFACTOR 전면 리팩토링
-- [x] Phase 1: Groq 멀티키 라운드 로빈 ✅ 완료 + NAS 배포 완료 (2026-02-24)
-- [x] Phase 2: OrderExecutor 통합 ✅ 완료
-- [x] Phase 3: main.py 사이클 분리 ✅ 완료 (long_cycle, short_cycle, general_cycle)
-- [x] Phase 4: LONG DCA 분할매수 ✅ 코드 완료 + B안 진입조건 완화 적용
-- [ ] Phase 5: SHORT 멀티심볼 분산 진입 (스캐너 상위 2~3개 종목)
+### P2-REFACTOR 전면 리팩토링 (작업명세: `docs/work_order/P2-REFACTOR-R01-01.md`)
+- [x] Phase 0: DRY_RUN CLOSING recovery 잔고 복원 핫픽스 ✅ (2026-03-04, `9190a57`)
+- [ ] Phase 1: AppConfig + PositionService + Lock + Gateway — 브랜치 `phase1` (`164dfce`)
+  - `src/config/app_config.py` — 환경변수 단일 진입점 (167줄)
+  - `src/services/position_service.py` — 포지션 SSOT + threading.Lock (624줄)
+  - `src/gateway/market_data_gateway.py` — 시세 캐시 게이트웨이 (186줄)
+  - `src/gateway/snapshot_reader.py` — state 파일 스냅샷 리더 (130줄)
+  - `gateway_main.py` — 게이트웨이 메인 (175줄)
+  - `order_executor.py` — PositionService 사용으로 교체 (124줄 변경)
+  - 테스트 인프라: `docker-compose.test.yml`, `envs/phase*.env`, `scripts/verify_phase.sh`, `scripts/compare_phases.sh`
+- [ ] Phase 2: pending_orders 만료 지정가 주문 처리 — 브랜치 `phase2` (`30dc25c`)
+  - `src/cycle/short_cycle.py` — pending_orders 연결 (80줄 추가)
+- [ ] Phase 3: DRY_RUN get_holdings → PositionService 위임 — 브랜치 `phase3` (`7acf8c1`)
+  - `src/trader.py` — DRY_RUN 분기 제거, PositionService 위임 (8줄 변경)
+- [ ] Phase 4: main.py 분리 — 브랜치 `phase4` (`7de1fdb`)
+  - `src/state/runtime_state.py` — 전역 변수 분리 (43줄 신규)
+  - `src/utils/candle_utils.py` — 4h 캔들 키 유틸 (28줄 신규)
+  - `src/utils/pyupbit_patch.py` — pyupbit 패치 코드 분리 (30줄 신규)
+  - `main.py` — 18줄 감소
+- [ ] Phase 5: 테스트 커버리지 — 브랜치 `phase5` (`3522569`)
+  - `tests/test_position_service.py` — PositionService 10개 테스트 케이스 (272줄)
+  - `tests/conftest.py` — 싱글톤 리셋 fixture (39줄)
+
+### P1-630: REST API 서버 (웹 대시보드 연동)
+- [x] API 서버 구현 (`api_server.py`) — Flask, read-only state 접근
+- [x] Phase별 테스트 컨테이너 API (포트 8771~8775)
+- [x] GET 3개 엔드포인트 phase1~5 전부 정상 동작 확인 (2026-03-05)
+- [ ] `bot.status: unknown` 이슈 — 포지션 state 파일 미존재 시 unknown 표시. 잔고/PnL/히스토리는 정상. 판단 기준을 `trading_stats.json` mtime 기반으로 변경 검토
+- [ ] POST /api/close, /api/close-all — Phase 테스트 완료 후 추가 예정
+- API 문서: `docs/api_reference.md`
 
 ---
 
@@ -62,6 +86,34 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ---
 
+## 코드 점검 이슈 (2026-03-06)
+
+### ✅ NOW — 테스트 중 적용 완료 (동작 변경 없음)
+- [x] **CC-1** 뉴스 필터 AI 배치 분석 교체 + fail-open — `src/news_filter.py`
+- [x] **CC-2** SHORT_DAILY_TRADE_LIMIT 환경변수화 — `src/state/short_guardrail_state.py`
+- [x] **NOW-1** SQLite WAL 모드 + reconnect 로직 — `src/database.py` ✅
+- [x] **NOW-2** guardrail JSON 날짜 키 무한 누적 cleanup — `src/state/short_guardrail_state.py` ✅
+- [x] **NOW-3** ai_throttle_state 심볼별 키 무한 누적 cleanup — `src/state/ai_throttle_state.py` ✅
+- [x] **NOW-4** DIVERSIFY entry_meta null → 빈 dict 기본값 — `src/order_executor.py` ✅
+
+### ⏳ POST — 테스트 종료 후 처리 (동작 변경 수반)
+- [ ] **POST-1** record_entry + record_trade_result 이중 카운팅 — `short_guardrail_state.py` 🔴 (진입 1건 = daily_trades +2)
+- [ ] **POST-2** capital 추정값 오류 (order_krw * 5) — `short_track.py:781` 🔴 (손실한도 10배 왜곡)
+- [ ] **POST-3** consecutive_sl 날짜 자동 리셋 없음 — `short_guardrail_state.py` 🟡
+- [ ] **POST-4** AppConfig 싱글톤 핫리로드 없음 — `app_config.py` 🟢
+
+### 🚀 LIVE — 나스 실거래 배포 전 필수
+- [ ] **LIVE-1** POST-1, POST-2 선행 처리 🔴
+- [ ] **LIVE-2** NOW-1 (WAL) 나스 볼륨 마운트 환경 검증 🔴
+- [ ] **LIVE-3** Groq 유료 전환 여부 결정 🟡
+- [ ] **LIVE-4** dedup 파일 기반 저장 (현재 메모리 기반 → 재시작 시 중복 알림) 🟡
+- [ ] **LIVE-5** POST /api/close 엔드포인트 구현 🟡
+
+---
+
+## TODO (AI Provider)
+- [ ] **Cerebras 폴백 모드 추가** — Groq/Gemini 쿼터 소진 시 Cerebras로 자동 전환. API 키 발급 완료, 연동 구현 필요
+
 ## TODO (Phase 4 준비)
 - [ ] **P1-623 검증**: 다음 진입 후 entry_rsi, target_tp_pct, mfe_pct 채워지는지 확인
 - [ ] rsi_slope 계산 로직 추가 (ohlcv_cache 연동)
@@ -79,6 +131,46 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ---
 
 ## 완료된 작업
+
+### 2026-03-06 - 코드 점검 이슈 (CC/NOW) 일괄 처리
+- [x] **CC-1** `src/news_filter.py` — 키워드 매칭 → AI 배치 분석 교체, fail-open 폴백
+- [x] **CC-2** `src/state/short_guardrail_state.py` — `DAILY_TRADE_LIMIT` 하드코딩 → `os.getenv("SHORT_DAILY_TRADE_LIMIT", "5")`
+- [x] **NOW-1** `src/database.py` — WAL 모드 + busy_timeout=5000 + `_ensure_connection()` 재연결 래퍼 (7개 메서드)
+- [x] **NOW-2** `src/state/short_guardrail_state.py` — `_cleanup_old_keys()` 추가 (daily 7일, weekly 2주 보관), `_save_state()`에서 자동 호출
+- [x] **NOW-3** `src/state/ai_throttle_state.py` — `_cleanup_old_keys()` 추가 (last_ai_time 3일 초과 심볼 키 삭제), `_save_state()`에서 자동 호출
+- [x] **NOW-4** `src/order_executor.py` — GENERAL 트랙 `entry_meta = None` → `entry_meta = {}` 방어적 수정
+- [x] GROQ_API_KEY_3 `.env.example` + NAS .env 등록
+
+### 2026-03-05 - P1-630 REST API 서버 구현
+- [x] Flask 기반 API 서버 (`api_server.py`) — 봇과 별도 프로세스, state read-only 접근
+- [x] GET `/api/health`, `/api/status`, `/api/history?days=N` 구현 완료
+- [x] Phase별 테스트 컨테이너 API (포트 8771~8775)
+- API 문서: `docs/api_reference.md`
+
+### 2026-03-05 - Phase 1~5 병렬 테스트 1일차
+- [x] 전 Phase 정상 가동 확인
+
+### 2026-03-04 - 보고서 크론 버그 수정 3건
+- [x] cron PATH 문제 수정
+- [x] Groq rate limit 분산 처리
+- [x] Cerebras 모델 변경
+
+### 2026-03-04 - P2-REFACTOR 병렬 테스트 인프라 구축
+- [x] Phase 0 핫픽스 적용 (`9190a57`) — DRY_RUN CLOSING recovery 잔고 복원 버그 수정
+- [x] git worktree로 phase1~5 브랜치 독립 디렉토리 분리
+- [x] `docker-compose.all-phases.yml` — gateway 1개 + phase 컨테이너 5개 + named volume 격리
+- [x] `envs/` — phase별 독립 .env (AI 호출 시간 분산: 1·13·25·37·49분)
+- [x] .env.example NAS 운영값 동기화
+- [x] Cerebras API 키 NAS .env 등록
+
+#### 병렬 테스트 판단 기준
+- 지표: CLOSING 잔류, 재시작 횟수, CRITICAL 로그
+- 판단 일정:
+  - Phase 1: 3/8 (Solo 2일)
+  - Phase 2+3: 3/9
+  - Phase 4: 3/11
+  - Phase 5: 3/13
+  - **최선 3/14 main 머지 완료**
 
 ### 2026-02-24 - P0 버그 수정 + LONG B안 + NAS 배포
 

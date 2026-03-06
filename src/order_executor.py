@@ -278,7 +278,7 @@ class OrderExecutor:
         # SHORT 엔진 포지션 등록 (활성화된 경우)
         if short_engine and short_engine.enabled:
             from src.ai.base_provider import TradingDecision
-            entry_meta = None  # GENERAL 트랙에서는 기본 메타
+            entry_meta = {}  # GENERAL 트랙에서는 빈 메타
             short_engine.open_position(symbol, result.price, result.quantity, entry_meta=entry_meta)
 
     # ========================================

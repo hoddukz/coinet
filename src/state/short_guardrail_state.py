@@ -30,7 +30,7 @@ DAILY_LOSS_LIMIT_PCT = -0.01      # 일 손실 한도 -1%
 WEEKLY_LOSS_LIMIT_PCT = -0.03    # 주 손실 한도 -3%
 CONSECUTIVE_SL_LIMIT = 2          # 연속 SL 한도
 SL_COOLDOWN_HOURS = 24            # SL 쿨다운 (시간)
-DAILY_TRADE_LIMIT = 5             # 하루 최대 거래 수
+DAILY_TRADE_LIMIT = int(os.getenv("SHORT_DAILY_TRADE_LIMIT", "5"))  # 하루 최대 거래 수
 
 
 def _get_today_key() -> str:
@@ -54,9 +54,31 @@ def _load_state() -> dict:
     return {}
 
 
+def _cleanup_old_keys(data: dict, max_days: int = 7):
+    """오래된 날짜 키 정리 (최근 max_days일치만 유지)"""
+    today = datetime.now(KST)
+    cutoff = (today - timedelta(days=max_days)).strftime("%Y-%m-%d")
+
+    for dict_key in ("daily_pnl", "daily_trades"):
+        if dict_key in data and isinstance(data[dict_key], dict):
+            old_keys = [k for k in data[dict_key] if k < cutoff]
+            for k in old_keys:
+                del data[dict_key][k]
+
+    # weekly_pnl: 최근 2주치만 유지
+    if "weekly_pnl" in data and isinstance(data["weekly_pnl"], dict):
+        current_week = today.strftime("%Y-W%W")
+        last_week = (today - timedelta(weeks=1)).strftime("%Y-W%W")
+        keep = {current_week, last_week}
+        old_weeks = [k for k in data["weekly_pnl"] if k not in keep]
+        for k in old_weeks:
+            del data["weekly_pnl"][k]
+
+
 def _save_state(data: dict) -> bool:
-    """가드레일 상태 저장"""
+    """가드레일 상태 저장 (오래된 키 정리 포함)"""
     try:
+        _cleanup_old_keys(data)
         data["last_update"] = datetime.now(KST).isoformat()
         with open(GUARDRAIL_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)

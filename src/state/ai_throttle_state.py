@@ -87,9 +87,37 @@ def _load_state() -> dict:
         return {}
 
 
+def _cleanup_old_keys(state: dict, max_days: int = 3):
+    """오래된 심볼 키 정리 (last_ai_time이 max_days일 이상된 항목 삭제)"""
+    now = datetime.now()
+    remove_keys = []
+
+    for key, entry in state.items():
+        # 배치 키, 비-dict 항목은 건너뜀
+        if key == BATCH_KEY or not isinstance(entry, dict):
+            continue
+        last_ai_time = entry.get("last_ai_time")
+        if not last_ai_time:
+            remove_keys.append(key)
+            continue
+        try:
+            last_dt = datetime.fromisoformat(last_ai_time)
+            if (now - last_dt).days >= max_days:
+                remove_keys.append(key)
+        except (ValueError, TypeError):
+            remove_keys.append(key)
+
+    for key in remove_keys:
+        del state[key]
+
+    if remove_keys:
+        print(f"[AI_THROTTLE] cleanup removed={len(remove_keys)} keys={remove_keys}")
+
+
 def _save_state(state: dict) -> bool:
-    """상태 파일 저장"""
+    """상태 파일 저장 (오래된 키 정리 포함)"""
     try:
+        _cleanup_old_keys(state)
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2, ensure_ascii=False)
         return True

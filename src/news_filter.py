@@ -16,6 +16,7 @@
 
 import os
 import re
+import json
 import requests
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
@@ -328,15 +329,116 @@ class NewsFilter:
 
     def _analyze_with_ai(self, news_items: List[NewsItem]) -> NewsFilterResult:
         """
-        AI 기반 뉴스 분석
-
-        TODO: AI provider로 뉴스 분석 요청
-        현재는 단순 분석으로 대체
+        AI 배치 분석 — 뉴스 제목 리스트를 한 번에 전달하여 맥락 기반 악재 판정.
+        AI 실패 시 fail-open (차단하지 않고 통과).
         """
-        # AI 분석 프롬프트를 만들어 분석할 수 있지만,
-        # 일단은 단순 분석으로 대체
-        print("[NewsFilter] AI 분석 (단순 규칙 적용)")
-        return self._analyze_simple(news_items)
+        try:
+            # 프롬프트 구성
+            titles = "\n".join(f"{i+1}. {item.title}" for i, item in enumerate(news_items))
+            prompt = (
+                "아래 암호화폐 관련 뉴스 제목들을 분석해줘.\n"
+                "실질적으로 암호화폐 시장에 단기 하방 충격을 줄 수 있는 악재인 항목의 번호만 JSON으로 답해.\n"
+                "- 부정적 단어가 포함돼도 맥락상 이미 해소됐거나 시장과 무관하면 제외\n"
+                "- 제목만으로 판단이 불명확하면 차단하지 말 것\n"
+                "- 일반 사회/철학/AI 윤리 기사는 악재가 아님\n"
+                "- 반드시 JSON만 답할 것: {\"block\": [번호, ...]}\n"
+                "- 없으면 {\"block\": []} 으로 답할 것\n\n"
+                f"{titles}"
+            )
+
+            # AI 호출 — provider의 멀티키/쿨타임 인프라 활용
+            response_text = self._call_ai_provider(prompt)
+            if response_text is None:
+                return self._fail_open_result(news_items, "AI 호출 실패")
+            print(f"[NewsFilter] AI 응답: {response_text}")
+
+            # JSON 파싱
+            json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
+            if not json_match:
+                print("[NewsFilter][WARN] AI 응답에서 JSON 파싱 실패 — 통과 처리")
+                return self._fail_open_result(news_items, "AI 응답 JSON 파싱 실패")
+
+            result = json.loads(json_match.group())
+            block_indices = result.get("block", [])
+
+            if not block_indices:
+                print(f"[NewsFilter] AI 판정: 악재 없음 ({len(news_items)}개 분석)")
+                return NewsFilterResult(
+                    should_block=False,
+                    impact=NewsImpact.NEUTRAL,
+                    reason=f"AI 분석: {len(news_items)}개 뉴스 중 악재 없음",
+                    news_items=news_items[:3],
+                )
+
+            # 차단 대상 뉴스 추출 (1-indexed → 0-indexed)
+            blocked_news = []
+            for idx in block_indices:
+                if isinstance(idx, int) and 1 <= idx <= len(news_items):
+                    blocked_news.append(news_items[idx - 1])
+
+            if not blocked_news:
+                print("[NewsFilter] AI가 반환한 인덱스가 범위 밖 — 통과 처리")
+                return NewsFilterResult(
+                    should_block=False,
+                    impact=NewsImpact.NEUTRAL,
+                    reason="AI 분석: 유효한 악재 항목 없음",
+                    news_items=news_items[:3],
+                )
+
+            blocked_titles = [n.title for n in blocked_news]
+            print(f"[NewsFilter] AI 판정: 악재 {len(blocked_news)}건 — {blocked_titles}")
+            return NewsFilterResult(
+                should_block=True,
+                impact=NewsImpact.NEGATIVE,
+                reason=f"AI 분석: 악재 {len(blocked_news)}건 감지 - 매수 차단",
+                news_items=blocked_news[:5],
+            )
+
+        except Exception as e:
+            print(f"[NewsFilter][WARN] AI 분석 실패: {e} — 통과 처리 (fail-open)")
+            return self._fail_open_result(news_items, f"AI 분석 실패: {e}")
+
+    def _call_ai_provider(self, prompt: str) -> Optional[str]:
+        """provider의 멀티키/쿨타임 인프라를 활용한 AI 호출. 실패 시 None 반환."""
+        provider = self.ai_provider
+        provider_name = getattr(provider, 'name', '').lower()
+
+        if not hasattr(provider, '_get_next_key') or not hasattr(provider, '_get_client'):
+            print(f"[NewsFilter][WARN] provider '{provider_name}'에 _get_next_key/_get_client 없음")
+            return None
+
+        api_key = provider._get_next_key()
+        if api_key is None:
+            print("[NewsFilter][WARN] 모든 API 키 쿨타임")
+            return None
+
+        client = provider._get_client(api_key)
+
+        if provider_name == 'gemini':
+            response = client.models.generate_content(
+                model=getattr(provider, 'model', 'gemini-2.0-flash'),
+                contents=prompt,
+                config={"temperature": 0.1, "max_output_tokens": 256},
+            )
+            return response.text.strip()
+        else:
+            # Groq / OpenAI 호환 (chat.completions)
+            response = client.chat.completions.create(
+                model=getattr(provider, 'model', 'llama-3.3-70b-versatile'),
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+                max_tokens=256,
+            )
+            return response.choices[0].message.content.strip()
+
+    def _fail_open_result(self, news_items: List[NewsItem], reason: str) -> NewsFilterResult:
+        """AI 실패 시 fail-open: 차단하지 않고 통과"""
+        return NewsFilterResult(
+            should_block=False,
+            impact=NewsImpact.NONE,
+            reason=f"뉴스 필터 비활성 처리 ({reason})",
+            news_items=news_items[:3] if news_items else [],
+        )
 
 
 # 테스트 코드
