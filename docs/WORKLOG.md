@@ -99,8 +99,14 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ### ⏳ POST — 테스트 종료 후 처리 (동작 변경 수반)
 - [ ] **POST-1** record_entry + record_trade_result 이중 카운팅 — `short_guardrail_state.py` 🔴 (진입 1건 = daily_trades +2)
 - [ ] **POST-2** capital 추정값 오류 (order_krw * 5) — `short_track.py:781` 🔴 (손실한도 10배 왜곡)
-- [ ] **POST-3** consecutive_sl 날짜 자동 리셋 없음 — `short_guardrail_state.py` 🟡
+- [ ] **POST-3** consecutive_sl 날짜 자동 리셋 없음 — `short_guardrail_state.py` 🔴 (phase2/5 실제 발동 중: 전날 SL+오늘 SL=2연속 → 24h 쿨다운으로 테스트 중단. 테스트 중 수정 검토)
 - [ ] **POST-4** AppConfig 싱글톤 핫리로드 없음 — `app_config.py` 🟢
+- [ ] **POST-5** LONG RSI 1D 데이터 조회 실패 — `long_track.py` 🔴 (1일봉 조회 자체가 깨져서 매번 실패)
+- [ ] **POST-6** LONG 환경변수 미적용 — `long_track.py` 🔴 (LONG_BUY_RSI_THRESHOLD=90 설정해도 dynamic_config가 35로 오버라이드)
+- [ ] **POST-7** LONG 2단계 트리거 구조 재설계 — `long_track.py` 🟡 (RSI≤35→ARMED→돌파 대기, BTC 1일봉 RSI 35 이하는 연 2~3회 → 진입 기회 극히 희소)
+- [ ] **POST-8** 스캐너 low_quality_count 누적 안 됨 — `short_scan_state.py` 🟡 (set_selected_symbol()에서 기존 low_quality_count 미전달 → 매번 0 초기화 → P1-616 심볼 강제 교체 threshold=2 절대 트리거 안 됨)
+- [ ] **POST-9** CYCLE_SUMMARY selected_by=cli 로깅 오류 — `main.py` 🟢 (select_trading_symbol() 반환 후 cycle_summary["selected_by"] 업데이트 누락, 통계 오해 소지)
+- [ ] **POST-10** GENERAL 트랙 리팩토링 — `general_cycle.py`, `short_cycle.py` 🟡 (진입 가드 체크를 short_cycle.py 진입 직전으로 이관, 레거시 BUY/SELL 핸들러 제거, 뉴스필터/사이클요약/일일요약은 유지)
 
 ### 🚀 LIVE — 나스 실거래 배포 전 필수
 - [ ] **LIVE-1** POST-1, POST-2 선행 처리 🔴
@@ -112,7 +118,14 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ---
 
 ## TODO (AI Provider)
-- [ ] **Cerebras 폴백 모드 추가** — Groq/Gemini 쿼터 소진 시 Cerebras로 자동 전환. API 키 발급 완료, 연동 구현 필요
+- [ ] **2of3 멀티 AI 투표 시스템** — Groq + Cerebras + Gemini 3개 동시 호출, 2개 이상 동의 시 진입
+  - 장점: 장애 내성 (1개 다운돼도 2개로 판단), 노이즈 필터링, AI 편향 상쇄
+  - 현재 `ai_provider` 단일 객체 구조 → 리팩토링 필요
+  - 키 보유 현황: Groq 3개, Cerebras 1개(+추가 가능), Gemini 2개
+  - 시기: P2-REFACTOR 완료 후 다음 개발 사이클
+- [ ] **Cerebras 폴백 모드** — `AI_FALLBACK_PROVIDER=cerebras` 설정으로 Groq 실패 시 자동 전환
+  - phase1 uncommitted에 `_FallbackProvider` 코드 이미 구현됨
+  - 실거래(컨테이너 1개)에서는 Groq TPD 충분 → 우선순위 낮음
 
 ## TODO (Phase 4 준비)
 - [ ] **P1-623 검증**: 다음 진입 후 entry_rsi, target_tp_pct, mfe_pct 채워지는지 확인
