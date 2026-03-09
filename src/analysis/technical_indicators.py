@@ -69,7 +69,7 @@ def calculate_200d_ma(symbol: str) -> Optional[Dict]:
         dict: {ma_200, close, above_ma} 또는 None
     """
     try:
-        df = ohlcv_cache.get(symbol, "day", count=220)
+        df = ohlcv_cache.get(symbol, "day", count=200)
         if df is None or df.empty or len(df) < 200:
             print(f"[TECH_IND] 200MA 계산 실패: 데이터 부족 ({symbol}, need=200, got={len(df) if df is not None else 0})")
             return None
@@ -111,8 +111,8 @@ def get_long_entry_indicators(symbol: str) -> Optional[Dict]:
         dict: {rsi, bb, ma_200, confluence} 또는 None
     """
     try:
-        # 200MA용 OHLCV (220일) - 가장 긴 데이터를 1회 호출
-        df = ohlcv_cache.get(symbol, "day", count=220)
+        # 200MA용 OHLCV (200일) - pyupbit day 캔들 최대 count
+        df = ohlcv_cache.get(symbol, "day", count=200)
         if df is None or df.empty:
             print(f"[TECH_IND] 통합 지표 조회 실패: 데이터 없음 ({symbol})")
             return None
