@@ -1759,13 +1759,11 @@ def main():
                     trading_symbol = scan_and_select_coin()
                     cycle_source = "multi"
                     cycle_candidates = 0
-                    _cycle_summary["selected_by"] = cycle_source
                 else:
                     # P1-605: orphan 감지를 위해 사이클 전 holdings 조회
                     pre_holdings = Trader(dry_run=dry_run).get_holdings()
                     # P1-540/542/545/563/605: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락 + Orphan)
                     trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine(), pre_holdings)
-                    _cycle_summary["selected_by"] = cycle_source
 
                 # P1-542: [CYCLE] 로그 출력
                 print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
@@ -1824,13 +1822,11 @@ def main():
             trading_symbol = scan_and_select_coin()
             cycle_source = "multi"
             cycle_candidates = 0
-            _cycle_summary["selected_by"] = cycle_source
         else:
             # P1-605: orphan 감지를 위해 사이클 전 holdings 조회
             pre_holdings = Trader(dry_run=dry_run).get_holdings()
             # P1-540/542/545/563/605: SHORT 스캐너 심볼 선택 (Stickiness + 포지션 락 + Orphan)
             trading_symbol, cycle_source, cycle_candidates = select_trading_symbol(short_scanner, default_symbol, position_manager, get_short_engine(), pre_holdings)
-            _cycle_summary["selected_by"] = cycle_source
 
         # P1-542: [CYCLE] 로그 출력
         print(f"\n[CYCLE] symbol={trading_symbol} source={cycle_source} candidates={cycle_candidates}")
