@@ -103,9 +103,9 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 - [ ] **POST-4** AppConfig 싱글톤 핫리로드 없음 — `app_config.py` 🟢
 - [x] **POST-5** LONG RSI 1D 데이터 조회 재시도 — `long_track.py` ✅ (3회 재시도 + 1초 간격)
 - [x] **POST-6** LONG 환경변수 우선 적용 — `long_track.py` ✅ (env var가 기본값 45와 다르면 dynamic_config 무시)
-- [ ] **POST-7** LONG 2단계 트리거 구조 재설계 — `long_track.py` 🟡 (RSI≤35→ARMED→돌파 대기, BTC 1일봉 RSI 35 이하는 연 2~3회 → 진입 기회 극히 희소)
-- [ ] **POST-8** 스캐너 low_quality_count 누적 안 됨 — `short_scan_state.py` 🟡 (set_selected_symbol()에서 기존 low_quality_count 미전달 → 매번 0 초기화 → P1-616 심볼 강제 교체 threshold=2 절대 트리거 안 됨)
-- [ ] **POST-9** CYCLE_SUMMARY selected_by=cli 로깅 오류 — `main.py` 🟢 (select_trading_symbol() 반환 후 cycle_summary["selected_by"] 업데이트 누락, 통계 오해 소지)
+- [ ] **POST-7** LONG 2단계 트리거 구조 재설계 — `long_track.py` 🟡 (보류: LONG 비활성 상태, 나중에 설계)
+- [x] **POST-8** 스캐너 low_quality_count 보존 — `short_scan_state.py` ✅ (같은 심볼 재선택 시 count 유지, 심볼 변경 시 리셋)
+- [x] **POST-9** CYCLE_SUMMARY selected_by 업데이트 — `main.py` ✅ (4곳 모두 cycle_source 반영)
 - [ ] **POST-10** GENERAL 트랙 리팩토링 — `general_cycle.py`, `short_cycle.py` 🟡 (진입 가드 체크를 short_cycle.py 진입 직전으로 이관, 레거시 BUY/SELL 핸들러 제거, 뉴스필터/사이클요약/일일요약은 유지)
 
 ### 🚀 LIVE — 나스 실거래 배포 전 필수
@@ -136,6 +136,29 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
   - DCA 활성화 + Scaled TP 구현 전 설계 리뷰 필요
   - 기존 DCA 프레임워크: `src/strategies/long_track.py` (162-169줄, LONG_DCA_ENABLED=false)
 
+## 참고: Ross Cameron RSI 전략 메모 (2026-03-09)
+> RSI를 직접 진입 신호가 아닌 **필터**로만 사용하는 접근법
+
+**전략 1: RSI + 볼린저 밴드 + 캔들 패턴**
+- RSI 30 이하 / 70 이상 확인 (필터)
+- 볼린저 밴드 하단/상단 터치 또는 이탈 확인
+- 쌍바닥/쌍봉 + 장악형 캔들 나올 때 진입
+
+**전략 2: RSI 다이버전스 + MACD**
+- 가격 하락 + RSI 상승 다이버전스 포착
+- MACD 골든크로스로 진입 확정
+
+**리스크 관리**
+- 손익비 1:1 ~ 1:2 기계적 설정
+- 직전 저점 또는 볼린저 밴드 하단으로 손절선
+
+**Coinet과의 차이**
+- coinet SHORT: RSI를 직접 트리거로 사용
+- Cameron: RSI는 필터, 패턴/캔들로 진입 타이밍 결정
+- 향후 SHORT 진입 로직 개선 시 참고 (RSI 필터 + 캔들 패턴 조합 검토)
+
+---
+
 ## TODO (백테스트 추가 분석)
 - [ ] 나머지 심볼 수집: OP, POL, ADA, BCH, XLM, TRX, ETC
 - [x] Walk-forward 롤링 테스트 (3개월 창 × 4회) ✅ 4/4 통과
@@ -159,6 +182,9 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 - [x] Phase 3 판정 (3/9) → 안정, 수익 → 컨테이너 내림
 - [x] Phase 4,5 상태 확인 → SL 쿨다운 중, 판정일 대기 (4: 3/11, 5: 3/13)
 - [x] MCP phase1 컨테이너 재생성 → 수정 코드 DRY_RUN 테스트 시작
+- [x] **POST-8** `short_scan_state.py` — `set_selected_symbol()`에서 같은 심볼이면 `low_quality_count` 보존
+- [x] **POST-9** `main.py` — `_cycle_summary["selected_by"]` 4곳에 `cycle_source` 반영
+- [x] Ross Cameron RSI 전략 메모 워크로그 추가
 
 ### 2026-03-06 - 코드 점검 이슈 (CC/NOW) 일괄 처리
 - [x] **CC-1** `src/news_filter.py` — 키워드 매칭 → AI 배치 분석 교체, fail-open 폴백

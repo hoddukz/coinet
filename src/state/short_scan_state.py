@@ -156,12 +156,19 @@ def set_selected_symbol(
     Returns:
         True if success
     """
+    # POST-8: 같은 심볼이면 low_quality_count 보존
+    prev_lqc = 0
+    prev_state = load_state()
+    if prev_state and prev_state.selected and prev_state.selected.symbol == symbol:
+        prev_lqc = prev_state.selected.low_quality_count
+
     selected = ShortScanSelected(
         symbol=symbol,
         selected_at=datetime.now().isoformat(),
         source=source,
         score=score,
         candidates=candidates,
+        low_quality_count=prev_lqc,
     )
     state = ShortScanState(version=STATE_VERSION, selected=selected)
     return save_state(state)
