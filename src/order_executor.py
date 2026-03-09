@@ -288,6 +288,8 @@ class OrderExecutor:
         dry_run: bool = True,
         # 추가 정보
         exit_decision=None,
+        # POST-7: 부분 매도
+        partial: bool = False,
     ) -> SellResult:
         """
         통합 매도 실행
@@ -316,8 +318,8 @@ class OrderExecutor:
         if not result.success:
             print(f"[OrderExecutor][{track}] SELL FAILED: {result.message}")
 
-            # LONG/SHORT: CLOSING → OPEN 롤백
-            if track == "LONG":
+            # LONG/SHORT: CLOSING → OPEN 롤백 (partial 매도는 set_closing 안 했으므로 스킵)
+            if track == "LONG" and not partial:
                 from src.state import long_position_state
                 long_position_state.rollback_closing()
             elif track == "SHORT":
@@ -361,7 +363,7 @@ class OrderExecutor:
 
         # 3. 트랙별 상태 정리
         if track == "LONG":
-            self._cleanup_long_sell(symbol, result, exit_reason, long_strategy, pnl, pnl_pct)
+            self._cleanup_long_sell(symbol, result, exit_reason, long_strategy, pnl, pnl_pct, partial=partial)
         elif track == "SHORT":
             self._cleanup_short_sell(symbol, result, exit_reason, short_engine, short_exit_reason, pnl)
         elif track == "GENERAL":
@@ -403,11 +405,28 @@ class OrderExecutor:
             exit_reason=exit_reason,
         )
 
-    def _cleanup_long_sell(self, symbol, result, exit_reason, long_strategy, pnl, pnl_pct):
-        """LONG 매도 후 상태 정리"""
+    def _cleanup_long_sell(self, symbol, result, exit_reason, long_strategy, pnl, pnl_pct, partial: bool = False):
+        """LONG 매도 후 상태 정리 (POST-7: partial 지원)"""
         from src.state import long_position_state
         from src.position_manager import ExitReason
 
+        if partial:
+            # POST-7: 부분 매도 — record_partial_tp()는 long_cycle.py에서 호출
+            # 포지션 유지, state 삭제 안 함
+            print(f"[OrderExecutor][LONG] partial sell cleanup: qty={result.quantity:.8f} price={result.price:,.0f}")
+
+            # long_strategy 매도 기록 (통계용)
+            if long_strategy:
+                long_strategy.state_manager.record_sell(
+                    symbol=symbol,
+                    price=result.price,
+                    reason=exit_reason,
+                    pnl=pnl,
+                    pnl_pct=pnl_pct,
+                )
+            return
+
+        # 전량 매도: 기존 로직
         # long_position_state CLOSED + 히스토리
         long_position_state.close_position(
             reason=exit_reason,

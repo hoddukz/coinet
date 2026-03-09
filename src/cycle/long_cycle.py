@@ -22,7 +22,7 @@ from src.market_analyzer import MarketAnalyzer
 from src.config import get_min_buy_order_krw
 from src.state import long_position_state, ai_throttle_state
 from src.state.multi_positions import get_long_manager
-from src.strategies.long_track import get_long_strategy, LongAction, LongExitAction
+from src.strategies.long_track import get_long_strategy, LongAction, LongExitAction, LongExitReason
 from src.strategies.multi_position_helper import (
     get_multi_position_context, can_open_new_position,
     calculate_buy_amount_from_decision,
@@ -259,32 +259,69 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
 
         if exit_decision.action == LongExitAction.SELL:
             exit_reason_str = exit_decision.reason.value if exit_decision.reason else "unknown"
-            print(f"\n[LONG_EXIT] decision=EXIT reason={exit_reason_str}")
+            is_partial = exit_decision.partial_sell_pct > 0
+            print(f"\n[LONG_EXIT] decision=EXIT reason={exit_reason_str} partial={is_partial}")
             print(f"[LONG_EXIT] {exit_decision.reason_str}")
             print(f"[LONG_EXIT] profit_pct={exit_decision.profit_pct*100:+.2f}% hold_min={exit_decision.hold_minutes}")
 
-            long_position_state.set_closing(reason=exit_reason_str)
-
-            executor = OrderExecutor(ctx.trader, ctx.trading_stats, ctx.position_manager, ctx.notifier)
             _sell_qty = long_state.get("quantity", 0) if long_state else 0
-            long_sell_result = executor.execute_sell(
-                track="LONG",
-                symbol=long_symbol,
-                quantity=_sell_qty if (ctx.dry_run and _sell_qty > 0) else None,
-                sell_all=not (ctx.dry_run and _sell_qty > 0),
-                exit_reason=exit_reason_str,
-                entry_price=exit_decision.entry_price,
-                long_strategy=long_strategy,
-                dry_run=ctx.dry_run,
-                exit_decision=exit_decision,
-            )
 
-            if long_sell_result.success:
-                print("\n[LONG_EXIT] 청산 완료 - 이번 사이클 종료")
-                ctx.logger.log_cycle_end(f"LONG EXIT ({exit_reason_str})")
-                return TrackResult(action=CycleResult.RETURN, reason=f"LONG EXIT ({exit_reason_str})")
+            if is_partial:
+                # POST-7: 부분 매도 (TP1, TP2)
+                partial_qty = _sell_qty * exit_decision.partial_sell_pct
+                print(f"[LONG_EXIT] partial sell: {exit_decision.partial_sell_pct*100:.0f}% = {partial_qty:.8f} of {_sell_qty:.8f}")
+
+                executor = OrderExecutor(ctx.trader, ctx.trading_stats, ctx.position_manager, ctx.notifier)
+                long_sell_result = executor.execute_sell(
+                    track="LONG",
+                    symbol=long_symbol,
+                    quantity=partial_qty,
+                    sell_all=False,
+                    exit_reason=exit_reason_str,
+                    entry_price=exit_decision.entry_price,
+                    long_strategy=long_strategy,
+                    dry_run=ctx.dry_run,
+                    exit_decision=exit_decision,
+                    partial=True,
+                )
+
+                if long_sell_result.success:
+                    # 부분 익절 기록 (포지션 유지)
+                    _tp_stage_map = {LongExitReason.TP1: 1, LongExitReason.TP2: 2}
+                    tp_stage = _tp_stage_map.get(exit_decision.reason, 1)
+                    long_position_state.record_partial_tp(
+                        stage=tp_stage,
+                        price=long_sell_result.price,
+                        quantity=long_sell_result.quantity,
+                    )
+                    print(f"\n[LONG_EXIT] TP{tp_stage} 부분 익절 완료 - 포지션 유지")
+                    ctx.logger.log_cycle_end(f"LONG TP{tp_stage} partial ({exit_reason_str})")
+                    return TrackResult(action=CycleResult.RETURN, reason=f"LONG TP{tp_stage} partial")
+                else:
+                    print(f"[LONG_EXIT][WARN] partial SELL failed: {long_sell_result.message}, will retry next cycle")
             else:
-                print(f"[LONG_EXIT][WARN] SELL failed: {long_sell_result.message}, will retry next cycle")
+                # 전량 매도 (SL, TP3, SIGNAL, MaxHold, FORCE_EXIT)
+                long_position_state.set_closing(reason=exit_reason_str)
+
+                executor = OrderExecutor(ctx.trader, ctx.trading_stats, ctx.position_manager, ctx.notifier)
+                long_sell_result = executor.execute_sell(
+                    track="LONG",
+                    symbol=long_symbol,
+                    quantity=_sell_qty if (ctx.dry_run and _sell_qty > 0) else None,
+                    sell_all=not (ctx.dry_run and _sell_qty > 0),
+                    exit_reason=exit_reason_str,
+                    entry_price=exit_decision.entry_price,
+                    long_strategy=long_strategy,
+                    dry_run=ctx.dry_run,
+                    exit_decision=exit_decision,
+                )
+
+                if long_sell_result.success:
+                    print("\n[LONG_EXIT] 청산 완료 - 이번 사이클 종료")
+                    ctx.logger.log_cycle_end(f"LONG EXIT ({exit_reason_str})")
+                    return TrackResult(action=CycleResult.RETURN, reason=f"LONG EXIT ({exit_reason_str})")
+                else:
+                    print(f"[LONG_EXIT][WARN] SELL failed: {long_sell_result.message}, will retry next cycle")
         else:
             print(f"[LONG_EXIT] decision=HOLD profit_pct={exit_decision.profit_pct*100:+.2f}%")
 
@@ -292,7 +329,10 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
     # LONG DCA 체크 (포지션 보유 + 미충족 트랜치)
     # ========================================
     if long_state and long_state.get("symbol") == long_symbol and long_strategy.dca_enabled:
-        dca_decision = long_strategy.evaluate_dca(long_symbol, current_price, long_state)
+        dca_decision = long_strategy.evaluate_dca(
+            long_symbol, current_price, long_state,
+            ai_decision=long_ai_decision, ai_confidence=long_ai_confidence,
+        )
         if dca_decision and dca_decision.action == LongAction.BUY:
             dca_info = long_state.get("dca", {})
             next_tranche = dca_info.get("tranche_filled", 1) + 1

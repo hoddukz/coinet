@@ -524,6 +524,132 @@ def record_dca_fill(tranche: int, price: float, quantity: float, amount_krw: flo
         return False
 
 
+# ============================================
+# POST-7: 분할 익절 (Graduated Take-Profit)
+# ============================================
+
+def record_partial_tp(stage: int, price: float, quantity: float) -> bool:
+    """
+    POST-7: 부분 익절 기록
+
+    tp_history에 단계별 매도 기록을 추가하고, 남은 수량을 차감한다.
+
+    Args:
+        stage: TP 단계 (1, 2, 3)
+        price: 체결가
+        quantity: 매도 수량
+
+    Returns:
+        bool: 성공 여부
+    """
+    try:
+        data = load_position()
+        if not data:
+            print(f"[LONG_STATE] record_partial_tp failed: no position")
+            return False
+
+        tp_history = data.get("tp_history", [])
+
+        # 초과 매도 방지
+        old_qty = data.get("quantity", 0)
+        if quantity > old_qty:
+            print(f"[LONG_STATE][WARN] partial_tp quantity={quantity:.8f} > old_qty={old_qty:.8f}, clamping")
+            quantity = old_qty
+
+        tp_history.append({
+            "stage": stage,
+            "price": price,
+            "quantity": quantity,
+            "time": datetime.now().isoformat(),
+        })
+        data["tp_history"] = tp_history
+
+        # 남은 수량 차감 (floating-point dust 방지)
+        new_qty = round(max(0, old_qty - quantity), 8)
+        data["quantity"] = new_qty
+
+        result = _save_raw(data)
+        if result:
+            print(f"[LONG_STATE] partial_tp stage={stage} sold={quantity:.8f} remaining={new_qty:.8f} price={price:,.0f}")
+        return result
+    except Exception as e:
+        print(f"[LONG_STATE] record_partial_tp failed error={e}")
+        return False
+
+
+def get_tp_stage() -> int:
+    """
+    POST-7: 현재까지 완료된 TP 단계 반환
+
+    Returns:
+        int: 0(미시작), 1(TP1 완료), 2(TP2 완료)
+    """
+    try:
+        if not os.path.exists(STATE_FILE):
+            return 0
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        tp_history = data.get("tp_history", [])
+        if not tp_history:
+            return 0
+        return max(h.get("stage", 0) for h in tp_history)
+    except Exception:
+        return 0
+
+
+def set_tp3_trailing_armed(armed: bool) -> bool:
+    """POST-7: TP3 트레일링 활성화 상태 설정"""
+    try:
+        data = load_position()
+        if not data:
+            return False
+        data["tp3_trailing_armed"] = armed
+        return _save_raw(data)
+    except Exception as e:
+        print(f"[LONG_STATE] set_tp3_trailing_armed failed error={e}")
+        return False
+
+
+def update_tp3_highest(price: float) -> bool:
+    """POST-7: TP3 트레일링 고점 추적"""
+    try:
+        data = load_position()
+        if not data:
+            return False
+        current_highest = data.get("tp3_highest", 0)
+        if price > current_highest:
+            data["tp3_highest"] = price
+            return _save_raw(data)
+        return True
+    except Exception as e:
+        print(f"[LONG_STATE] update_tp3_highest failed error={e}")
+        return False
+
+
+def update_max_profit(profit_pct: float) -> bool:
+    """
+    POST-7: 최대 수익률 추적 (DCA 중단 조건용)
+
+    Args:
+        profit_pct: 현재 수익률 (0.03 = 3%)
+
+    Returns:
+        bool: 성공 여부
+    """
+    try:
+        data = load_position()
+        if not data:
+            return False
+        current_max = data.get("max_profit_pct", 0)
+        if profit_pct > current_max:
+            data["max_profit_pct"] = profit_pct
+            return _save_raw(data)
+        return True
+    except Exception as e:
+        print(f"[LONG_STATE] update_max_profit failed error={e}")
+        return False
+
+
 def has_position() -> bool:
     """현재 LONG 포지션이 있는지 확인"""
     try:

@@ -2,26 +2,29 @@
 # Path: /Users/hodduk/Documents/git/coinet/src/strategies/long_track.py
 
 """
-LONG Track 전략 (P1-526 + P1-596)
+LONG Track 전략 (P1-526 + P1-596 + POST-7)
 
 역할:
 - LONG 트랙의 매수 트리거 평가
 - 예산 계산 (LONG 30%)
 - 규칙 기반 매수 (LLM 미사용)
-- 청산 조건: SL/TP/Trail/MaxHold (P1-596)
+- 청산 조건: SL/분할TP/MaxHold (POST-7)
 - LONG_LIVE_ALLOW 가드 (P1-596)
 
-매수 조건:
-1. RSI(1D) <= LONG_BUY_RSI_THRESHOLD (기본 35)
-2. 마지막 매수 후 LONG_BUY_COOLDOWN_HOURS 경과
-3. LONG 예산 잔여 > LONG_ORDER_KRW
-4. LONG_TRACK_ENABLED=true
-5. LIVE에서는 LONG_LIVE_ALLOW=YES 필요 (P1-596)
+매수 조건 (POST-7):
+1. RSI(1D) <= LONG_BUY_RSI_THRESHOLD (기본 45)
+2. 현재가 BB 하단 ±2% 이내
+3. 현재가 > 200일 MA
+4. 마지막 매수 후 LONG_BUY_COOLDOWN_HOURS 경과
+5. LONG 예산 잔여 > LONG_ORDER_KRW
+6. LONG_TRACK_ENABLED=true
+7. LIVE에서는 LONG_LIVE_ALLOW=YES 필요
 
-청산 조건 (P1-596):
-- SL: LONG_SL_PCT (기본 없음, 장기 보유 기본)
-- TP: LONG_TP_PCT (기본 0.20 = 20%)
-- Trail: LONG_TRAIL_ON_PCT / LONG_TRAIL_OFF_PCT
+청산 조건 (POST-7):
+- SL: LONG_SL_PCT (기본 0.15 = -15%)
+- TP1: +10% → 30% 분할 매도
+- TP2: +20% → 30% 분할 매도
+- TP3: RSI≥70 trailing → 고점-5% 잔여 전량
 - MaxHold: LONG_MAX_HOLD_MINUTES
 """
 
@@ -38,8 +41,8 @@ import pyupbit
 
 from src.state.long_state import get_long_state_manager
 from src.state import long_position_state
-from src.state import long_rsi_state
 from src.analysis.volatility_regime import get_regime_manager, VolatilityRegime  # Dynamic Regime
+from src.analysis.technical_indicators import get_long_entry_indicators  # POST-7
 
 
 class LongAction(Enum):
@@ -57,8 +60,11 @@ class LongExitAction(Enum):
 
 
 class LongExitReason(Enum):
-    """LONG 청산 사유 (P1-596, P1-606)"""
+    """LONG 청산 사유 (P1-596, P1-606, POST-7)"""
     TP = "take_profit"
+    TP1 = "take_profit_1"   # POST-7: 분할 익절 1단계
+    TP2 = "take_profit_2"   # POST-7: 분할 익절 2단계
+    TP3 = "take_profit_3"   # POST-7: 분할 익절 3단계 (trailing)
     SL = "stop_loss"
     TRAIL = "trailing_stop"
     MAX_HOLD = "max_hold_timeout"
@@ -79,7 +85,7 @@ class LongDecision:
 
 @dataclass
 class LongExitDecision:
-    """LONG 트랙 청산 판단 결과 (P1-596)"""
+    """LONG 트랙 청산 판단 결과 (P1-596, POST-7)"""
     action: LongExitAction
     reason: LongExitReason = None
     reason_str: str = ""
@@ -89,6 +95,7 @@ class LongExitDecision:
     current_price: float = 0
     profit_pct: float = 0
     hold_minutes: int = 0
+    partial_sell_pct: float = 0  # POST-7: 부분 매도 비율 (0=전량, 0.3=30%)
 
 
 class LongTrackStrategy:
@@ -117,13 +124,13 @@ class LongTrackStrategy:
             self.dry_run = self._parse_bool(os.getenv("DRY_RUN", "true"))
             self._dry_run_source = "env"
 
-        # P1-596: 청산 조건
-        # TP: 익절 (기본 20%)
+        # P1-596 + POST-7: 청산 조건
+        # TP: 레거시 단일 익절 (하위호환용, 새 TP1/TP2에 우선순위 밀림)
         self.tp_pct = self._parse_float(os.getenv("LONG_TP_PCT", "0.20"), 0.20)
-        # SL: 손절 (기본 None = 장기 보유, 손절 없음)
-        sl_env = os.getenv("LONG_SL_PCT", "")
-        self.sl_pct = self._parse_float(sl_env, None) if sl_env else None
-        # Trail: 트레일링
+        # SL: 손절 (POST-7: 기본 15%)
+        sl_env = os.getenv("LONG_SL_PCT", "0.15")
+        self.sl_pct = self._parse_float(sl_env, 0.15) if sl_env else 0.15
+        # Trail: 레거시 트레일링 (POST-7에서 TP3에 통합)
         trail_on_env = os.getenv("LONG_TRAIL_ON_PCT", "")
         self.trail_on_pct = self._parse_float(trail_on_env, None) if trail_on_env else None
         trail_off_env = os.getenv("LONG_TRAIL_OFF_PCT", "")
@@ -131,6 +138,13 @@ class LongTrackStrategy:
         # MaxHold: 최대 보유 시간 (분)
         max_hold_env = os.getenv("LONG_MAX_HOLD_MINUTES", "")
         self.max_hold_minutes = int(self._parse_float(max_hold_env, 0)) if max_hold_env else None
+
+        # POST-7: 분할 익절 설정
+        self.tp1_pct = self._parse_float(os.getenv("LONG_TP1_PCT", "0.10"), 0.10)
+        self.tp2_pct = self._parse_float(os.getenv("LONG_TP2_PCT", "0.20"), 0.20)
+        self.tp1_sell_ratio = self._parse_float(os.getenv("LONG_TP1_SELL_RATIO", "0.3"), 0.3)
+        self.tp2_sell_ratio = self._parse_float(os.getenv("LONG_TP2_SELL_RATIO", "0.3"), 0.3)
+        self.tp3_trail_off_pct = self._parse_float(os.getenv("LONG_TP3_TRAIL_OFF_PCT", "0.05"), 0.05)
 
         # P1-535 호환: LONG_TAKE_PROFIT_RATE → LONG_TP_PCT 로 통합
         legacy_tp = os.getenv("LONG_TAKE_PROFIT_RATE", "")
@@ -206,12 +220,11 @@ class LongTrackStrategy:
         print(f"[LONG_CONFIG] enabled=true symbols={self.symbols}")
         print(f"[LONG_CONFIG] order_krw={self.order_krw:,.0f} rsi_threshold={self.rsi_threshold} cooldown_hours={self.cooldown_hours}")
 
-        # 청산 조건
-        tp_str = f"{self.tp_pct*100:.1f}%" if self.tp_pct else "OFF"
+        # 청산 조건 (POST-7: 분할 익절)
         sl_str = f"{self.sl_pct*100:.1f}%" if self.sl_pct else "OFF"
-        trail_str = f"on={self.trail_on_pct*100:.1f}%/off={self.trail_off_pct*100:.1f}%" if self.trail_on_pct and self.trail_off_pct else "OFF"
         max_hold_str = f"{self.max_hold_minutes}m" if self.max_hold_minutes else "OFF"
-        print(f"[LONG_CONFIG] exit: TP={tp_str} SL={sl_str} Trail={trail_str} MaxHold={max_hold_str}")
+        print(f"[LONG_CONFIG] exit: SL={sl_str} MaxHold={max_hold_str}")
+        print(f"[LONG_CONFIG] POST-7 TP: TP1=+{self.tp1_pct*100:.0f}%({self.tp1_sell_ratio*100:.0f}%) TP2=+{self.tp2_pct*100:.0f}%({self.tp2_sell_ratio*100:.0f}%) TP3=trail-{self.tp3_trail_off_pct*100:.0f}%(rest)")
         ai_mode = "REQUIRED" if self.require_ai_buy else "OPTIONAL"
         print(f"[LONG_CONFIG] AI: mode={ai_mode} entry_min_conf={self.entry_min_ai_conf} exit_min_conf={self.exit_min_ai_conf}")
         guard_str = f"24h≤{self.crash_guard_24h_pct*100:.0f}%" if self.crash_guard_enabled else "OFF"
@@ -508,41 +521,83 @@ class LongTrackStrategy:
             )
 
         # ========================================
-        # Phase 1: RSI 2단계 트리거 (Dynamic Regime 적용)
+        # POST-7: 3조건 동시 충족 즉시 진입 (ARMED 제거)
+        # 1. RSI(1D) ≤ dynamic_rsi_threshold
+        # 2. 현재가가 BB 하단 ±2% 이내
+        # 3. 현재가 > 200일 MA
         # ========================================
-        # 기존: RSI <= 35 → 바로 매수 (떨어지는 칼날 위험)
-        # 개선: RSI <= threshold → ARMED → RSI 상향 돌파 시 매수
-        # Dynamic Regime: SCALPING 모드에서는 RSI 임계값 완화
-
-        # 동적 RSI 임계값 사용
         effective_rsi_threshold = dynamic_rsi_threshold
 
-        # 6-1. RSI 과매도 → ARMED 설정
-        if rsi_1d <= effective_rsi_threshold:
-            long_rsi_state.set_armed(symbol, rsi_1d)
-            self._log_entry_block(symbol, f"rsi_armed (RSI={rsi_1d:.1f}) regime={current_regime}")
+        # 기술적 지표 통합 조회
+        indicators = get_long_entry_indicators(symbol)
+        if indicators is None:
+            self._log_entry_block(symbol, "indicators_failed")
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"[RSI_ARMED] 과매도 감지, 돌파 대기 (RSI={rsi_1d:.1f}≤{effective_rsi_threshold}, regime={current_regime})",
+                reason="[INDICATORS] 기술적 지표 조회 실패",
                 symbol=symbol,
                 rsi_1d=rsi_1d,
                 budget_available=available,
             )
 
-        # 6-2. ARMED 상태에서 돌파 확인
-        can_enter, rsi_reason = long_rsi_state.check_armed(symbol, rsi_1d)
-        if not can_enter:
-            self._log_entry_block(symbol, f"rsi_{rsi_reason}")
+        # 지표에서 RSI 사용 (캐시 OHLCV 기반으로 더 정확)
+        ind_rsi = indicators.get("rsi", rsi_1d)
+        bb_data = indicators.get("bb")
+        ma_200_data = indicators.get("ma_200")
+        near_bb_lower = indicators.get("near_bb_lower", False)
+        above_ma = indicators.get("above_ma")
+
+        # 조건 1: RSI
+        rsi_ok = ind_rsi <= effective_rsi_threshold
+
+        # 조건 2: BB 하단 ±2%
+        bb_ok = near_bb_lower if bb_data else False
+
+        # 조건 3: 200일 MA 위
+        ma_ok = above_ma if ma_200_data else False
+
+        bb_lower_str = f"{bb_data['lower']:,.0f}" if bb_data else "N/A"
+        ma_200_str = f"{ma_200_data['ma_200']:,.0f}" if ma_200_data else "N/A"
+        close_str = f"{indicators.get('close', 0):,.0f}"
+        print(
+            f"[Long][ENTRY_CHECK] RSI={ind_rsi:.1f}(≤{effective_rsi_threshold}:{rsi_ok}) "
+            f"BB_lower={bb_lower_str}(near:{bb_ok}) "
+            f"200MA={ma_200_str}(above:{ma_ok}) "
+            f"close={close_str}"
+        )
+
+        if not rsi_ok:
+            self._log_entry_block(symbol, f"rsi_high (RSI={ind_rsi:.1f}>{effective_rsi_threshold})")
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"[RSI_WAIT] {rsi_reason}",
+                reason=f"[RSI] RSI 미충족 (RSI={ind_rsi:.1f}>{effective_rsi_threshold}) regime={current_regime}",
                 symbol=symbol,
-                rsi_1d=rsi_1d,
+                rsi_1d=ind_rsi,
                 budget_available=available,
             )
 
-        # RSI 돌파 확인됨 - 진입 가능
-        print(f"[LONG_RSI] cross_confirmed symbol={symbol} rsi={rsi_1d:.1f}")
+        if not bb_ok:
+            self._log_entry_block(symbol, f"bb_far (close={close_str}, bb_lower={bb_lower_str})")
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason=f"[BB] BB 하단 ±2% 미충족 (close={close_str}, bb_lower={bb_lower_str})",
+                symbol=symbol,
+                rsi_1d=ind_rsi,
+                budget_available=available,
+            )
+
+        if not ma_ok:
+            self._log_entry_block(symbol, f"below_200ma (close={close_str}, 200ma={ma_200_str})")
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason=f"[200MA] 200일 MA 하회 (close={close_str}, 200MA={ma_200_str})",
+                symbol=symbol,
+                rsi_1d=ind_rsi,
+                budget_available=available,
+            )
+
+        # 3조건 모두 충족 - 진입 가능
+        print(f"[LONG_ENTRY] confluence_confirmed symbol={symbol} RSI={ind_rsi:.1f} BB_near={bb_ok} MA_above={ma_ok}")
 
         # 7. AI 체크 (B안: 선택 사항, require_ai_buy=false 시 스킵)
         effective_min_conf = dynamic_min_confidence
@@ -552,18 +607,18 @@ class LongTrackStrategy:
             if ai_decision != "BUY":
                 return LongDecision(
                     action=LongAction.HOLD,
-                    reason=f"AI BUY 미충족 (RSI={rsi_1d:.1f}✓, AI={ai_decision}✗) regime={current_regime}",
+                    reason=f"AI BUY 미충족 (RSI={ind_rsi:.1f}✓, AI={ai_decision}✗) regime={current_regime}",
                     symbol=symbol,
-                    rsi_1d=rsi_1d,
+                    rsi_1d=ind_rsi,
                     budget_available=available,
                 )
 
             if ai_confidence < effective_min_conf:
                 return LongDecision(
                     action=LongAction.HOLD,
-                    reason=f"AI 확신도 부족 (RSI={rsi_1d:.1f}✓, AI={ai_decision} conf={ai_confidence:.0f}<{effective_min_conf:.0f}) regime={current_regime}",
+                    reason=f"AI 확신도 부족 (RSI={ind_rsi:.1f}✓, AI={ai_decision} conf={ai_confidence:.0f}<{effective_min_conf:.0f}) regime={current_regime}",
                     symbol=symbol,
-                    rsi_1d=rsi_1d,
+                    rsi_1d=ind_rsi,
                     budget_available=available,
                 )
             ai_info = f", AI={ai_decision} conf={ai_confidence:.0f}"
@@ -577,10 +632,10 @@ class LongTrackStrategy:
         buy_amount = self.get_initial_buy_amount()
         return LongDecision(
             action=LongAction.BUY,
-            reason=f"RSI 충족 (RSI={rsi_1d:.1f}≤{effective_rsi_threshold}{ai_info}) regime={current_regime}",
+            reason=f"POST-7 confluence (RSI={ind_rsi:.1f}≤{effective_rsi_threshold}, BB±2%✓, 200MA↑{ai_info}) regime={current_regime}",
             symbol=symbol,
             amount_krw=buy_amount,
-            rsi_1d=rsi_1d,
+            rsi_1d=ind_rsi,
             budget_available=available,
         )
 
@@ -636,17 +691,23 @@ class LongTrackStrategy:
         symbol: str,
         current_price: float,
         long_state: dict,
+        ai_decision: str = "HOLD",
+        ai_confidence: float = 0,
     ) -> Optional[LongDecision]:
         """
-        P2-REFACTOR: DCA 추가 매수 평가
+        P2-REFACTOR + POST-7: DCA 추가 매수 평가
 
         포지션 보유 중 가격이 진입가 대비 일정 비율 하락하면
         미체결 트랜치를 추가 매수.
+
+        POST-7: 4가지 중단 조건 추가
 
         Args:
             symbol: 심볼
             current_price: 현재가
             long_state: long_position_state.load_position() 결과
+            ai_decision: AI 판단
+            ai_confidence: AI 확신도
 
         Returns:
             LongDecision(BUY) 또는 None (매수 불필요)
@@ -667,6 +728,52 @@ class LongTrackStrategy:
         if entry_price <= 0 or current_price <= 0:
             return None
 
+        avg_price = dca_info.get("avg_price", entry_price)
+        profit_from_avg = (current_price - avg_price) / avg_price if avg_price > 0 else 0
+
+        # ========================================
+        # POST-7: DCA 중단 조건 (4가지)
+        # ========================================
+
+        # 조건 1: RSI ≤ 30 2캔들 연속
+        try:
+            indicators = get_long_entry_indicators(symbol)
+            if indicators:
+                rsi_now = indicators.get("rsi")
+                rsi_prev = indicators.get("rsi_prev")
+                if rsi_now is not None and rsi_prev is not None:
+                    if rsi_now <= 30 and rsi_prev <= 30:
+                        print(f"[LONG_DCA] STOP: RSI≤30 2캔들 연속 (now={rsi_now:.1f}, prev={rsi_prev:.1f})")
+                        return None
+        except Exception as e:
+            print(f"[LONG_DCA] RSI check error: {e}")
+
+        # 조건 2: 평균단가 기준 -15% 초과
+        if profit_from_avg < -0.15:
+            print(f"[LONG_DCA] STOP: 평균단가 -15% 초과 ({profit_from_avg*100:+.2f}%)")
+            return None
+
+        # 조건 3: 1차 진입 후 7일 내 평단 +3% 반등 실패
+        opened_at_str = long_state.get("entry_time", "") or long_state.get("opened_at", "")
+        if opened_at_str:
+            try:
+                opened_at = datetime.fromisoformat(opened_at_str.replace("Z", "+00:00"))
+                hold_days = (datetime.now() - opened_at.replace(tzinfo=None)).total_seconds() / 86400
+                max_profit = long_state.get("max_profit_pct", 0)
+                if hold_days >= 7 and max_profit < 0.03:
+                    print(f"[LONG_DCA] STOP: 7일 내 +3% 반등 실패 (hold_days={hold_days:.1f}, max_profit={max_profit*100:+.2f}%)")
+                    return None
+            except Exception:
+                pass
+
+        # 조건 4: AI SELL + confidence ≥ 70
+        if ai_decision == "SELL" and ai_confidence >= 70:
+            print(f"[LONG_DCA] STOP: AI SELL conf={ai_confidence:.0f}%≥70")
+            return None
+
+        # ========================================
+        # 기존 DCA 로직
+        # ========================================
         drop_pct = (current_price - entry_price) / entry_price  # 음수 = 하락
 
         # 다음 트랜치 확인
@@ -692,9 +799,6 @@ class LongTrackStrategy:
 
     def record_buy(self, symbol: str, price: float, reason: str):
         """매수 기록"""
-        # Phase 1: 진입 성공 시 ARMED 상태 해제
-        long_rsi_state.clear_armed(symbol, reason="entry_executed")
-
         self.state_manager.record_buy(
             symbol=symbol,
             price=price,
@@ -714,9 +818,9 @@ class LongTrackStrategy:
         ai_confidence: float = 0,
     ) -> LongExitDecision:
         """
-        P1-596 + P1-606: LONG 청산 조건 평가
+        POST-7: LONG 청산 조건 평가 (분할 익절)
 
-        우선순위: FORCE_EXIT > SL > MaxHold > Trail > SIGNAL(AI) > TP
+        우선순위: FORCE_EXIT > SL(-15%) > TP1(+10%) > TP2(+20%) > TP3(trailing) > SIGNAL(AI) > MaxHold
 
         Args:
             symbol: 심볼
@@ -746,9 +850,9 @@ class LongTrackStrategy:
 
         entry_price = state.get("entry_price", 0)
         quantity = state.get("quantity", 0)
-        opened_at_str = state.get("opened_at", "")
+        # 하위호환: entry_time 또는 opened_at
+        opened_at_str = state.get("entry_time", "") or state.get("opened_at", "")
         highest_price = state.get("highest_price", entry_price)
-        trailing_active = state.get("trailing_active", False)
 
         if entry_price <= 0 or quantity <= 0:
             return LongExitDecision(
@@ -768,6 +872,19 @@ class LongTrackStrategy:
                 hold_minutes = int((datetime.now() - opened_at.replace(tzinfo=None)).total_seconds() / 60)
             except Exception:
                 pass
+
+        # POST-7: TP 단계 확인
+        tp_stage = long_position_state.get_tp_stage()
+        tp3_trailing_armed = state.get("tp3_trailing_armed", False)
+        tp3_highest = state.get("tp3_highest", 0)
+
+        # 고점 업데이트 (항상)
+        if current_price > highest_price:
+            long_position_state.update_highest_price(current_price)
+            highest_price = current_price
+
+        # max_profit 업데이트 (DCA 중단 조건용)
+        long_position_state.update_max_profit(profit_pct)
 
         # 기본 결과
         base_decision = LongExitDecision(
@@ -795,7 +912,7 @@ class LongTrackStrategy:
                 hold_minutes=hold_minutes,
             )
 
-        # 2. SL (손절)
+        # 2. SL (손절: -15%)
         if self.sl_pct is not None and profit_pct <= -self.sl_pct:
             print(f"[LONG_EXIT] SL triggered: {profit_pct*100:.2f}% <= -{self.sl_pct*100:.1f}%")
             return LongExitDecision(
@@ -810,52 +927,77 @@ class LongTrackStrategy:
                 hold_minutes=hold_minutes,
             )
 
-        # 3. MaxHold (최대 보유 시간)
-        if self.max_hold_minutes and hold_minutes >= self.max_hold_minutes:
-            print(f"[LONG_EXIT] MaxHold triggered: {hold_minutes}m >= {self.max_hold_minutes}m")
+        # 3. TP1 (평단 +10% → 30% 매도)
+        if tp_stage < 1 and profit_pct >= self.tp1_pct:
+            print(f"[LONG_EXIT] TP1 triggered: {profit_pct*100:.2f}% >= +{self.tp1_pct*100:.0f}% → sell {self.tp1_sell_ratio*100:.0f}%")
             return LongExitDecision(
                 action=LongExitAction.SELL,
-                reason=LongExitReason.MAX_HOLD,
-                reason_str=f"max_hold_timeout ({hold_minutes}m >= {self.max_hold_minutes}m)",
+                reason=LongExitReason.TP1,
+                reason_str=f"take_profit_1 ({profit_pct*100:.2f}% >= +{self.tp1_pct*100:.0f}%)",
                 symbol=symbol,
                 quantity=quantity,
                 entry_price=entry_price,
                 current_price=current_price,
                 profit_pct=profit_pct,
                 hold_minutes=hold_minutes,
+                partial_sell_pct=self.tp1_sell_ratio,
             )
 
-        # 4. Trail (트레일링 스톱)
-        if self.trail_on_pct and self.trail_off_pct:
-            # 트레일링 활성화 체크
-            if not trailing_active and profit_pct >= self.trail_on_pct:
-                long_position_state.set_trailing_active(True)
-                trailing_active = True
-                print(f"[LONG_EXIT] Trail activated: {profit_pct*100:.2f}% >= {self.trail_on_pct*100:.1f}%")
+        # 4. TP2 (평단 +20% → 30% 매도)
+        if tp_stage >= 1 and tp_stage < 2 and profit_pct >= self.tp2_pct:
+            print(f"[LONG_EXIT] TP2 triggered: {profit_pct*100:.2f}% >= +{self.tp2_pct*100:.0f}% → sell {self.tp2_sell_ratio*100:.0f}%")
+            return LongExitDecision(
+                action=LongExitAction.SELL,
+                reason=LongExitReason.TP2,
+                reason_str=f"take_profit_2 ({profit_pct*100:.2f}% >= +{self.tp2_pct*100:.0f}%)",
+                symbol=symbol,
+                quantity=quantity,
+                entry_price=entry_price,
+                current_price=current_price,
+                profit_pct=profit_pct,
+                hold_minutes=hold_minutes,
+                partial_sell_pct=self.tp2_sell_ratio,
+            )
 
-            # 고점 업데이트
-            if current_price > highest_price:
-                long_position_state.update_highest_price(current_price)
-                highest_price = current_price
+        # 5. TP3 (RSI ≥ 70 → trailing arm → 고점 -5% → 잔여 전량)
+        if tp_stage >= 2:
+            # RSI 체크 (ohlcv_cache 기반 통합 지표 사용)
+            _tp3_ind = get_long_entry_indicators(symbol)
+            rsi_1d = _tp3_ind.get("rsi") if _tp3_ind else None
 
-            # 트레일링 청산 체크
-            if trailing_active and highest_price > 0:
-                drop_from_high = (highest_price - current_price) / highest_price
-                if drop_from_high >= self.trail_off_pct:
-                    print(f"[LONG_EXIT] Trail triggered: drop={drop_from_high*100:.2f}% >= {self.trail_off_pct*100:.1f}%")
-                    return LongExitDecision(
-                        action=LongExitAction.SELL,
-                        reason=LongExitReason.TRAIL,
-                        reason_str=f"trailing_stop (drop={drop_from_high*100:.2f}% from high={highest_price:,.0f})",
-                        symbol=symbol,
-                        quantity=quantity,
-                        entry_price=entry_price,
-                        current_price=current_price,
-                        profit_pct=profit_pct,
-                        hold_minutes=hold_minutes,
-                    )
+            # TP3 trailing 활성화
+            if not tp3_trailing_armed and rsi_1d is not None and rsi_1d >= 70:
+                initial_tp3_high = max(current_price, highest_price)
+                long_position_state.set_tp3_trailing_armed(True)
+                long_position_state.update_tp3_highest(initial_tp3_high)
+                tp3_trailing_armed = True
+                tp3_highest = initial_tp3_high
+                print(f"[LONG_EXIT] TP3 trailing ARMED: RSI={rsi_1d:.1f}≥70, high={initial_tp3_high:,.0f}")
 
-        # 5. P1-606: AI SELL 시그널
+            # TP3 고점 추적 + 이탈 체크
+            if tp3_trailing_armed:
+                if current_price > tp3_highest:
+                    long_position_state.update_tp3_highest(current_price)
+                    tp3_highest = current_price
+
+                if tp3_highest > 0:
+                    drop_from_tp3_high = (tp3_highest - current_price) / tp3_highest
+                    if drop_from_tp3_high >= self.tp3_trail_off_pct:
+                        print(f"[LONG_EXIT] TP3 triggered: drop={drop_from_tp3_high*100:.2f}% >= {self.tp3_trail_off_pct*100:.0f}% from high={tp3_highest:,.0f}")
+                        return LongExitDecision(
+                            action=LongExitAction.SELL,
+                            reason=LongExitReason.TP3,
+                            reason_str=f"take_profit_3_trailing (drop={drop_from_tp3_high*100:.2f}% from high={tp3_highest:,.0f})",
+                            symbol=symbol,
+                            quantity=quantity,
+                            entry_price=entry_price,
+                            current_price=current_price,
+                            profit_pct=profit_pct,
+                            hold_minutes=hold_minutes,
+                            partial_sell_pct=0,  # 전량
+                        )
+
+        # 6. AI SELL 시그널
         if ai_decision == "SELL" and ai_confidence >= self.exit_min_ai_conf:
             print(f"[LONG_EXIT] AI SIGNAL triggered: AI=SELL conf={ai_confidence:.0f} >= {self.exit_min_ai_conf:.0f}")
             return LongExitDecision(
@@ -870,13 +1012,13 @@ class LongTrackStrategy:
                 hold_minutes=hold_minutes,
             )
 
-        # 6. TP (익절)
-        if self.tp_pct and profit_pct >= self.tp_pct:
-            print(f"[LONG_EXIT] TP triggered: {profit_pct*100:.2f}% >= {self.tp_pct*100:.1f}%")
+        # 7. MaxHold (최대 보유 시간)
+        if self.max_hold_minutes and hold_minutes >= self.max_hold_minutes:
+            print(f"[LONG_EXIT] MaxHold triggered: {hold_minutes}m >= {self.max_hold_minutes}m")
             return LongExitDecision(
                 action=LongExitAction.SELL,
-                reason=LongExitReason.TP,
-                reason_str=f"take_profit ({profit_pct*100:.2f}% >= {self.tp_pct*100:.1f}%)",
+                reason=LongExitReason.MAX_HOLD,
+                reason_str=f"max_hold_timeout ({hold_minutes}m >= {self.max_hold_minutes}m)",
                 symbol=symbol,
                 quantity=quantity,
                 entry_price=entry_price,
@@ -970,12 +1112,11 @@ class LongTrackStrategy:
         # Dynamic Regime 상태
         print(f"  [REGIME] mode: {current_regime} | volatility: {last_volatility:.2f}%")
 
-        # P1-596: 청산 조건
-        tp_str = f"{self.tp_pct*100:.0f}%" if self.tp_pct else "OFF"
+        # POST-7: 분할 익절 청산 조건
         sl_str = f"{self.sl_pct*100:.0f}%" if self.sl_pct else "OFF"
-        trail_str = f"on={self.trail_on_pct*100:.0f}%/off={self.trail_off_pct*100:.0f}%" if self.trail_on_pct and self.trail_off_pct else "OFF"
         max_hold_str = f"{self.max_hold_minutes}m" if self.max_hold_minutes else "OFF"
-        print(f"  exit: TP={tp_str} SL={sl_str} Trail={trail_str} MaxHold={max_hold_str}")
+        print(f"  exit: SL={sl_str} MaxHold={max_hold_str}")
+        print(f"  POST-7: TP1=+{self.tp1_pct*100:.0f}%({self.tp1_sell_ratio*100:.0f}%) TP2=+{self.tp2_pct*100:.0f}%({self.tp2_sell_ratio*100:.0f}%) TP3=trail-{self.tp3_trail_off_pct*100:.0f}%")
 
         print()
         print(f"  총 자산: {total_krw:,.0f}")
@@ -989,10 +1130,12 @@ class LongTrackStrategy:
         can_buy, reason, remaining = self.state_manager.can_buy(symbol, int(self.cooldown_hours))
         print(f"  쿨다운: {reason}")
 
-        # P1-596: 포지션 상태
+        # POST-7: 포지션 상태 (TP 단계 포함)
         state = long_position_state.load_position()
         if state:
-            print(f"  포지션: OPEN symbol={state.get('symbol')} qty={state.get('quantity', 0):.8f}")
+            tp_stage = long_position_state.get_tp_stage()
+            tp3_armed = state.get("tp3_trailing_armed", False)
+            print(f"  포지션: OPEN symbol={state.get('symbol')} qty={state.get('quantity', 0):.8f} tp_stage={tp_stage} tp3_armed={tp3_armed}")
         else:
             print(f"  포지션: NONE")
 

@@ -1,0 +1,183 @@
+# Tag: core
+# Path: /Users/hodduk/Documents/git/coinet/src/analysis/technical_indicators.py
+
+"""
+POST-7: 기술적 지표 모듈
+
+LONG 진입 판단용 볼린저밴드, 200일 MA 계산.
+ohlcv_cache를 활용하여 API 호출 최소화.
+"""
+
+from typing import Optional, Dict
+
+import numpy as np
+import pandas as pd
+
+from src.filters import ohlcv_cache
+
+
+def calculate_bollinger_bands(symbol: str, period: int = 20, std_dev: int = 2) -> Optional[Dict]:
+    """
+    볼린저밴드 계산
+
+    Args:
+        symbol: 심볼 (예: KRW-BTC)
+        period: 이동평균 기간 (기본 20)
+        std_dev: 표준편차 배수 (기본 2)
+
+    Returns:
+        dict: {upper, middle, lower, close} 또는 None
+    """
+    try:
+        count = max(period + 10, 30)
+        df = ohlcv_cache.get(symbol, "day", count=count)
+        if df is None or df.empty or len(df) < period:
+            print(f"[TECH_IND] BB 계산 실패: 데이터 부족 ({symbol}, need={period}, got={len(df) if df is not None else 0})")
+            return None
+
+        close = df['close']
+        middle = close.rolling(window=period).mean()
+        std = close.rolling(window=period).std(ddof=0)  # population std (classical BB)
+
+        upper = middle + std_dev * std
+        lower = middle - std_dev * std
+
+        latest_close = float(close.iloc[-1])
+        latest_upper = float(upper.iloc[-1])
+        latest_middle = float(middle.iloc[-1])
+        latest_lower = float(lower.iloc[-1])
+
+        return {
+            "upper": latest_upper,
+            "middle": latest_middle,
+            "lower": latest_lower,
+            "close": latest_close,
+        }
+    except Exception as e:
+        print(f"[TECH_IND] BB 계산 오류: {e}")
+        return None
+
+
+def calculate_200d_ma(symbol: str) -> Optional[Dict]:
+    """
+    200일 이동평균 계산
+
+    Args:
+        symbol: 심볼
+
+    Returns:
+        dict: {ma_200, close, above_ma} 또는 None
+    """
+    try:
+        df = ohlcv_cache.get(symbol, "day", count=220)
+        if df is None or df.empty or len(df) < 200:
+            print(f"[TECH_IND] 200MA 계산 실패: 데이터 부족 ({symbol}, need=200, got={len(df) if df is not None else 0})")
+            return None
+
+        close = df['close']
+        ma_200 = float(close.rolling(window=200).mean().iloc[-1])
+        latest_close = float(close.iloc[-1])
+
+        return {
+            "ma_200": ma_200,
+            "close": latest_close,
+            "above_ma": latest_close > ma_200,
+        }
+    except Exception as e:
+        print(f"[TECH_IND] 200MA 계산 오류: {e}")
+        return None
+
+
+def _calculate_rsi(prices: pd.Series, period: int = 14) -> pd.Series:
+    """RSI 계산 (long_track.py와 동일 로직)"""
+    delta = prices.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    rs = gain / loss.replace(0, np.nan)
+    rsi = 100 - (100 / (1 + rs))
+    return rsi.fillna(50)
+
+
+def get_long_entry_indicators(symbol: str) -> Optional[Dict]:
+    """
+    LONG 진입 판단용 통합 지표
+
+    RSI + BB + 200MA 를 한 번에 조회하여 confluence 여부 판단.
+
+    Args:
+        symbol: 심볼
+
+    Returns:
+        dict: {rsi, bb, ma_200, confluence} 또는 None
+    """
+    try:
+        # 200MA용 OHLCV (220일) - 가장 긴 데이터를 1회 호출
+        df = ohlcv_cache.get(symbol, "day", count=220)
+        if df is None or df.empty:
+            print(f"[TECH_IND] 통합 지표 조회 실패: 데이터 없음 ({symbol})")
+            return None
+
+        close = df['close']
+        latest_close = float(close.iloc[-1])
+
+        # RSI (14일)
+        rsi_series = _calculate_rsi(close, period=14)
+        rsi_value = float(rsi_series.iloc[-1])
+
+        # 최근 2일 RSI (DCA 중단 조건용)
+        rsi_prev = float(rsi_series.iloc[-2]) if len(rsi_series) >= 2 else None
+
+        # BB (20일)
+        bb_data = None
+        if len(df) >= 20:
+            bb_period = 20
+            middle = close.rolling(window=bb_period).mean()
+            std = close.rolling(window=bb_period).std(ddof=0)  # population std
+            bb_lower = float((middle - 2 * std).iloc[-1])
+            bb_upper = float((middle + 2 * std).iloc[-1])
+            bb_middle = float(middle.iloc[-1])
+            bb_data = {
+                "upper": bb_upper,
+                "middle": bb_middle,
+                "lower": bb_lower,
+                "close": latest_close,
+            }
+
+        # 200MA
+        ma_200_data = None
+        above_ma = None
+        if len(df) >= 200:
+            ma_200 = float(close.rolling(window=200).mean().iloc[-1])
+            above_ma = latest_close > ma_200
+            ma_200_data = {
+                "ma_200": ma_200,
+                "close": latest_close,
+                "above_ma": above_ma,
+            }
+
+        # Confluence 판단: BB 하단 ±2% 이내 + 200MA 위
+        near_bb_lower = False
+        if bb_data and bb_data["lower"] > 0:
+            distance_pct = abs(latest_close - bb_data["lower"]) / bb_data["lower"]
+            near_bb_lower = distance_pct <= 0.02
+
+        confluence = (
+            bb_data is not None
+            and ma_200_data is not None
+            and near_bb_lower
+            and above_ma
+        )
+
+        return {
+            "rsi": rsi_value,
+            "rsi_prev": rsi_prev,
+            "bb": bb_data,
+            "ma_200": ma_200_data,
+            "near_bb_lower": near_bb_lower,
+            "above_ma": above_ma,
+            "confluence": confluence,
+            "close": latest_close,
+        }
+    except Exception as e:
+        print(f"[TECH_IND] 통합 지표 조회 오류: {e}")
+        return None
