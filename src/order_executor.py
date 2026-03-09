@@ -369,6 +369,7 @@ class OrderExecutor:
                 exit_price=result.price,
                 quantity=result.quantity,
                 exit_reason=exit_reason,
+                sell_fee=fee,
             )
 
         # 3. 트랙별 상태 정리
@@ -602,6 +603,7 @@ class OrderExecutor:
             exit_price=fill_price,
             quantity=pos.quantity,
             exit_reason="limit_take_profit",
+            sell_fee=0,
         )
 
         # SHORT 청산 통계

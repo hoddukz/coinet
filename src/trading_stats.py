@@ -192,6 +192,7 @@ class TradingStats:
         exit_price: float,
         quantity: float,
         exit_reason: str,
+        sell_fee: float = 0,
     ):
         """
         거래 기록
@@ -202,8 +203,9 @@ class TradingStats:
             exit_price: 청산가
             quantity: 수량
             exit_reason: 청산 이유
+            sell_fee: 매도 수수료 (기본값 0, 하위호환)
         """
-        pnl = (exit_price - entry_price) * quantity
+        pnl = (exit_price - entry_price) * quantity - sell_fee
         pnl_pct = (exit_price - entry_price) / entry_price
 
         # 거래 기록 생성

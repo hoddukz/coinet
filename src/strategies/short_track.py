@@ -773,7 +773,7 @@ class ShortEngine:
         try:
             from src.state import short_guardrail_state
             guardrail_pass, guardrail_reason = short_guardrail_state.check_guardrails(
-                capital=self.order_krw * 5  # 추정 자본금 (order_krw * 5회분)
+                capital=float(os.getenv("INITIAL_BALANCE", "500000"))
             )
             if not guardrail_pass:
                 print(f"[SHORT_ENTRY] decision=SKIP reason=guardrail_{guardrail_reason}")

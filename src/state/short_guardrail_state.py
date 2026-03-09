@@ -131,6 +131,12 @@ def check_guardrails(capital: float = 10_000_000) -> Tuple[bool, str]:
             reason = f"sl_cooldown: {remaining:.1f}h remaining (consecutive_sl={consecutive_sl})"
             print(f"[SHORT_GUARDRAIL] BLOCKED {reason}")
             return False, reason
+        else:
+            # 쿨다운 만료 → consecutive_sl 리셋
+            state["consecutive_sl"] = 0
+            state["sl_cooldown_until"] = None
+            _save_state(state)
+            print(f"[SHORT_GUARDRAIL] SL_COOLDOWN_EXPIRED consecutive_sl reset")
 
     # 4) 일일 거래 수 한도 체크
     daily_trades = state.get("daily_trades", {}).get(today, 0)
@@ -173,7 +179,7 @@ def record_trade_result(
         state["weekly_pnl"] = {}
     state["weekly_pnl"][week] = state["weekly_pnl"].get(week, 0) + pnl
 
-    # 일일 거래 수 증가
+    # 일일 거래 수 증가 (유일한 카운팅 경로 — 진입 시가 아닌 청산 시 기록)
     if "daily_trades" not in state:
         state["daily_trades"] = {}
     state["daily_trades"][today] = state["daily_trades"].get(today, 0) + 1
@@ -200,24 +206,6 @@ def record_trade_result(
 
     return state
 
-
-def record_entry() -> bool:
-    """
-    진입 기록 (거래 수 카운트용, 진입 직후 호출)
-
-    Returns:
-        bool: 성공 여부
-    """
-    state = _load_state()
-    today = _get_today_key()
-
-    if "daily_trades" not in state:
-        state["daily_trades"] = {}
-    state["daily_trades"][today] = state["daily_trades"].get(today, 0) + 1
-
-    _save_state(state)
-    print(f"[SHORT_GUARDRAIL] ENTRY_RECORDED trades_today={state['daily_trades'][today]}")
-    return True
 
 
 def get_status() -> dict:

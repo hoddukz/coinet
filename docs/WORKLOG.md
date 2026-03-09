@@ -927,114 +927,6 @@ LONG_BUY_COOLDOWN_HOURS=24
 
 ---
 
-### 2026-01-20
-
-#### 세션 1: LONG_TRACK MVP 구현 착수
-
-**디렉토리 구조 정리**
-- **문제**: `coinet/coinet/...` 중첩 구조로 인한 혼란
-- **해결**: coinet/ 내용을 루트로 이동, 중복 파일 삭제
-- 커밋: 760affe
-- 상태: ✅ 완료
-
-**LONG_TRACK MVP 설계 검토**
-- SHORT: BTC 단일 심볼, 엔진 안정
-- LONG: 미구현 → MVP 구현 착수
-- 배포 원칙: 기본값 OFF → 실거래 영향 0
-- 상태: 설계 완료
-
-**P1-522~P1-525: LONG_TRACK MVP 구현**
-- P1-522: allocator.py + exposure.py (자금/노출 계산)
-- P1-523: long_track.py + long_state.json (트리거 + 상태)
-- P1-524: main.py 통합 + dry-run 테스트
-- P1-525: LIVE 전환
-- 상태: MVP 코어 완료, 후속 작업 진행
-
-**예산 산출 조사**
-- 3:4:3 자금 배분 공식 확정
-- LONG 트랙 예산: `total_krw × 0.30 - long_exposure`
-- 최소 주문금액 방어 로직 추가
-
-#### 세션 2: SYNC 안정화 + LONG 익절 + 샌드박스
-
-**P1-527/P1-532: DRY_RUN 모드 일관성**
-- 문제: LIVE 컨테이너에서 DRY_RUN=true가 중복 주입
-- 해결: temp env 파일에서 DRY_RUN 라인 필터링
-- 커밋: 7e82926
-- 상태: ✅ 완료
-
-**P1-528: SYNC 안정성 강화**
-- 미추적 포지션 감지 시 LONG 상태 확인 로직 추가
-- long_state.json에 해당 심볼 기록이 있으면 SYNC OK 처리
-- "LONG 상태 존재 - 거래소 잔고 인정" 로그 출력
-- 커밋: d0877f4 (R01)
-- 상태: ✅ 완료
-
-**P1-529: LONG 실매수 체결 시 PositionManager 등록**
-- LONG 매수 체결 시 포지션 자동 등록
-- position_type="LONG" 필드 추가
-- 커밋: e86f3f6
-- 상태: ✅ 완료
-
-**P1-531: Telegram HTML 파싱 오류 제거**
-- 특수문자(<, >, &)로 인한 HTML 파싱 에러 해결
-- parse_mode를 HTML에서 plain text로 전환
-- 커밋: 7e82926
-- 상태: ✅ 완료
-
-**P1-533/R01: LIVE exec 단발 실행 시 LONG 주문 금지**
-- ALLOW_LONG_LIVE_EXEC 환경변수 가드 추가
-- R00: 초기 설계 (컨테이너 레벨 ENV → 설계 결함)
-- R01: 명령 레벨로 수정 (`ALLOW_LONG_LIVE_EXEC=yes python main.py`)
-- 커밋: 669af84
-- 상태: ✅ 완료
-
-**P1-534: LONG 전략 설정 요약 출력**
-- run.sh 시작 시 LONG 설정값 표시
-- 위험 설정 경고 (쿨다운 < 6시간)
-- 커밋: (P1-533과 동일 커밋)
-- 상태: ✅ 완료
-
-**P1-535/R01: LONG 익절(Take Profit) MVP**
-- LONG_TAKE_PROFIT_RATE 환경변수 추가 (기본값 0.20 = 20%)
-- check_take_profit() 메서드 구현
-- ExitReason.TAKE_PROFIT enum 추가
-- R01: 스코프 잠금 - LONG 포지션에만 익절 적용
-  - Position 데이터클래스에 position_type 필드 추가
-  - is_long 프로퍼티 추가
-- 커밋: 19d4570
-- 상태: ✅ 완료
-
-**P1-536: Balance Sandbox Hook**
-- 실거래 없이 포지션/잔고 케이스 재현용 샌드박스
-- src/utils/sandbox.py 신규 생성
-- 환경변수: BALANCE_SANDBOX, SANDBOX_SYMBOL, SANDBOX_QTY, SANDBOX_PRICE
-- trader.py에 샌드박스 오버라이드 + 주문 차단 로직 추가
-- 커밋: 7b95dfd
-- 상태: ✅ 완료
-
-**P1-537: 샌드박스 테스트 러너**
-- scripts/run_sandbox_tests.sh 신규 생성
-- 표준 TC 5개 1커맨드 실행 + 결과 요약 출력
-  - TC-1: SANDBOX ON 표시
-  - TC-2: SYNC 미추적 포지션 → HALT
-  - TC-3: SYNC long_state 존재 → OK
-  - TC-4: SYNC 유령 포지션 → HALT
-  - TC-5: TAKE_PROFIT 스코프 잠금 (SHORT 미발동)
-- 데이터 백업/복원 메커니즘 포함
-- 커밋: 7b95dfd
-- 상태: ✅ 완료 (Docker exec 수정은 후속)
-
-#### 오늘 작업 성격 요약
-- ✅ LONG_TRACK MVP 코어 구현 완료
-- ✅ SYNC 안정성 강화 (LONG 상태 인식)
-- ✅ LONG 익절 로직 추가 (스코프 잠금)
-- ✅ 테스트 인프라 구축 (Balance Sandbox + Test Runner)
-- ❌ 전략/정책 변경: LONG 트랙 활성화 (LONG_TRACK_ENABLED=true 시)
-
-> LONG_TRACK MVP가 코드로 완성되었다. 기본값 OFF 상태로 배포되어 기존 SHORT 운영에 영향 없음.
-> 샌드박스와 테스트 러너로 회귀 테스트 인프라 구축 완료.
-
 ### 2026-01-21
 
 #### P1-538: 최소주문금액 환경변수화 (BUY/SELL 분리)
@@ -1150,6 +1042,133 @@ LONG_BUY_COOLDOWN_HOURS=24
 > 기본값 OFF 상태로 배포되어 기존 KRW-BTC 운영에 영향 없음.
 > LIVE에서 ON 시 즉시 멀티심볼 스캔 동작.
 
+### 2026-01-20
+
+#### 세션 1: LONG_TRACK MVP 구현 착수
+
+**디렉토리 구조 정리**
+- **문제**: `coinet/coinet/...` 중첩 구조로 인한 혼란
+- **해결**: coinet/ 내용을 루트로 이동, 중복 파일 삭제
+- 커밋: 760affe
+- 상태: ✅ 완료
+
+**LONG_TRACK MVP 설계 검토**
+- SHORT: BTC 단일 심볼, 엔진 안정
+- LONG: 미구현 → MVP 구현 착수
+- 배포 원칙: 기본값 OFF → 실거래 영향 0
+- 상태: 설계 완료
+
+**P1-522~P1-525: LONG_TRACK MVP 구현**
+- P1-522: allocator.py + exposure.py (자금/노출 계산)
+- P1-523: long_track.py + long_state.json (트리거 + 상태)
+- P1-524: main.py 통합 + dry-run 테스트
+- P1-525: LIVE 전환
+- 상태: MVP 코어 완료, 후속 작업 진행
+
+**예산 산출 조사**
+- 3:4:3 자금 배분 공식 확정
+- LONG 트랙 예산: `total_krw × 0.30 - long_exposure`
+- 최소 주문금액 방어 로직 추가
+
+#### 세션 2: SYNC 안정화 + LONG 익절 + 샌드박스
+
+**P1-527/P1-532: DRY_RUN 모드 일관성**
+- 문제: LIVE 컨테이너에서 DRY_RUN=true가 중복 주입
+- 해결: temp env 파일에서 DRY_RUN 라인 필터링
+- 커밋: 7e82926
+- 상태: ✅ 완료
+
+**P1-528: SYNC 안정성 강화**
+- 미추적 포지션 감지 시 LONG 상태 확인 로직 추가
+- long_state.json에 해당 심볼 기록이 있으면 SYNC OK 처리
+- "LONG 상태 존재 - 거래소 잔고 인정" 로그 출력
+- 커밋: d0877f4 (R01)
+- 상태: ✅ 완료
+
+**P1-529: LONG 실매수 체결 시 PositionManager 등록**
+- LONG 매수 체결 시 포지션 자동 등록
+- position_type="LONG" 필드 추가
+- 커밋: e86f3f6
+- 상태: ✅ 완료
+
+**P1-531: Telegram HTML 파싱 오류 제거**
+- 특수문자(<, >, &)로 인한 HTML 파싱 에러 해결
+- parse_mode를 HTML에서 plain text로 전환
+- 커밋: 7e82926
+- 상태: ✅ 완료
+
+**P1-533/R01: LIVE exec 단발 실행 시 LONG 주문 금지**
+- ALLOW_LONG_LIVE_EXEC 환경변수 가드 추가
+- R00: 초기 설계 (컨테이너 레벨 ENV → 설계 결함)
+- R01: 명령 레벨로 수정 (`ALLOW_LONG_LIVE_EXEC=yes python main.py`)
+- 커밋: 669af84
+- 상태: ✅ 완료
+
+**P1-534: LONG 전략 설정 요약 출력**
+- run.sh 시작 시 LONG 설정값 표시
+- 위험 설정 경고 (쿨다운 < 6시간)
+- 커밋: (P1-533과 동일 커밋)
+- 상태: ✅ 완료
+
+**P1-535/R01: LONG 익절(Take Profit) MVP**
+- LONG_TAKE_PROFIT_RATE 환경변수 추가 (기본값 0.20 = 20%)
+- check_take_profit() 메서드 구현
+- ExitReason.TAKE_PROFIT enum 추가
+- R01: 스코프 잠금 - LONG 포지션에만 익절 적용
+  - Position 데이터클래스에 position_type 필드 추가
+  - is_long 프로퍼티 추가
+- 커밋: 19d4570
+- 상태: ✅ 완료
+
+**P1-536: Balance Sandbox Hook**
+- 실거래 없이 포지션/잔고 케이스 재현용 샌드박스
+- src/utils/sandbox.py 신규 생성
+- 환경변수: BALANCE_SANDBOX, SANDBOX_SYMBOL, SANDBOX_QTY, SANDBOX_PRICE
+- trader.py에 샌드박스 오버라이드 + 주문 차단 로직 추가
+- 커밋: 7b95dfd
+- 상태: ✅ 완료
+
+**P1-537: 샌드박스 테스트 러너**
+- scripts/run_sandbox_tests.sh 신규 생성
+- 표준 TC 5개 1커맨드 실행 + 결과 요약 출력
+  - TC-1: SANDBOX ON 표시
+  - TC-2: SYNC 미추적 포지션 → HALT
+  - TC-3: SYNC long_state 존재 → OK
+  - TC-4: SYNC 유령 포지션 → HALT
+  - TC-5: TAKE_PROFIT 스코프 잠금 (SHORT 미발동)
+- 데이터 백업/복원 메커니즘 포함
+- 커밋: 7b95dfd
+- 상태: ✅ 완료 (Docker exec 수정은 후속)
+
+#### 오늘 작업 성격 요약
+- ✅ LONG_TRACK MVP 코어 구현 완료
+- ✅ SYNC 안정성 강화 (LONG 상태 인식)
+- ✅ LONG 익절 로직 추가 (스코프 잠금)
+- ✅ 테스트 인프라 구축 (Balance Sandbox + Test Runner)
+- ❌ 전략/정책 변경: LONG 트랙 활성화 (LONG_TRACK_ENABLED=true 시)
+
+> LONG_TRACK MVP가 코드로 완성되었다. 기본값 OFF 상태로 배포되어 기존 SHORT 운영에 영향 없음.
+> 샌드박스와 테스트 러너로 회귀 테스트 인프라 구축 완료.
+
+### 2026-01-19
+
+#### P1-520 관측 자동화 스크립트 안정화
+- **R01-02**: `grep -c` 0매칭 시 `0\n0` 중복 출력 버그 수정
+- **R01-03**: `umask 022` 추가로 root cron 실행 시 파일 권한 644 보장
+- **R01-04**: Last 24h 뉴스 차단 이벤트 정확 계산 (python3)
+- 크론 등록: 4시간 단위 (`0 */4 * * *`)
+- 4시간 크론 정상 동작 확인 (스냅샷 누적 중)
+
+#### 현재 BUY 0 상태 분석 결과
+- 시장 하락 추세(TREND_DOWN) 100%
+- 뉴스 차단 및 시스템 폴백 영향 없음
+- 정책/로직 변경 없이 관측 유지 결정
+
+#### 결론
+- 지금은 의도적으로 아무것도 바꾸지 않는 단계
+- 관측 자동화 완료 → 데이터 축적 대기
+- **현재 상태: "사면 안 되는 장에서 정확히 안 사고 있는 상태"**
+
 ### 2026-01-18
 
 #### P1-517: Gemini API Key 쿨타임 파라미터화 + 파싱 방어 (P1-515 기반)
@@ -1242,25 +1261,6 @@ LONG_BUY_COOLDOWN_HOURS=24
 > 현재는 전략이 정상 동작 중이며, 다음 판단은 시간과 데이터에 맡기는 단계다.
 
 **현재 coinet 상태: "사면 안 되는 장에서 정확히 안 사고 있는 상태"**
-
-### 2026-01-19
-
-#### P1-520 관측 자동화 스크립트 안정화
-- **R01-02**: `grep -c` 0매칭 시 `0\n0` 중복 출력 버그 수정
-- **R01-03**: `umask 022` 추가로 root cron 실행 시 파일 권한 644 보장
-- **R01-04**: Last 24h 뉴스 차단 이벤트 정확 계산 (python3)
-- 크론 등록: 4시간 단위 (`0 */4 * * *`)
-- 4시간 크론 정상 동작 확인 (스냅샷 누적 중)
-
-#### 현재 BUY 0 상태 분석 결과
-- 시장 하락 추세(TREND_DOWN) 100%
-- 뉴스 차단 및 시스템 폴백 영향 없음
-- 정책/로직 변경 없이 관측 유지 결정
-
-#### 결론
-- 지금은 의도적으로 아무것도 바꾸지 않는 단계
-- 관측 자동화 완료 → 데이터 축적 대기
-- **현재 상태: "사면 안 되는 장에서 정확히 안 사고 있는 상태"**
 
 #### 다음 판단 트리거
 - BUY 발생
@@ -1374,7 +1374,7 @@ LONG_BUY_COOLDOWN_HOURS=24
 - P0 패치 완료 및 P1-107 live test 설정
 - Dockerfile 주기 실행 추가 (10분 간격)
 
-### 2025-01-09
+### 2026-01-09
 - **P1-107**: 소액 실전 운용 플랜 설정 (운영 체크리스트/중단 기준)
   - config.py: LIVE_TEST_PARAMS 추가 (max_buy_krw=20,000원, min_order_krw=5,000원)
   - main.py: 매수 금액 클램프 로직 추가
@@ -1421,7 +1421,7 @@ LONG_BUY_COOLDOWN_HOURS=24
   - 문서: `docs/LOGIC_REVIEW_PROMPT.md`
   - 상태: 완료
 
-### 2024-12-30
+### 2025-12-30
 - 드라이런 통합 테스트 (BTC/ETH 매수, 익절/손절 확인)
 - BudgetManager 방화벽 구현 (숏 트랙 40% 제한)
 - 포트폴리오 4:3:3 구조 확정 (숏 40% + 롱 30% + 예비금 30%)
@@ -1526,15 +1526,15 @@ RESERVE = 30%      # 현금
 | 2026-01-13 | P1-503 | LIVE 운용 관측 가시성 강화 | d4dcaf1 |
 | 2026-01-12 | P1-402 | DB empty fallback OHLCV 저장 (구 P1-502) | 64af96e |
 | 2026-01-12 | P1-101 | LIVE_CONFIRM 환경변수 지원 (구 P1-501) | b2ae2bc |
-| 2025-01-09 | P1-107 | 소액 실전 운용 플랜 설정 | - |
-| 2025-01-09 | P0-306 | AI 분석 실패 시 HOLD 폴백 (구 P0-106) | - |
-| 2025-01-09 | P0-305 | 지표 NaN/inf 방어 (구 P0-105) | - |
-| 2025-01-09 | P0-204 | 트레일링 스탑 SSOT 정립 (구 P0-104) | - |
-| 2025-01-09 | P0-203 | 중복 매수 방지 구현 (구 P0-103) | - |
-| 2025-01-09 | P0-202 | 포지션/잔고 동기화 (구 P0-102) | - |
-| 2025-01-09 | P0-201 | 체결가 기반 포지션 기록 (구 P0-101) | - |
-| 2024-12-30 | - | 드라이런 통합 테스트 완료 | - |
-| 2024-12-30 | - | BudgetManager 방화벽 구현 | - |
-| 2024-12-30 | - | 포트폴리오 4:3:3 구조 확정 | - |
-| 2024-12-30 | - | 백테스트 완료 | - |
-| 2024-12-29 | - | 첫 커밋 | - |
+| 2026-01-09 | P1-107 | 소액 실전 운용 플랜 설정 | - |
+| 2026-01-09 | P0-306 | AI 분석 실패 시 HOLD 폴백 (구 P0-106) | - |
+| 2026-01-09 | P0-305 | 지표 NaN/inf 방어 (구 P0-105) | - |
+| 2026-01-09 | P0-204 | 트레일링 스탑 SSOT 정립 (구 P0-104) | - |
+| 2026-01-09 | P0-203 | 중복 매수 방지 구현 (구 P0-103) | - |
+| 2026-01-09 | P0-202 | 포지션/잔고 동기화 (구 P0-102) | - |
+| 2026-01-09 | P0-201 | 체결가 기반 포지션 기록 (구 P0-101) | - |
+| 2025-12-30 | - | 드라이런 통합 테스트 완료 | - |
+| 2025-12-30 | - | BudgetManager 방화벽 구현 | - |
+| 2025-12-30 | - | 포트폴리오 4:3:3 구조 확정 | - |
+| 2025-12-30 | - | 백테스트 완료 | - |
+| 2025-12-29 | - | 첫 커밋 | - |
