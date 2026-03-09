@@ -103,7 +103,13 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 - [ ] **POST-4** AppConfig 싱글톤 핫리로드 없음 — `app_config.py` 🟢
 - [x] **POST-5** LONG RSI 1D 데이터 조회 재시도 — `long_track.py` ✅ (3회 재시도 + 1초 간격)
 - [x] **POST-6** LONG 환경변수 우선 적용 — `long_track.py` ✅ (env var가 기본값 45와 다르면 dynamic_config 무시)
-- [ ] **POST-7** LONG 2단계 트리거 구조 재설계 — `long_track.py` 🟡 (보류: LONG 비활성 상태, 나중에 설계)
+- [ ] **POST-7** LONG 전략 전면 재설계 — `long_track.py`, `long_rsi_state.py` 🟡 (설계 확정 2026-03-09, Phase 테스트 종료 후 구현)
+  - **진입**: 일봉 RSI ≤ 45 + BB 하단 ±2% + 200일 MA 위 → 세 조건 충족 시 즉시 1차 40% 진입 (ARMED 로직 제거)
+  - **DCA**: 2차 1차진입가 -2% → 30% / 3차 1차진입가 -4% → 30%
+  - **DCA 중단 조건**: ① RSI ≤ 30 2캔들 연속 ② 평균단가 기준 손실 -15% 초과 ③ 1차 진입 후 7일 내 평단 +3% 반등 실패 ④ 급락 뉴스/이벤트 감지 (보조)
+  - **익절**: 평단 +10% → 30% / 평단 +20% → 30% / 잔여 40% → RSI ≥ 70 도달 시 trailing arm → 고점 대비 -5% 이탈 시 청산
+  - **손절**: 평균단가 기준 -15% → 전량 청산
+  - **후속 개선 후보**: ATR 기반 DCA 간격, BB 정확 접촉/이탈 복귀 조건
 - [x] **POST-8** 스캐너 low_quality_count 보존 — `short_scan_state.py` ✅ (같은 심볼 재선택 시 count 유지, 심볼 변경 시 리셋)
 - [x] **POST-9** CYCLE_SUMMARY selected_by 업데이트 — `main.py` ✅ (4곳 모두 cycle_source 반영)
 - [ ] **POST-10** GENERAL 트랙 리팩토링 — `general_cycle.py`, `short_cycle.py` 🟡 (진입 가드 체크를 short_cycle.py 진입 직전으로 이관, 레거시 BUY/SELL 핸들러 제거, 뉴스필터/사이클요약/일일요약은 유지)
@@ -132,9 +138,7 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 - [ ] rsi_slope 계산 로직 추가 (ohlcv_cache 연동)
 - [ ] LIVE 데이터 20~30건 축적 후 Phase 4 분석 시작
 - [ ] expected_gain_pct가 AI에서 None 반환 시 대응 (현재 BUY 시에만 제공됨)
-- [ ] **LONG 분할매수/분할익절 전략 설계 검토** — 설계문서: `docs/work_order/P3-LONG-DCA-TP.md`
-  - DCA 활성화 + Scaled TP 구현 전 설계 리뷰 필요
-  - 기존 DCA 프레임워크: `src/strategies/long_track.py` (162-169줄, LONG_DCA_ENABLED=false)
+- [x] **LONG 분할매수/분할익절 전략 설계 검토** ✅ → POST-7로 이관 (설계 확정 2026-03-09)
 
 ## 참고: Ross Cameron RSI 전략 메모 (2026-03-09)
 > RSI를 직접 진입 신호가 아닌 **필터**로만 사용하는 접근법
