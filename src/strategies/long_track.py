@@ -26,6 +26,7 @@ LONG Track 전략 (P1-526 + P1-596)
 """
 
 import os
+import time
 from typing import Optional, Dict, Any, Tuple
 from dataclasses import dataclass
 from enum import Enum
@@ -321,14 +322,20 @@ class LongTrackStrategy:
             tuple: (rsi_1d: float|None, change_24h_pct: float|None)
         """
         try:
-            df = pyupbit.get_ohlcv(
-                ticker=symbol,
-                interval="day",
-                count=30,
-            )
+            df = None
+            for attempt in range(3):
+                df = pyupbit.get_ohlcv(
+                    ticker=symbol,
+                    interval="day",
+                    count=30,
+                )
+                if df is not None and not df.empty:
+                    break
+                if attempt < 2:
+                    time.sleep(1)
 
             if df is None or df.empty:
-                print(f"[LONG] RSI 1D 조회 실패: 데이터 없음 ({symbol})")
+                print(f"[LONG] RSI 1D 조회 실패: 데이터 없음 ({symbol}, 3회 재시도)")
                 return None, None
 
             # RSI 계산
@@ -393,7 +400,12 @@ class LongTrackStrategy:
         regime_volatility = self._dynamic_config.get("volatility", 0) * 100
 
         # 동적 설정값 추출
-        dynamic_rsi_threshold = self._dynamic_config.get("rsi_buy_threshold", self.rsi_threshold)
+        # POST-6: env var가 명시적으로 설정된 경우 (기본값 45와 다르면) env var 우선
+        _env_rsi = self.rsi_threshold  # __init__에서 LONG_BUY_RSI_THRESHOLD 파싱
+        if _env_rsi != 45:  # 기본값이 아닌 명시적 설정
+            dynamic_rsi_threshold = _env_rsi
+        else:
+            dynamic_rsi_threshold = self._dynamic_config.get("rsi_buy_threshold", self.rsi_threshold)
         dynamic_min_confidence = self._dynamic_config.get("min_confidence", self.entry_min_ai_conf)
         dynamic_filter_skip = self._dynamic_config.get("filter_skip", False)
         dynamic_trend_filter_strict = self._dynamic_config.get("trend_filter_strict", True)

@@ -179,19 +179,6 @@ class OrderExecutor:
         except Exception as e:
             print(f"[OrderExecutor][{track}][WARN] multi_position record failed: {e}")
 
-        # 6. position_history 기록 (모든 트랙)
-        try:
-            from src.state.position_history import record_entry
-            record_entry(
-                track=effective_track,
-                symbol=symbol,
-                entry_price=result.price,
-                quantity=result.quantity,
-                entry_reason=entry_reason,
-            )
-        except Exception as e:
-            print(f"[OrderExecutor][{track}][WARN] position_history record failed: {e}")
-
         # 7. SHORT 통계 기록
         if track == "SHORT":
             self.trading_stats.record_short_entry()

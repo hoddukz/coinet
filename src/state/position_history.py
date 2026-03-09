@@ -121,33 +121,3 @@ def get_history_count() -> int:
     """현재 히스토리 건수 반환"""
     records = load_history(limit=0)
     return len(records)
-
-
-def record_entry(track: str, symbol: str, entry_price: float, quantity: float, entry_reason: str = "") -> bool:
-    """
-    매수(진입) 기록 추가
-
-    Args:
-        track: "LONG" | "SHORT"
-        symbol: "KRW-ETH"
-        entry_price: 진입가
-        quantity: 수량
-        entry_reason: 진입 사유
-
-    Returns:
-        bool: 성공 여부
-    """
-    record = {
-        "action": "BUY",
-        "track": track,
-        "symbol": symbol,
-        "entry_price": entry_price,
-        "quantity": quantity,
-        "entry_time": datetime.now().isoformat(),
-        "entry_reason": entry_reason,
-        "exit_price": 0,
-        "exit_time": "",
-        "exit_reason": "",
-        "pnl_pct": 0,
-    }
-    return append_history(record)

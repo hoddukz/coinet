@@ -11,7 +11,7 @@
 ## 오류/수정사항 (리팩토링 시 수정)
 
 ### 리포트/통계 버그
-- [ ] **PnL 수수료 미반영** — `pnl = (exit - entry) * qty`로 가격 차이만 계산. 매수/매도 수수료 미포함. 본전 거래(매수가=매도가)가 PnL=0 → "승"으로 잡힘 (실제로는 수수료만큼 손실)
+- [x] **PnL 수수료 반영** — `trading_stats.record_trade()`에 `sell_fee` 파라미터 추가, `order_executor`에서 매도 수수료 전달 ✅
 - [ ] **일일 손익 vs 총 자산 불일치** — 일일 손익은 실현(매도 완료)만 집계, 총 자산은 미실현(보유 코인 평가) 포함. "1승 +0원인데 총 자산 감소" 같은 혼동 유발
 - [ ] **PnL=0 승/패 분류** — `pnl >= 0`이면 무조건 승. 본전(0원)도 승 처리됨. 무승부 분리 또는 수수료 반영 후 재판정 필요
 
@@ -97,19 +97,19 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 - [x] **NOW-4** DIVERSIFY entry_meta null → 빈 dict 기본값 — `src/order_executor.py` ✅
 
 ### ⏳ POST — 테스트 종료 후 처리 (동작 변경 수반)
-- [ ] **POST-1** record_entry + record_trade_result 이중 카운팅 — `short_guardrail_state.py` 🔴 (진입 1건 = daily_trades +2)
-- [ ] **POST-2** capital 추정값 오류 (order_krw * 5) — `short_track.py:781` 🔴 (손실한도 10배 왜곡)
-- [ ] **POST-3** consecutive_sl 날짜 자동 리셋 없음 — `short_guardrail_state.py` 🔴 (phase2/5 실제 발동 중: 전날 SL+오늘 SL=2연속 → 24h 쿨다운으로 테스트 중단. 테스트 중 수정 검토)
+- [x] **POST-1** guardrail record_entry 데드코드 제거 — `short_guardrail_state.py` ✅ (실제 이중카운팅 아님, 호출부 없는 데드코드 → 삭제)
+- [x] **POST-2** capital 추정값 오류 (order_krw * 5) — `short_track.py` ✅ (`INITIAL_BALANCE` env var 사용으로 수정)
+- [x] **POST-3** consecutive_sl 쿨다운 만료 시 자동 리셋 — `short_guardrail_state.py` ✅ (쿨다운 만료 감지 → consecutive_sl=0 리셋)
 - [ ] **POST-4** AppConfig 싱글톤 핫리로드 없음 — `app_config.py` 🟢
-- [ ] **POST-5** LONG RSI 1D 데이터 조회 실패 — `long_track.py` 🔴 (1일봉 조회 자체가 깨져서 매번 실패)
-- [ ] **POST-6** LONG 환경변수 미적용 — `long_track.py` 🔴 (LONG_BUY_RSI_THRESHOLD=90 설정해도 dynamic_config가 35로 오버라이드)
+- [x] **POST-5** LONG RSI 1D 데이터 조회 재시도 — `long_track.py` ✅ (3회 재시도 + 1초 간격)
+- [x] **POST-6** LONG 환경변수 우선 적용 — `long_track.py` ✅ (env var가 기본값 45와 다르면 dynamic_config 무시)
 - [ ] **POST-7** LONG 2단계 트리거 구조 재설계 — `long_track.py` 🟡 (RSI≤35→ARMED→돌파 대기, BTC 1일봉 RSI 35 이하는 연 2~3회 → 진입 기회 극히 희소)
 - [ ] **POST-8** 스캐너 low_quality_count 누적 안 됨 — `short_scan_state.py` 🟡 (set_selected_symbol()에서 기존 low_quality_count 미전달 → 매번 0 초기화 → P1-616 심볼 강제 교체 threshold=2 절대 트리거 안 됨)
 - [ ] **POST-9** CYCLE_SUMMARY selected_by=cli 로깅 오류 — `main.py` 🟢 (select_trading_symbol() 반환 후 cycle_summary["selected_by"] 업데이트 누락, 통계 오해 소지)
 - [ ] **POST-10** GENERAL 트랙 리팩토링 — `general_cycle.py`, `short_cycle.py` 🟡 (진입 가드 체크를 short_cycle.py 진입 직전으로 이관, 레거시 BUY/SELL 핸들러 제거, 뉴스필터/사이클요약/일일요약은 유지)
 
 ### 🚀 LIVE — 나스 실거래 배포 전 필수
-- [ ] **LIVE-1** POST-1, POST-2 선행 처리 🔴
+- [x] **LIVE-1** POST-1, POST-2 선행 처리 ✅ (POST-1,2,3,5,6 모두 완료)
 - [ ] **LIVE-2** NOW-1 (WAL) 나스 볼륨 마운트 환경 검증 🔴
 - [ ] **LIVE-3** Groq 유료 전환 여부 결정 🟡
 - [ ] **LIVE-4** dedup 파일 기반 저장 (현재 메모리 기반 → 재시작 시 중복 알림) 🟡
@@ -144,6 +144,21 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ---
 
 ## 완료된 작업
+
+### 2026-03-09 - POST 긴급수정 일괄 처리 + MCP Phase 판정
+- [x] **POST-1** `short_guardrail_state.py` — `record_entry()` 데드코드 삭제 (호출부 없음 확인)
+- [x] **POST-2** `short_track.py` — 가드레일 capital을 `INITIAL_BALANCE` env var로 수정 (기존 order_krw*5=50,000 → 500,000)
+- [x] **POST-3** `short_guardrail_state.py` — `check_guardrails()` 쿨다운 만료 시 `consecutive_sl=0` 자동 리셋 추가
+- [x] **POST-5** `long_track.py` — `get_rsi_and_change()` 3회 재시도 로직 추가 (1초 간격)
+- [x] **POST-6** `long_track.py` — env var(`LONG_BUY_RSI_THRESHOLD`)가 기본값(45)과 다르면 dynamic_config 무시
+- [x] **수수료** `trading_stats.py` — `record_trade()`에 `sell_fee` 파라미터 추가, PnL에서 매도 수수료 차감
+- [x] **수수료** `order_executor.py` — `execute_sell()` 호출 시 `sell_fee=fee` 전달
+- [x] **position_history** `order_executor.py` — BUY 시 불완전 `record_entry()` 호출 제거 (SELL 시 complete record만 기록)
+- [x] **position_history** `position_history.py` — `record_entry()` 함수 데드코드 삭제
+- [x] Phase 1,2 판정 (3/8) → 안정, 수익 → 컨테이너 내림
+- [x] Phase 3 판정 (3/9) → 안정, 수익 → 컨테이너 내림
+- [x] Phase 4,5 상태 확인 → SL 쿨다운 중, 판정일 대기 (4: 3/11, 5: 3/13)
+- [x] MCP phase1 컨테이너 재생성 → 수정 코드 DRY_RUN 테스트 시작
 
 ### 2026-03-06 - 코드 점검 이슈 (CC/NOW) 일괄 처리
 - [x] **CC-1** `src/news_filter.py` — 키워드 매칭 → AI 배치 분석 교체, fail-open 폴백
