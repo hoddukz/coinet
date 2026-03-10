@@ -29,18 +29,15 @@ LONG Track 전략 (P1-526 + P1-596 + POST-7)
 """
 
 import os
-import time
 from typing import Optional, Dict, Any, Tuple
 from dataclasses import dataclass
 from enum import Enum
 from datetime import datetime, timedelta
 
-import pyupbit
-
 from src.state.long_state import get_long_state_manager
 from src.state import long_position_state
 from src.analysis.volatility_regime import get_regime_manager  # Dynamic Regime
-from src.analysis.technical_indicators import get_long_entry_indicators, _calculate_rsi  # POST-7
+from src.analysis.technical_indicators import get_long_entry_indicators  # POST-7
 
 
 class LongAction(Enum):
@@ -68,6 +65,7 @@ class LongExitReason(Enum):
     MAX_HOLD = "max_hold_timeout"
     FORCE_EXIT = "force_exit_test"
     SIGNAL = "ai_signal"  # P1-606: AI SELL 시그널
+    BREAKEVEN = "breakeven_stop"  # POST-7: TP2 후 평단 이하 하락 청산
 
 
 @dataclass
@@ -351,60 +349,7 @@ class LongTrackStrategy:
         available = max(0, long_budget - long_exposure_krw)
         return available
 
-    def get_rsi_1d(self, symbol: str) -> Optional[float]:
-        """
-        1일봉 RSI 조회
 
-        Args:
-            symbol: 심볼 (예: KRW-BTC)
-
-        Returns:
-            float: RSI 값 (None이면 조회 실패)
-        """
-        rsi, _ = self.get_rsi_and_change(symbol)
-        return rsi
-
-    def get_rsi_and_change(self, symbol: str) -> tuple:
-        """
-        1일봉 RSI + 24h 변화율 동시 조회 (API 호출 1회)
-
-        Returns:
-            tuple: (rsi_1d: float|None, change_24h_pct: float|None)
-        """
-        try:
-            df = None
-            for attempt in range(3):
-                df = pyupbit.get_ohlcv(
-                    ticker=symbol,
-                    interval="day",
-                    count=30,
-                )
-                if df is not None and not df.empty:
-                    break
-                if attempt < 2:
-                    time.sleep(1)
-
-            if df is None or df.empty:
-                print(f"[LONG] RSI 1D 조회 실패: 데이터 없음 ({symbol}, 3회 재시도)")
-                return None, None
-
-            # RSI 계산
-            rsi = _calculate_rsi(df['close'], period=14)
-            latest_rsi = float(rsi.iloc[-1])
-
-            # 24h 변화율 (crash guard용)
-            change_24h = None
-            if len(df) >= 2:
-                prev_close = float(df.iloc[-2]["close"])
-                curr_close = float(df.iloc[-1]["close"])
-                if prev_close > 0:
-                    change_24h = (curr_close - prev_close) / prev_close
-
-            return latest_rsi, change_24h
-
-        except Exception as e:
-            print(f"[LONG] RSI/change 조회 실패: {e}")
-            return None, None
 
     def evaluate(
         self,
@@ -994,22 +939,6 @@ class LongTrackStrategy:
                 partial_sell_pct=self.tp2_sell_ratio,
             )
 
-        # Fix 4: TP2 완료 후 breakeven stop (TP3 trailing 미활성 상태에서 손익 0% 이하)
-        if tp_stage >= 2 and not tp3_trailing_armed and profit_pct <= 0:
-            print(f"[LONG_EXIT] Breakeven stop: TP2 done but profit={profit_pct*100:.2f}% <= 0%")
-            return LongExitDecision(
-                action=LongExitAction.SELL,
-                reason=LongExitReason.TP3,
-                reason_str=f"breakeven_stop (TP2 done, profit dropped to {profit_pct*100:.2f}%)",
-                symbol=symbol,
-                quantity=quantity,
-                entry_price=effective_price,
-                current_price=current_price,
-                profit_pct=profit_pct,
-                hold_minutes=hold_minutes,
-                partial_sell_pct=0,
-            )
-
         # 5. TP3 (RSI ≥ 70 → trailing arm → 고점 -5% → 잔여 전량)
         if tp_stage >= 2:
             if not tp3_trailing_armed:
@@ -1017,7 +946,7 @@ class LongTrackStrategy:
                 tp2_entry = next((h for h in tp_history if h.get("stage") == 2), None)
                 if tp2_entry:
                     try:
-                        tp2_time = datetime.fromisoformat(tp2_entry["time"])
+                        tp2_time = datetime.fromisoformat(tp2_entry["time"]).replace(tzinfo=None)
                         days = (datetime.now() - tp2_time).total_seconds() / 86400
                         if days >= self.tp3_max_wait_days:
                             print(f"[LONG_EXIT] TP3 timeout: {days:.1f} days since TP2, RSI never reached 70 → force exit")
@@ -1074,6 +1003,22 @@ class LongTrackStrategy:
                             hold_minutes=hold_minutes,
                             partial_sell_pct=0,  # 전량
                         )
+
+        # 5-1. Breakeven stop: TP2 완료 + TP3 미활성 + 평단 이하 → 잔여 청산
+        if tp_stage >= 2 and not tp3_trailing_armed and profit_pct <= 0:
+            print(f"[LONG_EXIT] Breakeven stop: TP2 done but profit={profit_pct*100:.2f}% <= 0%")
+            return LongExitDecision(
+                action=LongExitAction.SELL,
+                reason=LongExitReason.BREAKEVEN,
+                reason_str=f"breakeven_stop (TP2 done, profit dropped to {profit_pct*100:.2f}%)",
+                symbol=symbol,
+                quantity=quantity,
+                entry_price=effective_price,
+                current_price=current_price,
+                profit_pct=profit_pct,
+                hold_minutes=hold_minutes,
+                partial_sell_pct=0,
+            )
 
         # 6. AI SELL 시그널
         if ai_decision == "SELL" and ai_confidence >= self.exit_min_ai_conf:

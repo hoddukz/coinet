@@ -300,6 +300,7 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
                         price=long_sell_result.price,
                         quantity=long_sell_result.quantity,
                     )
+                    long_strategy.update_guardrail(exit_decision.profit_pct, is_sl=False)
                     print(f"\n[LONG_EXIT] TP{tp_stage} 부분 익절 완료 - 포지션 유지")
                     ctx.logger.log_cycle_end(f"LONG TP{tp_stage} partial ({exit_reason_str})")
                     return TrackResult(action=CycleResult.RETURN, reason=f"LONG TP{tp_stage} partial")
@@ -323,6 +324,8 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
                 )
 
                 if long_sell_result.success:
+                    is_sl = exit_decision.reason == LongExitReason.SL if exit_decision.reason else False
+                    long_strategy.update_guardrail(exit_decision.profit_pct, is_sl=is_sl)
                     print("\n[LONG_EXIT] 청산 완료 - 이번 사이클 종료")
                     ctx.logger.log_cycle_end(f"LONG EXIT ({exit_reason_str})")
                     return TrackResult(action=CycleResult.RETURN, reason=f"LONG EXIT ({exit_reason_str})")
