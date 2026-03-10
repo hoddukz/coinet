@@ -413,12 +413,9 @@ class LongTrackStrategy:
         regime_volatility = self._dynamic_config.get("volatility", 0) * 100
 
         # 동적 설정값 추출
-        # POST-6: env var가 명시적으로 설정된 경우 (기본값 45와 다르면) env var 우선
-        _env_rsi = self.rsi_threshold  # __init__에서 LONG_BUY_RSI_THRESHOLD 파싱
-        if _env_rsi != 45:  # 기본값이 아닌 명시적 설정
-            dynamic_rsi_threshold = _env_rsi
-        else:
-            dynamic_rsi_threshold = self._dynamic_config.get("rsi_buy_threshold", self.rsi_threshold)
+        # POST-7: 3조건 컨플루언스 진입이므로 regime RSI 조정 불필요
+        # env var(LONG_BUY_RSI_THRESHOLD) 값을 그대로 사용
+        dynamic_rsi_threshold = self.rsi_threshold
         dynamic_min_confidence = self._dynamic_config.get("min_confidence", self.entry_min_ai_conf)
         dynamic_filter_skip = self._dynamic_config.get("filter_skip", False)
         dynamic_trend_filter_strict = self._dynamic_config.get("trend_filter_strict", True)
@@ -964,6 +961,9 @@ class LongTrackStrategy:
             # RSI 체크 (ohlcv_cache 기반 통합 지표 사용)
             _tp3_ind = get_long_entry_indicators(symbol)
             rsi_1d = _tp3_ind.get("rsi") if _tp3_ind else None
+
+            if rsi_1d is None:
+                print(f"[LONG_EXIT][WARN] TP3 RSI fetch failed — trailing arm deferred")
 
             # TP3 trailing 활성화
             if not tp3_trailing_armed and rsi_1d is not None and rsi_1d >= 70:

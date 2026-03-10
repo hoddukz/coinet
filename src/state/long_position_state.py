@@ -394,10 +394,8 @@ def update_highest_price(new_high: float) -> bool:
             old_high = data.get("highest_price", 0)
             if new_high > old_high:
                 data["highest_price"] = new_high
-                data["last_update_at"] = datetime.now().isoformat()
-                with open(STATE_FILE, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2, ensure_ascii=False)
-                return True
+                return _save_raw(data)
+        return True
     except Exception as e:
         print(f"[LONG_STATE][ERROR] update_highest failed: {e}")
     return False
@@ -409,11 +407,10 @@ def set_trailing_active(active: bool = True) -> bool:
         data = load_position()
         if data:
             data["trailing_active"] = active
-            data["last_update_at"] = datetime.now().isoformat()
-            with open(STATE_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            print(f"[LONG_STATE] trailing_active={active}")
-            return True
+            result = _save_raw(data)
+            if result:
+                print(f"[LONG_STATE] trailing_active={active}")
+            return result
     except Exception as e:
         print(f"[LONG_STATE][ERROR] set_trailing_active failed: {e}")
     return False

@@ -269,6 +269,9 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
             if is_partial:
                 # POST-7: 부분 매도 (TP1, TP2)
                 partial_qty = _sell_qty * exit_decision.partial_sell_pct
+                if partial_qty <= 0:
+                    print(f"[LONG_EXIT][WARN] partial_qty=0, skip partial sell (qty={_sell_qty})")
+                    return TrackResult(action=CycleResult.CONTINUE, reason="partial_qty_zero")
                 print(f"[LONG_EXIT] partial sell: {exit_decision.partial_sell_pct*100:.0f}% = {partial_qty:.8f} of {_sell_qty:.8f}")
 
                 executor = OrderExecutor(ctx.trader, ctx.trading_stats, ctx.position_manager, ctx.notifier)
@@ -288,7 +291,10 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
                 if long_sell_result.success:
                     # 부분 익절 기록 (포지션 유지)
                     _tp_stage_map = {LongExitReason.TP1: 1, LongExitReason.TP2: 2}
-                    tp_stage = _tp_stage_map.get(exit_decision.reason, 1)
+                    tp_stage = _tp_stage_map.get(exit_decision.reason)
+                    if tp_stage is None:
+                        print(f"[LONG_EXIT][WARN] unexpected partial reason={exit_decision.reason}, defaulting stage=1")
+                        tp_stage = 1
                     long_position_state.record_partial_tp(
                         stage=tp_stage,
                         price=long_sell_result.price,
