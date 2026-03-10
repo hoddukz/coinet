@@ -58,24 +58,25 @@ def calculate_bollinger_bands(symbol: str, period: int = 20, std_dev: int = 2) -
         return None
 
 
-def calculate_200d_ma(symbol: str) -> Optional[Dict]:
+def calculate_200d_ma(symbol: str, period: int = 200) -> Optional[Dict]:
     """
     200일 이동평균 계산
 
     Args:
         symbol: 심볼
+        period: 이동평균 기간 (기본 200)
 
     Returns:
         dict: {ma_200, close, above_ma} 또는 None
     """
     try:
-        df = ohlcv_cache.get(symbol, "day", count=200)
-        if df is None or df.empty or len(df) < 200:
-            print(f"[TECH_IND] 200MA 계산 실패: 데이터 부족 ({symbol}, need=200, got={len(df) if df is not None else 0})")
+        df = ohlcv_cache.get(symbol, "day", count=period)
+        if df is None or df.empty or len(df) < period:
+            print(f"[TECH_IND] {period}MA 계산 실패: 데이터 부족 ({symbol}, need={period}, got={len(df) if df is not None else 0})")
             return None
 
         close = df['close']
-        ma_200 = float(close.rolling(window=200).mean().iloc[-1])
+        ma_200 = float(close.rolling(window=period).mean().iloc[-1])
         latest_close = float(close.iloc[-1])
 
         return {
@@ -84,7 +85,7 @@ def calculate_200d_ma(symbol: str) -> Optional[Dict]:
             "above_ma": latest_close > ma_200,
         }
     except Exception as e:
-        print(f"[TECH_IND] 200MA 계산 오류: {e}")
+        print(f"[TECH_IND] {period}MA 계산 오류: {e}")
         return None
 
 
@@ -98,21 +99,22 @@ def _calculate_rsi(prices: pd.Series, period: int = 14) -> pd.Series:
     return rsi.fillna(50)
 
 
-def get_long_entry_indicators(symbol: str) -> Optional[Dict]:
+def get_long_entry_indicators(symbol: str, ma_period: int = 50) -> Optional[Dict]:
     """
     LONG 진입 판단용 통합 지표
 
-    RSI + BB + 200MA 를 한 번에 조회하여 confluence 여부 판단.
+    RSI + BB + MA 를 한 번에 조회하여 confluence 여부 판단.
 
     Args:
         symbol: 심볼
+        ma_period: 이동평균 기간 (기본 50, 환경변수 LONG_MA_PERIOD)
 
     Returns:
-        dict: {rsi, bb, ma_200, confluence} 또는 None
+        dict: {rsi, bb, ma_200, confluence, change_24h} 또는 None
     """
     try:
-        # 200MA용 OHLCV (200일) - pyupbit day 캔들 최대 count
-        df = ohlcv_cache.get(symbol, "day", count=200)
+        count = max(ma_period, 30)
+        df = ohlcv_cache.get(symbol, "day", count=count)
         if df is None or df.empty:
             print(f"[TECH_IND] 통합 지표 조회 실패: 데이터 없음 ({symbol})")
             return None
@@ -126,6 +128,13 @@ def get_long_entry_indicators(symbol: str) -> Optional[Dict]:
 
         # 최근 2일 RSI (DCA 중단 조건용)
         rsi_prev = float(rsi_series.iloc[-2]) if len(rsi_series) >= 2 else None
+
+        # 24h 변화율 (crash guard용)
+        change_24h = None
+        if len(df) >= 2:
+            prev_close = float(close.iloc[-2])
+            if prev_close > 0:
+                change_24h = (latest_close - prev_close) / prev_close
 
         # BB (20일)
         bb_data = None
@@ -143,19 +152,21 @@ def get_long_entry_indicators(symbol: str) -> Optional[Dict]:
                 "close": latest_close,
             }
 
-        # 200MA
+        # MA (ma_period일)
         ma_200_data = None
         above_ma = None
-        if len(df) >= 200:
-            ma_200 = float(close.rolling(window=200).mean().iloc[-1])
+        if len(df) >= ma_period:
+            ma_200 = float(close.rolling(window=ma_period).mean().iloc[-1])
             above_ma = latest_close > ma_200
             ma_200_data = {
                 "ma_200": ma_200,
                 "close": latest_close,
                 "above_ma": above_ma,
             }
+        else:
+            print(f"[TECH_IND] {ma_period}MA 계산 실패: 데이터 부족 ({symbol}, need={ma_period}, got={len(df)})")
 
-        # Confluence 판단: BB 하단 ±2% 이내 + 200MA 위
+        # Confluence 판단: BB 하단 ±2% 이내 + MA 위
         near_bb_lower = False
         if bb_data and bb_data["lower"] > 0:
             distance_pct = abs(latest_close - bb_data["lower"]) / bb_data["lower"]
@@ -177,6 +188,7 @@ def get_long_entry_indicators(symbol: str) -> Optional[Dict]:
             "above_ma": above_ma,
             "confluence": confluence,
             "close": latest_close,
+            "change_24h": change_24h,
         }
     except Exception as e:
         print(f"[TECH_IND] 통합 지표 조회 오류: {e}")

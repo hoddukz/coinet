@@ -35,14 +35,12 @@ from dataclasses import dataclass
 from enum import Enum
 from datetime import datetime, timedelta
 
-import numpy as np
-import pandas as pd
 import pyupbit
 
 from src.state.long_state import get_long_state_manager
 from src.state import long_position_state
-from src.analysis.volatility_regime import get_regime_manager, VolatilityRegime  # Dynamic Regime
-from src.analysis.technical_indicators import get_long_entry_indicators  # POST-7
+from src.analysis.volatility_regime import get_regime_manager  # Dynamic Regime
+from src.analysis.technical_indicators import get_long_entry_indicators, _calculate_rsi  # POST-7
 
 
 class LongAction(Enum):
@@ -113,6 +111,7 @@ class LongTrackStrategy:
         self.order_krw = self._parse_float(os.getenv("LONG_ORDER_KRW", "10000"), 10000)
         self.rsi_threshold = self._parse_float(os.getenv("LONG_BUY_RSI_THRESHOLD", "45"), 45)
         self.cooldown_hours = self._parse_float(os.getenv("LONG_BUY_COOLDOWN_HOURS", "24"), 24)
+        self.ma_period = int(self._parse_float(os.getenv("LONG_MA_PERIOD", "50"), 50))
 
         # P1-596 + P1-598-R01: LIVE 가드
         self.live_allow = os.getenv("LONG_LIVE_ALLOW", "").upper() == "YES"
@@ -145,6 +144,7 @@ class LongTrackStrategy:
         self.tp1_sell_ratio = self._parse_float(os.getenv("LONG_TP1_SELL_RATIO", "0.3"), 0.3)
         self.tp2_sell_ratio = self._parse_float(os.getenv("LONG_TP2_SELL_RATIO", "0.3"), 0.3)
         self.tp3_trail_off_pct = self._parse_float(os.getenv("LONG_TP3_TRAIL_OFF_PCT", "0.05"), 0.05)
+        self.tp3_max_wait_days = int(self._parse_float(os.getenv("LONG_TP3_MAX_WAIT_DAYS", "7"), 7))
 
         # P1-535 호환: LONG_TAKE_PROFIT_RATE → LONG_TP_PCT 로 통합
         legacy_tp = os.getenv("LONG_TAKE_PROFIT_RATE", "")
@@ -189,6 +189,13 @@ class LongTrackStrategy:
         self.long_ratio = self._parse_float(os.getenv("LONG_TRACK_RATIO", "0.30"), 0.30)
 
         self.state_manager = get_long_state_manager()
+
+        # Fix 5: LONG guardrail
+        self.daily_loss_limit = self._parse_float(os.getenv("LONG_DAILY_LOSS_LIMIT_PCT", "0.03"), 0.03)
+        self.consecutive_sl_limit = int(self._parse_float(os.getenv("LONG_CONSECUTIVE_SL_LIMIT", "2"), 2))
+        self._guardrail_date = None
+        self._guardrail_daily_loss = 0.0
+        self._guardrail_consecutive_sl = 0
 
         # ========================================
         # Dynamic Regime: 변동성 기반 레짐 매니저
@@ -273,6 +280,36 @@ class LongTrackStrategy:
 
         return True, "LONG_LIVE_ALLOW=YES"
 
+    def check_guardrail(self) -> tuple:
+        today = datetime.now().date()
+        if self._guardrail_date != today:
+            self._guardrail_date = today
+            self._guardrail_daily_loss = 0.0
+            self._guardrail_consecutive_sl = 0
+
+        if self._guardrail_daily_loss >= self.daily_loss_limit:
+            return False, f"daily_loss_limit exceeded ({self._guardrail_daily_loss*100:.2f}% >= {self.daily_loss_limit*100:.1f}%)"
+
+        if self._guardrail_consecutive_sl >= self.consecutive_sl_limit:
+            return False, f"consecutive_sl_limit exceeded ({self._guardrail_consecutive_sl} >= {self.consecutive_sl_limit})"
+
+        return True, "ok"
+
+    def update_guardrail(self, pnl_pct: float, is_sl: bool):
+        today = datetime.now().date()
+        if self._guardrail_date != today:
+            self._guardrail_date = today
+            self._guardrail_daily_loss = 0.0
+            self._guardrail_consecutive_sl = 0
+
+        if pnl_pct < 0:
+            self._guardrail_daily_loss += abs(pnl_pct)
+
+        if is_sl:
+            self._guardrail_consecutive_sl += 1
+        else:
+            self._guardrail_consecutive_sl = 0
+
     def calculate_budgets(self, total_krw: float) -> Dict[str, float]:
         """
         전체 자산에서 트랙별 예산 계산
@@ -352,7 +389,7 @@ class LongTrackStrategy:
                 return None, None
 
             # RSI 계산
-            rsi = self._calculate_rsi(df['close'], period=14)
+            rsi = _calculate_rsi(df['close'], period=14)
             latest_rsi = float(rsi.iloc[-1])
 
             # 24h 변화율 (crash guard용)
@@ -368,17 +405,6 @@ class LongTrackStrategy:
         except Exception as e:
             print(f"[LONG] RSI/change 조회 실패: {e}")
             return None, None
-
-    def _calculate_rsi(self, prices: pd.Series, period: int = 14) -> pd.Series:
-        """RSI 계산"""
-        delta = prices.diff()
-        gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-        loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
-
-        rs = gain / loss.replace(0, np.nan)
-        rsi = 100 - (100 / (1 + rs))
-
-        return rsi.fillna(50)
 
     def evaluate(
         self,
@@ -443,14 +469,16 @@ class LongTrackStrategy:
             )
 
         # ========================================
+        # 기술적 지표 통합 조회 (1회 - crash_guard + entry check 공용)
+        # ========================================
+        indicators = get_long_entry_indicators(symbol, ma_period=self.ma_period)
+
+        # ========================================
         # B안: Crash Guard (급락 시에만 진입 차단)
         # 기존 추세 필터(MA20/MA60≥0.95) 대신 24h 급락 체크
-        # RSI도 동시 조회하여 API 호출 최소화
         # ========================================
-        _cached_rsi = None  # 아래 RSI 체크에서 재사용
-
         if self.crash_guard_enabled:
-            _cached_rsi, change_24h = self.get_rsi_and_change(symbol)
+            change_24h = indicators.get("change_24h") if indicators else None
             if change_24h is not None and change_24h <= self.crash_guard_24h_pct:
                 self._log_entry_block(symbol, f"crash_guard (24h={change_24h*100:.1f}%)")
                 return LongDecision(
@@ -485,6 +513,17 @@ class LongTrackStrategy:
                         symbol=symbol,
                     )
 
+        # Fix 5: guardrail 체크 (예산 체크 전)
+        guardrail_ok, guardrail_reason = self.check_guardrail()
+        if not guardrail_ok:
+            print(f"[LONG_GUARDRAIL] BLOCKED: {guardrail_reason}")
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason=f"[GUARDRAIL] {guardrail_reason}",
+                symbol=symbol,
+            )
+        print(f"[LONG_GUARDRAIL] PASSED")
+
         # 3. 예산 체크
         available = self.calculate_long_available(total_krw, long_exposure_krw)
         if available < self.order_krw:
@@ -507,38 +546,33 @@ class LongTrackStrategy:
                 budget_available=available,
             )
 
-        # 5. RSI 조회 (crash guard에서 이미 조회한 경우 캐시 사용)
-        rsi_1d = _cached_rsi if _cached_rsi is not None else self.get_rsi_1d(symbol)
-        if rsi_1d is None:
-            return LongDecision(
-                action=LongAction.HOLD,
-                reason="RSI 1D 조회 실패",
-                symbol=symbol,
-                budget_available=available,
-            )
-
         # ========================================
         # POST-7: 3조건 동시 충족 즉시 진입 (ARMED 제거)
         # 1. RSI(1D) ≤ dynamic_rsi_threshold
         # 2. 현재가가 BB 하단 ±2% 이내
-        # 3. 현재가 > 200일 MA
+        # 3. 현재가 > MA
         # ========================================
         effective_rsi_threshold = dynamic_rsi_threshold
 
-        # 기술적 지표 통합 조회
-        indicators = get_long_entry_indicators(symbol)
         if indicators is None:
             self._log_entry_block(symbol, "indicators_failed")
             return LongDecision(
                 action=LongAction.HOLD,
                 reason="[INDICATORS] 기술적 지표 조회 실패",
                 symbol=symbol,
-                rsi_1d=rsi_1d,
                 budget_available=available,
             )
 
-        # 지표에서 RSI 사용 (캐시 OHLCV 기반으로 더 정확)
-        ind_rsi = indicators.get("rsi", rsi_1d)
+        ind_rsi = indicators.get("rsi")
+        if ind_rsi is None:
+            self._log_entry_block(symbol, "rsi_none")
+            return LongDecision(
+                action=LongAction.HOLD,
+                reason="[INDICATORS] RSI 조회 실패",
+                symbol=symbol,
+                budget_available=available,
+            )
+
         bb_data = indicators.get("bb")
         ma_200_data = indicators.get("ma_200")
         near_bb_lower = indicators.get("near_bb_lower", False)
@@ -734,7 +768,7 @@ class LongTrackStrategy:
 
         # 조건 1: RSI ≤ 30 2캔들 연속
         try:
-            indicators = get_long_entry_indicators(symbol)
+            indicators = get_long_entry_indicators(symbol, ma_period=self.ma_period)
             if indicators:
                 rsi_now = indicators.get("rsi")
                 rsi_prev = indicators.get("rsi_prev")
@@ -858,8 +892,12 @@ class LongTrackStrategy:
                 symbol=symbol,
             )
 
+        # POST-7: DCA 활성 시 평균단가 기준으로 수익률 계산
+        dca_info = state.get("dca", {})
+        effective_price = dca_info.get("avg_price", entry_price) if dca_info else entry_price
+
         # 수익률 계산
-        profit_pct = (current_price - entry_price) / entry_price if entry_price > 0 else 0
+        profit_pct = (current_price - effective_price) / effective_price if effective_price > 0 else 0
 
         # 보유 시간 계산
         hold_minutes = 0
@@ -888,7 +926,7 @@ class LongTrackStrategy:
             action=LongExitAction.HOLD,
             symbol=symbol,
             quantity=quantity,
-            entry_price=entry_price,
+            entry_price=effective_price,
             current_price=current_price,
             profit_pct=profit_pct,
             hold_minutes=hold_minutes,
@@ -903,7 +941,7 @@ class LongTrackStrategy:
                 reason_str="LONG_TEST_FORCE_EXIT=true",
                 symbol=symbol,
                 quantity=quantity,
-                entry_price=entry_price,
+                entry_price=effective_price,
                 current_price=current_price,
                 profit_pct=profit_pct,
                 hold_minutes=hold_minutes,
@@ -918,7 +956,7 @@ class LongTrackStrategy:
                 reason_str=f"stop_loss ({profit_pct*100:.2f}% <= -{self.sl_pct*100:.1f}%)",
                 symbol=symbol,
                 quantity=quantity,
-                entry_price=entry_price,
+                entry_price=effective_price,
                 current_price=current_price,
                 profit_pct=profit_pct,
                 hold_minutes=hold_minutes,
@@ -933,7 +971,7 @@ class LongTrackStrategy:
                 reason_str=f"take_profit_1 ({profit_pct*100:.2f}% >= +{self.tp1_pct*100:.0f}%)",
                 symbol=symbol,
                 quantity=quantity,
-                entry_price=entry_price,
+                entry_price=effective_price,
                 current_price=current_price,
                 profit_pct=profit_pct,
                 hold_minutes=hold_minutes,
@@ -949,17 +987,57 @@ class LongTrackStrategy:
                 reason_str=f"take_profit_2 ({profit_pct*100:.2f}% >= +{self.tp2_pct*100:.0f}%)",
                 symbol=symbol,
                 quantity=quantity,
-                entry_price=entry_price,
+                entry_price=effective_price,
                 current_price=current_price,
                 profit_pct=profit_pct,
                 hold_minutes=hold_minutes,
                 partial_sell_pct=self.tp2_sell_ratio,
             )
 
+        # Fix 4: TP2 완료 후 breakeven stop (TP3 trailing 미활성 상태에서 손익 0% 이하)
+        if tp_stage >= 2 and not tp3_trailing_armed and profit_pct <= 0:
+            print(f"[LONG_EXIT] Breakeven stop: TP2 done but profit={profit_pct*100:.2f}% <= 0%")
+            return LongExitDecision(
+                action=LongExitAction.SELL,
+                reason=LongExitReason.TP3,
+                reason_str=f"breakeven_stop (TP2 done, profit dropped to {profit_pct*100:.2f}%)",
+                symbol=symbol,
+                quantity=quantity,
+                entry_price=effective_price,
+                current_price=current_price,
+                profit_pct=profit_pct,
+                hold_minutes=hold_minutes,
+                partial_sell_pct=0,
+            )
+
         # 5. TP3 (RSI ≥ 70 → trailing arm → 고점 -5% → 잔여 전량)
         if tp_stage >= 2:
+            if not tp3_trailing_armed:
+                tp_history = state.get("tp_history", [])
+                tp2_entry = next((h for h in tp_history if h.get("stage") == 2), None)
+                if tp2_entry:
+                    try:
+                        tp2_time = datetime.fromisoformat(tp2_entry["time"])
+                        days = (datetime.now() - tp2_time).total_seconds() / 86400
+                        if days >= self.tp3_max_wait_days:
+                            print(f"[LONG_EXIT] TP3 timeout: {days:.1f} days since TP2, RSI never reached 70 → force exit")
+                            return LongExitDecision(
+                                action=LongExitAction.SELL,
+                                reason=LongExitReason.TP3,
+                                reason_str=f"tp3_timeout ({days:.1f} days since TP2, arm failed)",
+                                symbol=symbol,
+                                quantity=quantity,
+                                entry_price=effective_price,
+                                current_price=current_price,
+                                profit_pct=profit_pct,
+                                hold_minutes=hold_minutes,
+                                partial_sell_pct=0,
+                            )
+                    except Exception:
+                        pass
+
             # RSI 체크 (ohlcv_cache 기반 통합 지표 사용)
-            _tp3_ind = get_long_entry_indicators(symbol)
+            _tp3_ind = get_long_entry_indicators(symbol, ma_period=self.ma_period)
             rsi_1d = _tp3_ind.get("rsi") if _tp3_ind else None
 
             if rsi_1d is None:
@@ -990,7 +1068,7 @@ class LongTrackStrategy:
                             reason_str=f"take_profit_3_trailing (drop={drop_from_tp3_high*100:.2f}% from high={tp3_highest:,.0f})",
                             symbol=symbol,
                             quantity=quantity,
-                            entry_price=entry_price,
+                            entry_price=effective_price,
                             current_price=current_price,
                             profit_pct=profit_pct,
                             hold_minutes=hold_minutes,
@@ -1006,7 +1084,7 @@ class LongTrackStrategy:
                 reason_str=f"ai_signal (AI=SELL conf={ai_confidence:.0f}%)",
                 symbol=symbol,
                 quantity=quantity,
-                entry_price=entry_price,
+                entry_price=effective_price,
                 current_price=current_price,
                 profit_pct=profit_pct,
                 hold_minutes=hold_minutes,
@@ -1021,7 +1099,7 @@ class LongTrackStrategy:
                 reason_str=f"max_hold_timeout ({hold_minutes}m >= {self.max_hold_minutes}m)",
                 symbol=symbol,
                 quantity=quantity,
-                entry_price=entry_price,
+                entry_price=effective_price,
                 current_price=current_price,
                 profit_pct=profit_pct,
                 hold_minutes=hold_minutes,
