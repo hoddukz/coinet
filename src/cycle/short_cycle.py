@@ -433,6 +433,15 @@ def _check_short_entry(ctx: CycleContext, short_engine, decision, indicators: di
         print(f"[SHORT_MULTI] 진입 불가: {short_slot_reason}")
 
     if short_engine.enabled and not short_engine.has_position() and can_open_short:
+        # 4H 캔들 가드 체크 (general_cycle에서 이동)
+        candle_key = None
+        if ctx.entry_guard_fn:
+            can_enter, guard_reason, candle_key = ctx.entry_guard_fn(symbol, ctx.position_manager)
+            if not can_enter:
+                print(f"⏸️ 진입 가드에 의해 매수 차단됨: {guard_reason}")
+                ctx.logger.log_policy_block("EntryGuard", guard_reason, f"candle_key={candle_key}")
+                return TrackResult(action=CycleResult.CONTINUE, reason=f"entry_guard: {guard_reason}")
+
         ma5 = indicators.get('MA5')
         ma20 = indicators.get('MA20')
         ma_alignment = "BULLISH" if (ma5 and ma20 and ma5 > ma20) else "BEARISH" if (ma5 and ma20 and ma5 < ma20) else "NEUTRAL"
@@ -512,12 +521,16 @@ def _check_short_entry(ctx: CycleContext, short_engine, decision, indicators: di
             )
 
             if short_buy_result.success:
+                if ctx.entry_record_fn and candle_key:
+                    ctx.entry_record_fn(symbol, candle_key, success=True)
                 ctx.cycle_summary["entry"] = "ENTER"
                 ctx.cycle_summary["pos"] = "OPEN"
                 ctx.cycle_summary["reason"] = "short_engine_entry"
                 print_cycle_summary(ctx.cycle_summary)
                 return TrackResult(action=CycleResult.RETURN, reason="SHORT ENTRY 완료")
             else:
+                if ctx.entry_record_fn and candle_key:
+                    ctx.entry_record_fn(symbol, candle_key, success=False)
                 ctx.cycle_summary["entry"] = "SKIP(buy_fail)"
                 ctx.cycle_summary["reason"] = "short_engine_buy_fail"
 
