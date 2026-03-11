@@ -172,6 +172,31 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-03-10 - CLEANUP 로드맵 수립 + Task 2-A-1 선행 작업
+- [x] `SHORT_ENTRY_MODE=rule` MCP 컨테이너 반영 (`.env` 변경 + 컨테이너 재생성)
+- [x] `docs/SCHEDULE.md` 신규 생성 — CLEANUP 일자별 작업 스케줄 (Phase 0~4, 브랜치 전략 포함)
+- [x] `docs/work_order/CLEANUP-MASTER-R01-00.md` — 복잡도 제거 + 실전 배포 로드맵 작업명세서
+- [x] Task 2-A-1 선행: `src/backtester.py` 삭제 (567줄, 외부 참조 0건)
+- [x] Task 2-A-1 선행: `src/news_filter.py` `_analyze_simple()` RuntimeWarning 추가
+- [x] `src/orders/` 삭제 불가 확인 — `short_track.py` 3곳 참조 → Phase 2-B로 이동
+- [x] 사실관계 확인: post7-fixes(46e93cc) vs main(0066ebd) 커밋 2개 차이, 변경 파일 3개
+- [x] 구 브랜치(feature/p1-610-method3, audit/* 4개) 삭제 완료 (이전 세션)
+- [x] DRY_RUN 로그 사전 확인: Phase 4/5 에러 0건 (통과 확실), LONG/SHORT 정상 동작
+- **메모**: LONG 200MA 조건 재검토 필요 — BTC 현재가(102M) < 200MA(107M)로 above_ma=False. "장기 상승 추세 위에서 눌림목 매수" 의도에 부합하는지 Phase 3에서 논의
+- **참고**: 향후 작업은 `docs/SCHEDULE.md` 스케줄 참조
+
+### 2026-03-09 - POST-7 LONG 전략 전면 재설계 + MCP DRY_RUN 배포
+- [x] Phase 1: `src/analysis/technical_indicators.py` 신규 — BB, 200MA, RSI 통합 지표 모듈
+- [x] Phase 2: ARMED 로직 제거 (`long_rsi_state` import 끊음)
+- [x] Phase 3: 진입 3조건 동시 충족 즉시 진입으로 교체
+- [x] Phase 4: DCA 중단 조건 4개 추가
+- [x] Phase 5: 분할 익절 TP1/TP2/TP3 + 부분 매도 처리 (`long_cycle.py`, `order_executor.py`)
+- [x] Phase 6: 환경변수 정리 (SL 기본값 15%, TP1/TP2/TP3 환경변수 추가)
+- [x] 코드리뷰 5건 반영 (TP stage dict, TP3 highest, BB ddof=0, dust 방지, pyupbit count=200)
+- [x] main.py `_cycle_summary` NameError 수정 (main 스코프 참조 제거)
+- [x] MCP(iMac) DRY_RUN 컨테이너 배포 — 프로덕션 환경변수 복원, 30분 사이클, 초기잔고 50만원
+- [x] 테스트 기간: ~3/12 (3-4일)
+
 ### 2026-03-09 - POST 긴급수정 일괄 처리 + MCP Phase 판정
 - [x] **POST-1** `short_guardrail_state.py` — `record_entry()` 데드코드 삭제 (호출부 없음 확인)
 - [x] **POST-2** `short_track.py` — 가드레일 capital을 `INITIAL_BALANCE` env var로 수정 (기존 order_krw*5=50,000 → 500,000)

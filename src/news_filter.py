@@ -278,6 +278,8 @@ class NewsFilter:
         - 악재 뉴스 → 차단
         - 호재/중립 뉴스 → 통과
         """
+        import warnings
+        warnings.warn("_analyze_simple() is for manual testing only. In production, AI analysis should be used.", RuntimeWarning, stacklevel=2)
         # 제목에서 간단히 감정 분석
         positive_words = ["상승", "급등", "호재", "돌파", "신고가", "rally", "surge", "bull", "승인", "채택"]
         negative_words = [
