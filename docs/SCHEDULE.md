@@ -76,20 +76,13 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | Git | **post7-fixes → main merge** | ⬜ |
-|   |      | `git checkout main && git merge post7-fixes && git push origin main` | |
-| 2 | 정리 | Phase 4/5 DRY_RUN 컨테이너 정리 (필요 시) | ⬜ |
-| 3 | 정리 | **phase1~5 브랜치 삭제** (로컬 + 리모트) | ⬜ |
-|   |      | `git branch -d phase1 phase2 phase3 phase4 phase5` | |
-|   |      | `git push origin --delete phase1 phase2 phase3 phase4 phase5` | |
-| 4 | 정리 | **MCP 정리** (phase1~5 판정 완료 후) | ⬜ |
-|   |      | (a) 컨테이너: `docker rm -f coinet-phase4 coinet-phase5` | |
-|   |      | (b) 이미지: `docker rmi coinet_bot:phase4 coinet_bot:phase5 coinet_bot:latest python:3.11-slim` | |
-|   |      | (c) 볼륨: `docker volume rm coinet-phase1_phase1_archive coinet-test_phase1_archive ... phase5_archive coinet-phase1_shared_market_data` | |
-|   |      | (d) 디렉토리: `rm -rf /Users/mcp/coinet-test/coinet-phase1 ... coinet-phase5` | |
-|   |      | (e) 파일: `rm /Users/mcp/coinet-test/WORKLOG.md /Users/mcp/coinet-test/WORKLOG_edit.md` | |
-|   |      | (f) `docker-compose.all-phases.yml` 삭제 | |
-|   |      | 유지: `coinet-post7/`, `coinet-test_shared_market_data`, `scripts/` (확인 후 판단) | |
+| 1 | Git | **post7-fixes → main merge** (Fast-forward, 46e93cc) | ✅ |
+| 2 | 정리 | Phase 4/5 DRY_RUN 컨테이너 제거 (`docker rm -f`) | ✅ |
+| 3 | 정리 | **phase1~5 + post7-fixes 브랜치 삭제** (로컬 + 리모트) | ✅ |
+| 4 | 정리 | **MCP 정리** — 컨테이너 + 이미지 제거 완료 | ✅ (일부) |
+|   |      | (a) 컨테이너: phase4/5 제거 완료 | |
+|   |      | (b) 이미지: phase2~5 + python:3.11-slim 제거 완료 | |
+|   |      | ⬜ (c~f) 볼륨/디렉토리/파일 정리는 미진행 | |
 
 ---
 
@@ -99,46 +92,44 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | Git | 기존 브랜치 삭제 후 재생성 (post7-fixes merge 후 새 main 기준) | ⬜ |
+| 1 | Git | 기존 브랜치 삭제 후 재생성 (post7-fixes merge 후 새 main 기준) | ✅ |
 |   |      | `git branch -D cleanup/independent-modules` | |
 |   |      | `git push origin --delete cleanup/independent-modules` | |
 |   |      | `git checkout -b cleanup/independent-modules main` | |
-| 2 | 코드 | **Task 2-A-1: 독립 모듈 제거** | ⬜ |
+| 2 | 코드 | **Task 2-A-1: 독립 모듈 제거** | ✅ |
 |   |      | (a) `src/backtester.py` 삭제 (567줄, 참조 0건 확인됨) | |
 |   |      | (b) `src/news_filter.py` — `_analyze_simple()`에 RuntimeWarning 추가 | |
 |   |      | ~~(c) `src/orders/` 삭제~~ → **2-B로 이동** (short_track.py 3곳 참조 중) | |
-| 3 | 검증 | `grep -rn "from src.backtester" src/ main.py` → 결과 0건 | ⬜ |
-| 4 | Git | 커밋 + push | ⬜ |
+| 3 | 검증 | `grep -rn "from src.backtester" src/ main.py` → 결과 0건 | ✅ |
+| 4 | Git | 커밋 + push (`60c63a8`) | ✅ |
 
 ### 3/15 (토) — Task 2-A-2 코드 작업
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | Git | 브랜치 생성: `git checkout -b cleanup/general-track main` | ⬜ |
-| 2 | 코드 | **Task 2-A-2: GENERAL 트랙 리팩토링** | ⬜ |
+| 1 | Git | 브랜치 생성: `git checkout -b cleanup/general-track main` | ✅ |
+| 2 | 코드 | **Task 2-A-2: GENERAL 트랙 리팩토링** (359줄→103줄, 256줄 제거) | ✅ |
 |   |      | (a) `general_cycle.py`에서 4H 캔들 가드 코드 파악 | |
 |   |      | (b) 4H 캔들 가드 → `short_cycle.py` 진입 직전으로 이동 | |
 |   |      | (c) `general_cycle.py`에서 BUY/SELL 핸들러 제거 | |
-|   |      | (d) `main.py`에서 GENERAL 포지션 처리 코드 제거 | |
-| 3 | 검증 | `grep "execute_buy\|execute_sell" src/cycle/general_cycle.py` → 결과 0건 | ⬜ |
-| 4 | Git | 커밋 + push | ⬜ |
+|   |      | (d) `main.py` GENERAL 참조 유지 (사이클 요약 출력 역할) | |
+| 3 | 검증 | `grep "execute_buy\|execute_sell" src/cycle/general_cycle.py` → 결과 0건 | ✅ |
+| 4 | Git | 커밋 + push (`f1456af`) | ✅ |
 
 ### 3/15~3/16 — 두 브랜치 DRY_RUN 배포 + 관찰
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | 배포 | MCP에 git worktree로 두 브랜치 분리 배포 | ⬜ |
-|   |      | `cd /Users/mcp/coinet-test` | |
-|   |      | `git worktree add coinet-cleanup-2a cleanup/independent-modules` | |
-|   |      | `git worktree add coinet-cleanup-2b cleanup/general-track` | |
-|   |      | 각각 `docker build` + `docker run -d --name coinet-cleanup-2a/2b` | |
-| 2 | 테스트 | `coinet-cleanup-2a` 로그 확인 (1일 1회) | ⬜ |
+| 1 | 배포 | MCP에 git worktree로 두 브랜치 분리 배포 | ✅ |
+|   |      | `coinet-cleanup-2a` (2-A-1) + `coinet-cleanup-2b` (2-A-2) | |
+|   |      | 첫 사이클 에러 0건 확인 완료 | |
+| 2 | 테스트 | `coinet-cleanup-2a` 로그 확인 (1일 1회) | 🔄 관찰중 |
 |   |        | `ssh MCP "/usr/local/bin/docker logs coinet-cleanup-2a 2>&1 \| grep -E 'ERROR\|CRITICAL\|ImportError\|ModuleNotFound'"` | |
 |   |        | 판정: 0건 → 통과 | |
-| 3 | 테스트 | `coinet-cleanup-2b` 로그 확인 (1일 1회) | ⬜ |
+| 3 | 테스트 | `coinet-cleanup-2b` 로그 확인 (1일 1회) | 🔄 관찰중 |
 |   |        | `ssh MCP "/usr/local/bin/docker logs coinet-cleanup-2b 2>&1 \| grep -E 'ERROR\|CRITICAL\|ImportError\|ModuleNotFound'"` | |
 |   |        | 판정: 0건 → 통과 | |
-| 4 | 테스트 | 정상 사이클 확인 (각 컨테이너 최소 3회 이상) | ⬜ |
+| 4 | 테스트 | 정상 사이클 확인 (각 컨테이너 최소 3회 이상) | 🔄 관찰중 |
 |   |        | `ssh MCP "/usr/local/bin/docker logs coinet-cleanup-2a 2>&1 \| grep '다음 실행' \| wc -l"` | |
 
 ### 3/17 (월) — Phase 2-A 완료

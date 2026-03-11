@@ -172,6 +172,20 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-03-11 - Phase 0 완료 + Task 2-A-1/2-A-2 코드 작업
+- [x] Phase 4/5 DRY_RUN 판정 통과 (에러 0건)
+- [x] `post7-fixes` → `main` merge (Fast-forward, 46e93cc) + push
+- [x] phase1~5 + post7-fixes 브랜치 삭제 (로컬 + 리모트)
+- [x] MCP Phase 4/5 컨테이너 + 이미지 제거
+- [x] Task 2-A-1 완료: `cleanup/independent-modules` 브랜치 재생성 (새 main 기준, 60c63a8)
+  - `src/backtester.py` 삭제, `src/news_filter.py` 경고 추가, SCHEDULE/WORKLOG/CLEANUP 로드맵 포함
+- [x] Task 2-A-2 완료: `cleanup/general-track` 브랜치 (f1456af)
+  - `general_cycle.py` BUY/SELL 핸들러 제거 (359줄→103줄, 256줄 제거)
+  - 4H 캔들 가드 `short_cycle.py` `_check_short_entry()` 진입 직전으로 이동
+  - 미사용 import 제거 (`Action`, `OrderExecutor`, `re`, `news_block_tracker`)
+- [x] MCP DRY_RUN 컨테이너 2개 생성: `coinet-cleanup-2a` (2-A-1), `coinet-cleanup-2b` (2-A-2)
+  - 둘 다 첫 사이클 에러 0건 확인, 내일 판정 예정
+
 ### 2026-03-10 - CLEANUP 로드맵 수립 + Task 2-A-1 선행 작업
 - [x] `SHORT_ENTRY_MODE=rule` MCP 컨테이너 반영 (`.env` 변경 + 컨테이너 재생성)
 - [x] `docs/SCHEDULE.md` 신규 생성 — CLEANUP 일자별 작업 스케줄 (Phase 0~4, 브랜치 전략 포함)
