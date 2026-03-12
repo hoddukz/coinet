@@ -36,7 +36,6 @@ from datetime import datetime, timedelta
 
 from src.state.long_state import get_long_state_manager
 from src.state import long_position_state
-from src.analysis.volatility_regime import get_regime_manager  # Dynamic Regime
 from src.analysis.technical_indicators import get_long_entry_indicators  # POST-7
 
 
@@ -195,10 +194,6 @@ class LongTrackStrategy:
         self._guardrail_daily_loss = 0.0
         self._guardrail_consecutive_sl = 0
 
-        # ========================================
-        # Dynamic Regime: 변동성 기반 레짐 매니저
-        # ========================================
-        self._regime_manager = get_regime_manager()
         self._dynamic_config: Dict = {}  # 현재 적용 중인 동적 설정
 
         # P1-596: 설정 로그
@@ -376,20 +371,14 @@ class LongTrackStrategy:
         Returns:
             LongDecision: 판단 결과
         """
-        # ========================================
-        # Dynamic Regime: 변동성 기반 설정값 업데이트
-        # ========================================
-        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
-        current_regime = self._dynamic_config.get("regime", "STANDARD")
-        regime_volatility = self._dynamic_config.get("volatility", 0) * 100
+        # Task 2-B-1: Dynamic Regime 제거, STANDARD 고정
+        current_regime = "STANDARD"
 
-        # 동적 설정값 추출
-        # POST-7: 3조건 컨플루언스 진입이므로 regime RSI 조정 불필요
-        # env var(LONG_BUY_RSI_THRESHOLD) 값을 그대로 사용
+        # 설정값: 환경변수 기본값 사용
         dynamic_rsi_threshold = self.rsi_threshold
-        dynamic_min_confidence = self._dynamic_config.get("min_confidence", self.entry_min_ai_conf)
-        dynamic_filter_skip = self._dynamic_config.get("filter_skip", False)
-        dynamic_trend_filter_strict = self._dynamic_config.get("trend_filter_strict", True)
+        dynamic_min_confidence = self.entry_min_ai_conf
+        dynamic_filter_skip = False
+        dynamic_trend_filter_strict = True
 
         # 진입 시도 로그: 현재 적용 설정값 출력
         print(
@@ -633,17 +622,8 @@ class LongTrackStrategy:
         return self._dynamic_config.copy() if self._dynamic_config else {}
 
     def update_regime(self, ohlcv_df) -> str:
-        """
-        Dynamic Regime: 레짐 업데이트 (매 사이클 호출용)
-
-        Args:
-            ohlcv_df: OHLCV DataFrame
-
-        Returns:
-            str: 현재 레짐 이름
-        """
-        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
-        return self._dynamic_config.get("regime", "STANDARD")
+        """레짐 업데이트 (Task 2-B-1: Dynamic Regime 제거, STANDARD 고정)"""
+        return "STANDARD"
 
     # ========================================
     # P2-REFACTOR Phase 4: LONG DCA 분할매수
@@ -1118,11 +1098,6 @@ class LongTrackStrategy:
         budgets = self.calculate_budgets(total_krw)
         available = self.calculate_long_available(total_krw, long_exposure_krw)
 
-        # Dynamic Regime 정보
-        regime_info = self._regime_manager.get_info()
-        current_regime = regime_info.get("current_regime", "STANDARD")
-        last_volatility = regime_info.get("last_volatility", 0) * 100
-
         print("\n" + "=" * 50)
         print("[LONG TRACK STATUS]")
         print("=" * 50)
@@ -1131,9 +1106,6 @@ class LongTrackStrategy:
         print(f"  order_krw: {self.order_krw:,.0f}")
         print(f"  rsi_threshold(1D): {self.rsi_threshold}")
         print(f"  cooldown_hours: {self.cooldown_hours}")
-
-        # Dynamic Regime 상태
-        print(f"  [REGIME] mode: {current_regime} | volatility: {last_volatility:.2f}%")
 
         # POST-7: 분할 익절 청산 조건
         sl_str = f"{self.sl_pct*100:.0f}%" if self.sl_pct else "OFF"

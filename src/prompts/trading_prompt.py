@@ -9,76 +9,29 @@
 
 from typing import List, TYPE_CHECKING
 
-# Dynamic Market Regime: MarketRegimeManager import
-from src.analysis.volatility_regime import get_regime_manager
-
 if TYPE_CHECKING:
     from ..ai.base_provider import MarketContext
 
 
 def _get_market_regime_instruction() -> tuple:
     """
-    Dynamic Market Regime: AI에게 전달할 시장 상황 안내문 생성
-    MarketRegimeManager에서 직접 현재 레짐을 조회
+    AI에게 전달할 시장 상황 안내문 (Task 2-B-1: STANDARD 고정)
 
     Returns:
         tuple: (regime_name, instruction_text)
     """
-    try:
-        regime_manager = get_regime_manager()
-        current_config = regime_manager.get_current_config()
-        regime = current_config.get("regime", "STANDARD")
-        volatility = current_config.get("volatility", 0) * 100
-
-        # 로그 출력
-        print(f"[PROMPT][REGIME] Injecting market context: Mode={regime}, Volatility={volatility:.2f}%")
-
-    except Exception as e:
-        print(f"[PROMPT][REGIME] Failed to get regime, using STANDARD: {e}")
-        regime = "STANDARD"
-        volatility = 0
-
-    if regime == "SCALPING":
-        instruction = f"""
+    instruction = """
 ================================================================================
 [CRITICAL MARKET CONTEXT]
 ================================================================================
-Current Market Mode: ⚡ SCALPING (Low Volatility = {volatility:.2f}%)
-
-- The market is moving sideways with low volatility.
-- DO NOT wait for big trends. They won't come.
-- Be AGGRESSIVE on entries. Aim for small reversals (1.5% ~ 2.0%).
-- Accept lower confidence setups (50%+ is enough).
-- Ignore weak trend signals. Focus on RSI/Bollinger Band bounces.
-================================================================================
-"""
-    elif regime == "DEFENSE":
-        instruction = f"""
-================================================================================
-[CRITICAL MARKET CONTEXT]
-================================================================================
-Current Market Mode: 🛡️ DEFENSE (High Volatility = {volatility:.2f}%)
-
-- The market is extremely volatile and dangerous.
-- Capital preservation is the #1 priority.
-- DO NOT trade unless confidence is extremely high (85%+).
-- Avoid catching falling knives. Wait for stabilization.
-================================================================================
-"""
-    else:  # STANDARD
-        instruction = f"""
-================================================================================
-[CRITICAL MARKET CONTEXT]
-================================================================================
-Current Market Mode: 📊 STANDARD (Normal Volatility = {volatility:.2f}%)
+Current Market Mode: STANDARD
 
 - Follow standard trend-following rules.
 - Balance risk and reward normally.
 - RSI < 35 for oversold entries, confidence 70%+ recommended.
 ================================================================================
 """
-
-    return regime, instruction
+    return "STANDARD", instruction
 
 
 def get_trading_prompt(context: "MarketContext") -> str:

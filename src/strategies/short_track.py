@@ -25,7 +25,6 @@ from enum import Enum
 
 from src.state import short_position_state
 from src.utils.alert_dedup import send_deduped_alert  # P1-599
-from src.analysis.volatility_regime import get_regime_manager, VolatilityRegime  # Dynamic Regime
 from src.short_symbol_scanner import ShortSymbolScanner  # Phase3C 블랙리스트 참조
 
 
@@ -228,10 +227,6 @@ class ShortEngine:
         if self.test_force_open and not self._position:
             self._inject_test_position(persist=True)
 
-        # ========================================
-        # Dynamic Regime: 변동성 기반 레짐 매니저
-        # ========================================
-        self._regime_manager = get_regime_manager()
         self._dynamic_config: Dict = {}  # 현재 적용 중인 동적 설정
 
     def _parse_float(self, key: str, default: float) -> float:
@@ -596,27 +591,13 @@ class ShortEngine:
         return self._dynamic_config.copy() if self._dynamic_config else {}
 
     def update_regime(self, ohlcv_df) -> str:
-        """
-        Dynamic Regime: 레짐 업데이트 (매 사이클 호출용)
-
-        Args:
-            ohlcv_df: OHLCV DataFrame
-
-        Returns:
-            str: 현재 레짐 이름
-        """
-        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
-        return self._dynamic_config.get("regime", "STANDARD")
+        """레짐 업데이트 (Task 2-B-1: Dynamic Regime 제거, STANDARD 고정)"""
+        return "STANDARD"
 
     def print_status_oneline(self):
         """P1-559 + P1-579 + Phase 1.2 + Dynamic Regime: 사이클 시작 시 1줄 상태 출력"""
         test_flags = self._collect_test_flags()
         test_flags_str = ",".join(test_flags) if test_flags else "none"
-
-        # Dynamic Regime 정보
-        regime_info = self._regime_manager.get_info()
-        current_regime = regime_info.get("current_regime", "STANDARD")
-        last_volatility = regime_info.get("last_volatility", 0) * 100
 
         # 기본 1줄 요약
         print(
@@ -626,13 +607,6 @@ class ShortEngine:
             f"max_hold={self.max_hold_minutes}m min_rsi={self.entry_max_rsi} "
             f"max_vol={self.entry_max_vol_pct}% min_ai_conf={self.entry_min_ai_conf} "
             f"test_flags={test_flags_str}"
-        )
-
-        # Dynamic Regime 상태 출력
-        print(
-            f"[SHORT_CONFIG][REGIME] mode={current_regime} volatility={last_volatility:.2f}% "
-            f"(SCALPING<{regime_info['thresholds']['scalping']*100:.1f}% "
-            f"DEFENSE>{regime_info['thresholds']['defense']*100:.1f}%)"
         )
 
         # Phase 1.2: 본절 가드 / 조기 트레일링 설정 출력
@@ -715,19 +689,15 @@ class ShortEngine:
         if not self.enabled:
             return False, 0, "engine_disabled"
 
-        # ========================================
-        # Dynamic Regime: 변동성 기반 설정값 업데이트
-        # ========================================
-        self._dynamic_config = self._regime_manager.get_current_config(ohlcv_df)
-        current_regime = self._dynamic_config.get("regime", "STANDARD")
-        regime_volatility = self._dynamic_config.get("volatility", 0) * 100
+        # Task 2-B-1: Dynamic Regime 제거, STANDARD 고정
+        current_regime = "STANDARD"
 
-        # 동적 설정값 추출
-        dynamic_rsi_threshold = self._dynamic_config.get("rsi_buy_threshold", self.entry_max_rsi)
-        dynamic_min_confidence = self._dynamic_config.get("min_confidence", self.entry_min_ai_conf)
-        dynamic_min_volatility = self._dynamic_config.get("min_volatility_pct", 2.0)
-        dynamic_phase3c_enabled = self._dynamic_config.get("phase3c_enabled", True)
-        dynamic_filter_skip = self._dynamic_config.get("filter_skip", False)
+        # 설정값: 환경변수/프로파일 기본값 사용
+        dynamic_rsi_threshold = self.entry_max_rsi
+        dynamic_min_confidence = self.entry_min_ai_conf
+        dynamic_min_volatility = 2.0
+        dynamic_phase3c_enabled = True
+        dynamic_filter_skip = False
 
         # 진입 시도 로그: 현재 적용 설정값 출력
         print(
