@@ -172,6 +172,18 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-03-12 - Phase 2-A 완료 + Task 2-B-1 코드 작업
+- [x] 2-A-1 DRY_RUN 판정 통과 (에러 0건, 49사이클)
+- [x] 2-A-2 DRY_RUN 판정 통과 (에러 0건, 48사이클)
+- [x] Phase 2-A main merge (781da54) — `cleanup/independent-modules` + `cleanup/general-track`
+- [x] 2-A 브랜치 삭제 (로컬 + 리모트)
+- [x] MCP 전면 정리: phase1~5 디렉토리, post7 컨테이너/이미지, WORKLOG*.md, docker-compose 삭제
+- [x] Task 2-B-1 완료: Dynamic Regime 제거 (`ef7478f`)
+  - `src/analysis/volatility_regime.py` 삭제 (436줄)
+  - `short_track.py`, `long_track.py`, `trading_prompt.py` — regime 참조 제거, STANDARD 고정
+  - 총 삭감: 564줄 삭제, 23줄 추가
+- [x] MCP DRY_RUN 컨테이너 `coinet-cleanup-b1` 생성 — 첫 사이클 에러 0건
+
 ### 2026-03-11 - Phase 0 완료 + Task 2-A-1/2-A-2 코드 작업
 - [x] Phase 4/5 DRY_RUN 판정 통과 (에러 0건)
 - [x] `post7-fixes` → `main` merge (Fast-forward, 46e93cc) + push

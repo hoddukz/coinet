@@ -123,28 +123,17 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 | 1 | 배포 | MCP에 git worktree로 두 브랜치 분리 배포 | ✅ |
 |   |      | `coinet-cleanup-2a` (2-A-1) + `coinet-cleanup-2b` (2-A-2) | |
 |   |      | 첫 사이클 에러 0건 확인 완료 | |
-| 2 | 테스트 | `coinet-cleanup-2a` 로그 확인 (1일 1회) | 🔄 관찰중 |
-|   |        | `ssh MCP "/usr/local/bin/docker logs coinet-cleanup-2a 2>&1 \| grep -E 'ERROR\|CRITICAL\|ImportError\|ModuleNotFound'"` | |
-|   |        | 판정: 0건 → 통과 | |
-| 3 | 테스트 | `coinet-cleanup-2b` 로그 확인 (1일 1회) | 🔄 관찰중 |
-|   |        | `ssh MCP "/usr/local/bin/docker logs coinet-cleanup-2b 2>&1 \| grep -E 'ERROR\|CRITICAL\|ImportError\|ModuleNotFound'"` | |
-|   |        | 판정: 0건 → 통과 | |
-| 4 | 테스트 | 정상 사이클 확인 (각 컨테이너 최소 3회 이상) | 🔄 관찰중 |
-|   |        | `ssh MCP "/usr/local/bin/docker logs coinet-cleanup-2a 2>&1 \| grep '다음 실행' \| wc -l"` | |
+| 2 | 테스트 | `coinet-cleanup-2a` 에러 0건, 49사이클 | ✅ |
+| 3 | 테스트 | `coinet-cleanup-2b` 에러 0건, 48사이클 | ✅ |
+| 4 | 테스트 | 정상 사이클 확인 (각 컨테이너 최소 3회 이상) | ✅ |
 
 ### 3/17 (월) — Phase 2-A 완료
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | 판정 | 두 컨테이너 모두 에러 0건 확인 | ⬜ |
-| 2 | Git | main merge (순서대로) | ⬜ |
-|   |      | `git checkout main` | |
-|   |      | `git merge cleanup/independent-modules` | |
-|   |      | `git merge cleanup/general-track` | |
-|   |      | `git push origin main` | |
-| 3 | 정리 | DRY_RUN 컨테이너 2개 + worktree 2개 제거 | ⬜ |
-|   |      | `ssh MCP "/usr/local/bin/docker rm -f coinet-cleanup-2a coinet-cleanup-2b"` | |
-|   |      | `cd /Users/mcp/coinet-test && git worktree remove coinet-cleanup-2a && git worktree remove coinet-cleanup-2b` | |
+| 1 | 판정 | 두 컨테이너 모두 에러 0건 확인 | ✅ |
+| 2 | Git | main merge (781da54) + 브랜치 삭제 (로컬+리모트) | ✅ |
+| 3 | 정리 | 컨테이너 2개 + worktree + post7 + phase1~5 디렉토리 전부 제거 | ✅ |
 
 ---
 
@@ -156,14 +145,14 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | Git | `git checkout -b cleanup/short-b1-dynamic-regime main` | ⬜ |
-| 2 | 코드 | **Task 2-B-1: Dynamic Regime 제거** | ⬜ |
+| 1 | Git | `git checkout -b cleanup/short-b1-dynamic-regime main` | ✅ |
+| 2 | 코드 | **Task 2-B-1: Dynamic Regime 제거** (436줄 삭제, 참조 3파일 수정) | ✅ |
 |   |      | (a) `src/analysis/volatility_regime.py` 삭제 (436줄) | |
-|   |      | (b) `short_track.py` — regime import/호출/조건 제거 | |
-|   |      | (c) `long_track.py` — regime import/호출/조건 제거 | |
-|   |      | (d) `trading_prompt.py` — regime 정보 전달 제거 | |
-| 3 | 검증 | `grep -rn "volatility_regime\|VolatilityRegime" src/ main.py` → 결과 0건 | ⬜ |
-| 4 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b1` 생성 (MCP) | ⬜ |
+|   |      | (b) `short_track.py` — regime import/호출/조건 제거, STANDARD 고정 | |
+|   |      | (c) `long_track.py` — regime import/호출/조건 제거, STANDARD 고정 | |
+|   |      | (d) `trading_prompt.py` — regime import 제거, STANDARD 고정 | |
+| 3 | 검증 | `grep -rn "volatility_regime\|VolatilityRegime" src/ main.py` → 결과 0건 | ✅ |
+| 4 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b1` 생성 (MCP) — 첫 사이클 에러 0건 | ✅ |
 
 ### 3/18~3/19 (화~수) — 2-B-1 관찰 + 2-B-2 코드 작업
 
