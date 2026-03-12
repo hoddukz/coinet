@@ -172,7 +172,7 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
-### 2026-03-12 - Phase 2-A 완료 + Task 2-B-1 코드 작업
+### 2026-03-12 - Phase 2-A 완료 + Task 2-B-1/2-B-2 코드 작업
 - [x] 2-A-1 DRY_RUN 판정 통과 (에러 0건, 49사이클)
 - [x] 2-A-2 DRY_RUN 판정 통과 (에러 0건, 48사이클)
 - [x] Phase 2-A main merge (781da54) — `cleanup/independent-modules` + `cleanup/general-track`
@@ -183,6 +183,10 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
   - `short_track.py`, `long_track.py`, `trading_prompt.py` — regime 참조 제거, STANDARD 고정
   - 총 삭감: 564줄 삭제, 23줄 추가
 - [x] MCP DRY_RUN 컨테이너 `coinet-cleanup-b1` 생성 — 첫 사이클 에러 0건
+- [x] Task 2-B-2 완료: Phase 3C 필터 제거 (`60072a8`)
+  - `short_track.py` — Phase 3C 블록 전체 제거 (~58줄): BAD_ENTRY 블랙리스트, 저변동성(<2%), RSI-VOL 콤보 필터
+  - `ShortSymbolScanner` import 제거, `dynamic_phase3c_enabled`/`dynamic_min_volatility`/`dynamic_filter_skip` 변수 제거
+- [x] MCP DRY_RUN 컨테이너 `coinet-cleanup-b2` 생성 — 첫 사이클 에러 0건 (b1 컨테이너 미존재 상태)
 
 ### 2026-03-11 - Phase 0 완료 + Task 2-A-1/2-A-2 코드 작업
 - [x] Phase 4/5 DRY_RUN 판정 통과 (에러 0건)

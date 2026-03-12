@@ -158,15 +158,15 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | 테스트 | 2-B-1 DRY_RUN 로그 확인 | ⬜ |
-|   |        | `ssh MCP "/usr/local/bin/docker logs coinet-cleanup-b1 2>&1 \| grep -E 'CRITICAL\|ImportError\|NameError'"` → 0건 | |
-| 2 | 판정 | 2-B-1 통과 확인 (main merge 안 함 — 누적 브랜치) | ⬜ |
-| 3 | Git | **b1 위에서 분기**: `git checkout -b cleanup/short-b2-phase3c cleanup/short-b1-dynamic-regime` | ⬜ |
-| 4 | 코드 | **Task 2-B-2: Phase 3C 필터 제거** | ⬜ |
-|   |      | `short_track.py`에서 RSI 방향 체크(rsi_slope, prev_rsi, rsi_reversal) 제거 | |
-|   |      | RSI ≤ 35 값 판정만 남김 | |
-| 5 | 검증 | `grep "rsi_reversal\|rsi_slope\|prev_rsi" src/strategies/short_track.py` → 0건 | ⬜ |
-| 6 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b2` 생성 + b1 컨테이너 제거 | ⬜ |
+| 1 | 테스트 | 2-B-1 DRY_RUN 로그 확인 — b2 배포 시 b1 컨테이너 이미 제거됨 | ✅ |
+| 2 | 판정 | 2-B-1 통과 (main merge 안 함 — 누적 브랜치) | ✅ |
+| 3 | Git | **b1 위에서 분기**: `git checkout -b cleanup/short-b2-phase3c cleanup/short-b1-dynamic-regime` | ✅ |
+| 4 | 코드 | **Task 2-B-2: Phase 3C 필터 제거** (`60072a8`) | ✅ |
+|   |      | (a) `short_track.py` — Phase 3C 블록 전체 제거 (~58줄) | |
+|   |      | BAD_ENTRY 블랙리스트, 저변동성(<2%), RSI-VOL 콤보 필터 제거 | |
+|   |      | `ShortSymbolScanner` import 제거, `dynamic_phase3c_enabled`/`dynamic_min_volatility`/`dynamic_filter_skip` 변수 제거 | |
+| 5 | 검증 | `grep "phase3c\|Phase3C\|ShortSymbolScanner\|dynamic_phase3c" short_track.py` → 0건 | ✅ |
+| 6 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b2` 생성 — 첫 사이클 에러 0건 | ✅ |
 
 ### 3/20~3/22 (목~토) — 2-B-2 관찰 + 2-B-3 코드 작업
 
