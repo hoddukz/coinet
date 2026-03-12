@@ -25,7 +25,6 @@ from enum import Enum
 
 from src.state import short_position_state
 from src.utils.alert_dedup import send_deduped_alert  # P1-599
-from src.short_symbol_scanner import ShortSymbolScanner  # Phase3C 블랙리스트 참조
 
 
 class ExitReason(Enum):
@@ -695,14 +694,11 @@ class ShortEngine:
         # 설정값: 환경변수/프로파일 기본값 사용
         dynamic_rsi_threshold = self.entry_max_rsi
         dynamic_min_confidence = self.entry_min_ai_conf
-        dynamic_min_volatility = 2.0
-        dynamic_phase3c_enabled = True
-        dynamic_filter_skip = False
 
-        # 진입 시도 로그: 현재 적용 설정값 출력
+        # 진입 시도 로그
         print(
             f"[Short] Checking Entry... (Mode: {current_regime}, RSI_Limit: {dynamic_rsi_threshold}, "
-            f"MinConf: {dynamic_min_confidence}%, FilterSkip: {dynamic_filter_skip})"
+            f"MinConf: {dynamic_min_confidence}%)"
         )
 
         # ========================================
@@ -801,58 +797,6 @@ class ShortEngine:
                 print(f"[SHORT_ENTRY][P4] COOLDOWN: {symbol} remaining={remaining}")
                 print(f"[SHORT_ENTRY] decision=SKIP reason=timeout_cooldown")
                 return False, 0, f"timeout_cooldown: {symbol} remaining={remaining}"
-
-        # ========================================
-        # Phase 3C: BAD_ENTRY 차단 필터
-        # Walk-forward 분석으로 검증된 패턴 기반
-        # Dynamic Regime: SCALPING 모드(filter_skip=True)에서는 전체 필터 우회
-        # ========================================
-        phase3c_env_enabled = os.getenv("SHORT_PHASE3C_FILTER", "true").lower() == "true"
-        phase3c_enabled = phase3c_env_enabled and dynamic_phase3c_enabled and not dynamic_filter_skip
-
-        # SCALPING 모드에서 필터 전체 스킵 알림
-        if dynamic_filter_skip:
-            print(f"[Short][P3C] BYPASSED - FilterSkip=True (Mode: {current_regime}, Low Volatility Market)")
-        elif phase3c_env_enabled and not dynamic_phase3c_enabled:
-            print(f"[Short][P3C] BYPASSED - Phase3C disabled for {current_regime} mode")
-
-        if phase3c_enabled:
-            # 심볼 정규화: KRW-TRX → TRX
-            base_symbol = (symbol or "").split("-")[-1].upper()
-
-            # 변동성 정규화: fraction(0.0123) → percent(1.23)
-            vol_pct = volatility_pct
-            if vol_pct is not None and vol_pct <= 1.0 and vol_pct > 0:
-                vol_pct = vol_pct * 100.0
-            elif vol_pct is None:
-                vol_pct = 0.0
-
-            # (1) 고위험 심볼 차단 (BAD_ENTRY > 50% 일관)
-            # 스캐너와 동기화된 블랙리스트 사용 (KRW- 접두사 제거하여 비교)
-            bad_entry_symbols = {s.replace("KRW-", "") for s in ShortSymbolScanner.PHASE3C_BAD_ENTRY_SYMBOLS}
-            if base_symbol in bad_entry_symbols:
-                print(f"[Short][P3C] BAD_ENTRY_SYMBOL: {base_symbol} in {bad_entry_symbols}")
-                print(f"[Short] decision=SKIP reason=phase3c_bad_symbol")
-                return False, 0, f"phase3c_reject: bad_entry_symbol={base_symbol}"
-
-            # (2) 저변동성 차단 (BAD_ENTRY 52-66%)
-            # Dynamic Regime: 모드별 최소 변동성 적용
-            min_volatility = dynamic_min_volatility
-            if vol_pct > 0 and vol_pct < min_volatility:
-                print(f"[Short][P3C] LOW_VOLATILITY: {vol_pct:.2f}% < {min_volatility}%")
-                print(f"[Short] decision=SKIP reason=phase3c_low_volatility")
-                return False, 0, f"phase3c_reject: low_volatility={vol_pct:.2f}% < {min_volatility}%"
-
-            # (3) RSI 25-35 + 중저변동성 콤보 차단
-            rsi_danger_low = float(os.getenv("SHORT_PHASE3C_RSI_DANGER_LOW", "25"))
-            rsi_danger_high = float(os.getenv("SHORT_PHASE3C_RSI_DANGER_HIGH", "35"))
-            vol_danger_max = float(os.getenv("SHORT_PHASE3C_VOL_DANGER_MAX", "4.0"))
-            if rsi_danger_low <= rsi <= rsi_danger_high and vol_pct > 0 and vol_pct < vol_danger_max:
-                print(f"[Short][P3C] RSI_VOL_COMBO: RSI={rsi:.1f} in [{rsi_danger_low}-{rsi_danger_high}] + vol={vol_pct:.2f}% < {vol_danger_max}%")
-                print(f"[Short] decision=SKIP reason=phase3c_rsi_vol_combo")
-                return False, 0, f"phase3c_reject: rsi_vol_combo rsi={rsi:.1f} vol={vol_pct:.2f}%"
-
-            print(f"[Short][P3C] passed: symbol={base_symbol} rsi={rsi:.1f} vol={vol_pct:.2f}%")
 
         # 진입 모드별 판단
         should_buy = False
