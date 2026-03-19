@@ -172,6 +172,17 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-03-19 - Task 2-B-3 완료 + 판정 통과
+- [x] 2-B-2 판정 통과 (45사이클, 에러 0건)
+- [x] 2-B-3 판정 통과 (186사이클, 에러 0건)
+- [x] Task 2-B-3 완료: SHORT 프로파일 3종 제거 (`43966ee`)
+  - `PROFILE_DEFAULTS` dict 삭제 (conservative/standard/aggressive, 32줄)
+  - `_resolve_profile`, `_parse_with_profile`, `_log_profile_applied` 메서드 삭제
+  - standard 기본값을 `_parse_float`/`_parse_int`로 직접 적용
+  - 총 82줄 삭제, 12줄 추가
+- [x] b1/b2 컨테이너 + worktree + 이미지 정리 완료
+- [x] DRY_RUN 환경 NAS → 아이맥 이전 완료
+
 ### 2026-03-12 - Phase 2-A 완료 + Task 2-B-1/2-B-2 코드 작업
 - [x] 2-A-1 DRY_RUN 판정 통과 (에러 0건, 49사이클)
 - [x] 2-A-2 DRY_RUN 판정 통과 (에러 0건, 48사이클)

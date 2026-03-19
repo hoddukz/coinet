@@ -172,21 +172,22 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | 테스트 | 2-B-2 DRY_RUN 로그 확인 → 0건 | ⬜ |
-| 2 | 판정 | 2-B-2 통과 확인 (main merge 안 함) | ⬜ |
-| 3 | Git | **b2 위에서 분기**: `git checkout -b cleanup/short-b3-profiles cleanup/short-b2-phase3c` | ⬜ |
-| 4 | 코드 | **Task 2-B-3: SHORT 프로파일 3종 제거** | ⬜ |
-|   |      | AGGRESSIVE/BALANCED/DEFENSIVE 프로파일 스위치 제거 | |
-|   |      | 단일 파라미터 세트(환경변수 직접 참조)로 단순화 | |
-| 5 | 검증 | `grep "AGGRESSIVE\|DEFENSIVE\|BALANCED\|SHORT_PROFILE" src/strategies/short_track.py` → 0건 | ⬜ |
-| 6 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b3` 생성 + b2 컨테이너 제거 | ⬜ |
+| 1 | 테스트 | 2-B-2 DRY_RUN 로그 확인 — 45사이클, 에러 0건 | ✅ |
+| 2 | 판정 | 2-B-2 통과 (main merge 안 함 — 누적 브랜치) | ✅ |
+| 3 | Git | **b2 위에서 분기**: `git checkout -b cleanup/short-b3-profiles cleanup/short-b2-phase3c` | ✅ |
+| 4 | 코드 | **Task 2-B-3: SHORT 프로파일 3종 제거** (`43966ee`) | ✅ |
+|   |      | PROFILE_DEFAULTS dict 삭제 (conservative/standard/aggressive) | |
+|   |      | `_resolve_profile`, `_parse_with_profile`, `_log_profile_applied` 삭제 | |
+|   |      | standard 기본값을 `_parse_float`/`_parse_int`로 직접 적용 | |
+| 5 | 검증 | `grep "AGGRESSIVE\|DEFENSIVE\|BALANCED\|SHORT_PROFILE\|PROFILE_DEFAULTS" short_track.py` → 0건 | ✅ |
+| 6 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b3` 생성 + b1/b2 컨테이너 제거 | ✅ |
 
 ### 3/23~3/25 (일~화) — 2-B-3 관찰 + 2-B-4 코드 작업
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | 테스트 | 2-B-3 DRY_RUN 로그 확인 → 0건 | ⬜ |
-| 2 | 판정 | 2-B-3 통과 확인 (main merge 안 함) | ⬜ |
+| 1 | 테스트 | 2-B-3 DRY_RUN 로그 확인 — 186사이클, 에러 0건 | ✅ |
+| 2 | 판정 | 2-B-3 통과 (main merge 안 함 — 누적 브랜치) | ✅ |
 | 3 | Git | **b3 위에서 분기**: `git checkout -b cleanup/short-b4-timeout-class cleanup/short-b3-profiles` | ⬜ |
 | 4 | 코드 | **Task 2-B-4: TIMEOUT 분류 제거** | ⬜ |
 |   |      | (a) `short_track.py` — BAD_ENTRY/PARTIAL/MISS 세분류 제거, TIMEOUT 단일화 | |
