@@ -458,13 +458,6 @@ class OrderExecutor:
         if short_engine:
             pos = short_engine.get_position()
             if pos:
-                # TIMEOUT 분류
-                if short_exit_reason:
-                    from src.strategies.short_track import ExitReason as ShortExitReason
-                    if short_exit_reason == ShortExitReason.TIMEOUT:
-                        mfe_pct = (pos.highest_price - pos.entry_price) / pos.entry_price if pos.entry_price > 0 else 0
-                        short_engine.record_timeout_exit(symbol, mfe_pct, target_tp_pct=short_engine.tp_pct)
-
                 short_engine.close_position(short_exit_reason or short_engine._get_exit_reason_enum(exit_reason), trader=self.trader)
 
                 # SHORT 청산 통계

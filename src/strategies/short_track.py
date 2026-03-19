@@ -149,24 +149,6 @@ class ShortEngine:
         self.ai_tp_fallback = os.getenv("SHORT_AI_TP_FALLBACK", "cancel").lower()
 
         # ========================================
-        # Phase 4: TIMEOUT 정책 관리
-        # ========================================
-        self.timeout_policy_enabled = os.getenv("SHORT_TIMEOUT_POLICY", "true").lower() == "true"
-        # BAD_ENTRY 발생 시 심볼 쿨다운 시간 (N회 대신 시간 기반)
-        self.bad_entry_cooldown_hours = self._parse_float("SHORT_BAD_ENTRY_COOLDOWN_HOURS", 2.0)
-        # PARTIAL 발생 시 TP 완화 비율 (기존 TP * 이 값) - 차단 X, 힌트용
-        self.partial_tp_relax_ratio = self._parse_float("SHORT_PARTIAL_TP_RELAX_RATIO", 0.7)
-        # MISS_BY_TIME 발생 시 HOLD 연장 배수 - 차단 X, 힌트용
-        self.miss_hold_extend_ratio = self._parse_float("SHORT_MISS_HOLD_EXTEND_RATIO", 1.5)
-        # TIMEOUT 분류 기준 (MFE %)
-        self.timeout_mfe_bad_entry = self._parse_float("SHORT_TIMEOUT_MFE_BAD_ENTRY", 0.5)  # MFE < 0.5% → BAD_ENTRY
-        self.timeout_mfe_partial = self._parse_float("SHORT_TIMEOUT_MFE_PARTIAL", 1.5)  # 0.5% ≤ MFE < 1.5% → PARTIAL
-        self.timeout_miss_ratio = self._parse_float("SHORT_TIMEOUT_MISS_RATIO", 0.8)  # MFE ≥ 목표의 80% → MISS_BY_TIME
-        # 상태: 최근 TIMEOUT 타입 (로그/분석용)
-        self._last_timeout_type: Optional[str] = None  # BAD_ENTRY / PARTIAL / MISS_BY_TIME
-        self._last_timeout_symbol: Optional[str] = None
-
-        # ========================================
         # Phase 4: 레짐 스위치 (DEFENSE/ATTACK)
         # ========================================
         self.regime_switch_enabled = os.getenv("SHORT_REGIME_SWITCH", "true").lower() == "true"
@@ -717,17 +699,6 @@ class ShortEngine:
 
         print(f"[SHORT_ENTRY][GUARD] all guards passed")
 
-        # ========================================
-        # Phase 4: TIMEOUT 쿨다운 체크 (BAD_ENTRY 발생 심볼)
-        # ========================================
-        if self.timeout_policy_enabled:
-            from src.state import timeout_block_state
-            in_cooldown, remaining = timeout_block_state.is_symbol_in_cooldown(symbol)
-            if in_cooldown:
-                print(f"[SHORT_ENTRY][P4] COOLDOWN: {symbol} remaining={remaining}")
-                print(f"[SHORT_ENTRY] decision=SKIP reason=timeout_cooldown")
-                return False, 0, f"timeout_cooldown: {symbol} remaining={remaining}"
-
         # 진입 모드별 판단
         should_buy = False
         reason = ""
@@ -1257,109 +1228,6 @@ class ShortEngine:
             target = entry_price * (1 + self.tp_pct)
             print(f"[SHORT_LIMIT_TP] target_price using tp_pct: entry={entry_price:,.0f} gain={self.tp_pct:.2%} target={target:,.0f}")
         return target
-
-    # ========================================
-    # Phase 4: TIMEOUT 분류 및 정책 적용
-    # ========================================
-    def _classify_timeout(self, mfe_pct: float, target_tp_pct: Optional[float] = None) -> str:
-        """
-        Phase 4: TIMEOUT 분류
-
-        Args:
-            mfe_pct: 최고가 대비 진입가 상승률 (0.01 = 1%)
-            target_tp_pct: 목표 익절률 (MISS_BY_TIME 판단용)
-
-        Returns:
-            str: "BAD_ENTRY" | "PARTIAL" | "MISS_BY_TIME"
-
-        분류 기준:
-            - BAD_ENTRY: MFE < 0.5% (진입 자체가 틀림)
-            - MISS_BY_TIME: 목표의 80% 이상 도달 (시간만 부족, 거의 성공)
-            - PARTIAL: 그 외 (방향은 맞았으나 목표에 많이 못 미침)
-        """
-        # MFE를 퍼센트로 변환 (0.01 → 1.0%)
-        mfe_pct_value = mfe_pct * 100 if mfe_pct < 1 else mfe_pct
-
-        # BAD_ENTRY: MFE < 0.5% (진입 자체가 틀림)
-        if mfe_pct_value < self.timeout_mfe_bad_entry:
-            return "BAD_ENTRY"
-
-        # 목표가 있는 경우: 목표 대비 비율로 판단
-        if target_tp_pct is not None and target_tp_pct > 0:
-            target_pct_value = target_tp_pct * 100 if target_tp_pct < 1 else target_tp_pct
-            # MISS_BY_TIME: 목표의 80% 이상 도달 (시간만 부족)
-            if mfe_pct_value >= target_pct_value * self.timeout_miss_ratio:
-                return "MISS_BY_TIME"
-            else:
-                # 목표의 80% 미만 → PARTIAL (방향 맞았으나 목표까지 멀었음)
-                return "PARTIAL"
-
-        # 목표가 없는 경우: 절대 MFE 기준으로 분류
-        if mfe_pct_value < self.timeout_mfe_partial:
-            return "PARTIAL"
-
-        # MFE >= 1.5%면 MISS_BY_TIME (목표 없이 절대 기준)
-        return "MISS_BY_TIME"
-
-    def record_timeout_exit(self, symbol: str, mfe_pct: float, target_tp_pct: Optional[float] = None):
-        """
-        Phase 4: TIMEOUT 발생 시 분류 및 정책 적용
-
-        - BAD_ENTRY: 심볼 쿨다운 설정 (시간 기반)
-        - PARTIAL: 통계만 기록, 차단 X
-        - MISS_BY_TIME: 통계만 기록, 차단 X
-
-        Args:
-            symbol: 심볼
-            mfe_pct: 최고가 대비 진입가 상승률
-            target_tp_pct: 목표 익절률
-        """
-        if not self.timeout_policy_enabled:
-            return
-
-        # 분류
-        timeout_class = self._classify_timeout(mfe_pct, target_tp_pct)
-        self._last_timeout_type = timeout_class
-        self._last_timeout_symbol = symbol
-
-        mfe_display = mfe_pct * 100 if mfe_pct < 1 else mfe_pct
-        print(f"[SHORT_TIMEOUT][P4] symbol={symbol} class={timeout_class} mfe={mfe_display:.2f}%")
-
-        from src.state import timeout_block_state
-
-        if timeout_class == "BAD_ENTRY":
-            # BAD_ENTRY: 심볼 쿨다운 설정
-            timeout_block_state.set_symbol_cooldown(symbol, hours=self.bad_entry_cooldown_hours)
-            print(f"[SHORT_TIMEOUT][P4] ACTION: cooldown {self.bad_entry_cooldown_hours}h for {symbol}")
-
-        elif timeout_class == "PARTIAL":
-            # PARTIAL: 차단 X, 통계만 기록
-            timeout_block_state.record_partial(symbol)
-            print(f"[SHORT_TIMEOUT][P4] ACTION: record_partial (no block)")
-
-        elif timeout_class == "MISS_BY_TIME":
-            # MISS_BY_TIME: 차단 X, 통계만 기록
-            timeout_block_state.record_miss_by_time(symbol)
-            print(f"[SHORT_TIMEOUT][P4] ACTION: record_miss (no block)")
-
-    def get_timeout_policy_info(self) -> dict:
-        """Phase 4: TIMEOUT 정책 상태 정보"""
-        from src.state import timeout_block_state
-
-        return {
-            "enabled": self.timeout_policy_enabled,
-            "bad_entry_cooldown_hours": self.bad_entry_cooldown_hours,
-            "mfe_thresholds": {
-                "bad_entry": self.timeout_mfe_bad_entry,
-                "partial": self.timeout_mfe_partial,
-                "miss_ratio": self.timeout_miss_ratio,
-            },
-            "last_timeout": {
-                "type": self._last_timeout_type,
-                "symbol": self._last_timeout_symbol,
-            },
-            "active_cooldowns": timeout_block_state.get_all_cooldowns(),
-        }
 
     # ========================================
     # Phase 4: 레짐 스위치 (DEFENSE/ATTACK)
