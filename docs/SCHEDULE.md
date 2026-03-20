@@ -188,32 +188,35 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 |---|------|------|------|
 | 1 | 테스트 | 2-B-3 DRY_RUN 로그 확인 — 186사이클, 에러 0건 | ✅ |
 | 2 | 판정 | 2-B-3 통과 (main merge 안 함 — 누적 브랜치) | ✅ |
-| 3 | Git | **b3 위에서 분기**: `git checkout -b cleanup/short-b4-timeout-class cleanup/short-b3-profiles` | ⬜ |
-| 4 | 코드 | **Task 2-B-4: TIMEOUT 분류 제거** | ⬜ |
-|   |      | (a) `short_track.py` — BAD_ENTRY/PARTIAL/MISS 세분류 제거, TIMEOUT 단일화 | |
-|   |      | (b) `src/analysis/timeout_analyzer.py` 삭제 | |
-|   |      | (c) `src/analysis/market_regime.py` — TIMEOUT 의존 코드 제거 또는 파일 삭제 | |
-| 5 | 검증 | `grep "BAD_ENTRY\|MISS_BY_TIME\|PARTIAL_SUCCESS\|timeout_analyzer" src/` → 0건 | ⬜ |
-| 6 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b4` 생성 + b3 컨테이너 제거 | ⬜ |
+| 3 | Git | **b3 위에서 분기**: `git checkout -b cleanup/short-b4-timeout-class cleanup/short-b3-profiles` | ✅ |
+| 4 | 코드 | **Task 2-B-4: TIMEOUT 분류 제거** (`c51800d`) | ✅ |
+|   |      | (a) `short_track.py` — BAD_ENTRY/PARTIAL/MISS 세분류, 쿨다운 체크, 정책 파라미터 제거 (-132줄) | |
+|   |      | (b) `src/analysis/timeout_analyzer.py` 삭제 (390줄) | |
+|   |      | (c) `src/state/timeout_block_state.py` 삭제 (217줄) | |
+|   |      | (d) `src/order_executor.py` — `record_timeout_exit()` 호출 제거 | |
+|   |      | (e) `src/analysis/__init__.py` — timeout_analyzer export 제거 | |
+| 5 | 검증 | `grep "timeout_analyzer\|timeout_block_state\|_classify_timeout\|MISS_BY_TIME" src/` → 0건 | ✅ |
+| 6 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b4` 생성 + b3 제거 — 22사이클 코드에러 0건 | ✅ |
 
 ### 3/26~3/28 (수~금) — 2-B-4 관찰 + 2-B-5 코드 작업
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | 테스트 | 2-B-4 DRY_RUN 로그 확인 → 0건 | ⬜ |
-| 2 | 판정 | 2-B-4 통과 확인 (main merge 안 함) | ⬜ |
-| 3 | Git | **b4 위에서 분기**: `git checkout -b cleanup/short-b5-regime-switch cleanup/short-b4-timeout-class` | ⬜ |
-| 4 | 코드 | **Task 2-B-5: DEFENSE/ATTACK 레짐 스위치 제거** | ⬜ |
-|   |      | (a) `short_track.py` — regime 기반 동적 파라미터 조정 제거 | |
-|   |      | (b) `src/state/market_regime_state.py` 삭제 | |
-|   |      | (c) `main.py` — market_regime_state 초기화/업데이트 제거 | |
-| 5 | 코드 | **src/orders/ 제거** (2-A-1에서 이동됨 — short_track.py 의존성) | ⬜ |
-|   |      | (a) `short_track.py` — `set_limit_tp()`, `check_limit_order_fill()`, `cancel_limit_order()` 메서드 제거 | |
-|   |      | (b) `short_cycle.py` — 위 메서드 호출부 제거 | |
-|   |      | (c) `src/orders/` 디렉토리 전체 삭제 | |
-| 6 | 검증 | `grep "DEFENSE\|ATTACK\|market_regime_state" src/ main.py` → 0건 | ⬜ |
-|   |      | `grep -rn "from src.orders\|pending_orders\|limit_tp\|limit_order_fill" src/ main.py` → 0건 | |
-| 7 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b5` 생성 + b4 컨테이너 제거 | ⬜ |
+| 1 | 테스트 | 2-B-4 DRY_RUN 로그 확인 — 22사이클 코드에러 0건 (네트워크 Traceback은 bridge DNS 문제) | ✅ |
+| 2 | 판정 | 2-B-4 통과 (main merge 안 함 — 누적 브랜치) | ✅ |
+| 3 | Git | **b4 위에서 분기**: `git checkout -b cleanup/short-b5-regime-switch cleanup/short-b4-timeout-class` | ✅ |
+| 4 | 코드 | **Task 2-B-5: DEFENSE/ATTACK 레짐 스위치 제거** (`80c9f31`) | ✅ |
+|   |      | (a) `short_track.py` — regime init/ATTACK HOLD 연장/update_regime/get_regime_info 등 제거 (-304줄) | |
+|   |      | (b) `src/analysis/market_regime.py` 삭제 (271줄) | |
+|   |      | (c) `src/state/market_regime_state.py` 삭제 (116줄) | |
+|   |      | (d) `short_cycle.py` — `update_regime()` 호출 + limit_tp 체크/취소 제거 (-27줄) | |
+| 5 | 코드 | **src/orders/ 제거 + limit_tp 전체 제거** | ✅ |
+|   |      | (a) `src/orders/` 디렉토리 삭제 (846줄) | |
+|   |      | (b) `short_track.py` — register/check/cancel_limit_order + calculate_target_price 제거 | |
+|   |      | (c) `order_executor.py` — register_limit + handle_limit_tp_fill 제거 (-89줄) | |
+|   |      | (d) `short/long_position_state.py` — limit_tp 파라미터/필드 제거 | |
+| 6 | 검증 | `grep "DEFENSE\|ATTACK\|market_regime_state\|from src.orders\|limit_tp" src/` → 0건 | ✅ |
+| 7 | 배포 | DRY_RUN 컨테이너 `coinet-cleanup-b5` 생성 + b4 제거 | ⬜ |
 
 ### 3/29~3/30 (토~일) — 2-B-5 관찰
 

@@ -172,6 +172,16 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-03-20 - Task 2-B-4 판정 + Task 2-B-5 코드 작업
+- [x] 2-B-4 판정 통과 (22사이클 코드에러 0건, 네트워크 Traceback은 bridge DNS → --network host로 해결)
+- [x] Task 2-B-4 완료: TIMEOUT 분류 제거 (`c51800d`, 758줄 삭제)
+- [x] Task 2-B-5 완료: DEFENSE/ATTACK 레짐 + src/orders/ + limit_tp 전체 제거 (`80c9f31`, 1,694줄 삭제)
+  - `market_regime.py` (271줄) + `market_regime_state.py` (116줄) 삭제
+  - `src/orders/` 디렉토리 전체 삭제 (846줄)
+  - `short_track.py` 레짐 스위치 + limit_tp 메서드 제거 (-304줄)
+  - `order_executor.py` limit_tp 호출부 제거 (-89줄)
+  - `short/long_position_state.py` limit_tp 파라미터 제거
+
 ### 2026-03-19 - Task 2-B-3 완료 + 판정 통과
 - [x] 2-B-2 판정 통과 (45사이클, 에러 0건)
 - [x] 2-B-3 판정 통과 (186사이클, 에러 0건)
