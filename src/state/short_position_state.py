@@ -149,12 +149,10 @@ def save_position(
     breakeven_guard_active: bool = False,  # Phase 1.2
     mode: str = "rule",
     entry_reason: str = "",
-    limit_tp_uuid: str = None,
-    limit_tp_price: float = 0,
     meta: dict = None,
 ) -> bool:
     """
-    포지션 상태 저장 (P1-553-R01 + P1-574 + P1-622 + Phase 1.2)
+    포지션 상태 저장 (P1-553-R01 + P1-574 + Phase 1.2)
 
     Args:
         symbol: 심볼
@@ -166,8 +164,6 @@ def save_position(
         breakeven_guard_active: Phase 1.2 본절 가드 활성화 여부
         mode: 진입 모드 (rule/ai)
         entry_reason: P1-574 진입 사유
-        limit_tp_uuid: P1-622 지정가 익절 주문 UUID
-        limit_tp_price: P1-622 지정가 익절 목표가
         meta: 추가 메타데이터 (LONG과 통일)
 
     Returns:
@@ -192,17 +188,13 @@ def save_position(
             "exit_reason": None,  # P1-574
             "last_update_at": now,  # P1-574
             "saved_at": now,
-            "meta": meta or {},  # P1-622: LONG과 스키마 통일
-            # P1-622: 지정가 익절 주문 정보
-            "limit_tp_uuid": limit_tp_uuid,
-            "limit_tp_price": limit_tp_price,
+            "meta": meta or {},
         }
         from src.utils.state_utils import atomic_write_json
         atomic_write_json(STATE_FILE, data)
         # P1-584 R4: 표준 로그
-        limit_info = f" limit_tp={limit_tp_price:,.0f}" if limit_tp_uuid else ""
         be_info = " be_guard=ON" if breakeven_guard_active else ""
-        print(f"[SHORT_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}{limit_info}{be_info}")
+        print(f"[SHORT_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}{be_info}")
         return True
     except Exception as e:
         print(f"[SHORT_STATE] save failed reason=exception error={e}")

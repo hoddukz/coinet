@@ -244,22 +244,6 @@ class OrderExecutor:
         # short_engine 포지션 등록 (SSOT)
         short_engine.open_position(symbol, result.price, result.quantity, entry_meta=entry_meta)
 
-        # 지정가 익절 주문 등록
-        target_price = short_engine.calculate_target_price(
-            entry_price=result.price,
-            expected_gain_pct=expected_gain_pct,
-        )
-        limit_uuid = short_engine.register_limit_take_profit(
-            trader=self.trader,
-            symbol=symbol,
-            quantity=result.quantity,
-            target_price=target_price,
-        )
-        if limit_uuid:
-            print(f"[OrderExecutor][SHORT_LIMIT_TP] 지정가 익절 등록: target={target_price:,.0f}원")
-        else:
-            print(f"[OrderExecutor][SHORT_LIMIT_TP][WARN] 지정가 익절 등록 실패 - 기존 로직으로 폴백")
-
     def _record_general_buy(self, symbol, result, short_engine):
         """GENERAL 트랙 매수 상태 기록"""
         # SHORT 엔진 포지션 등록 (활성화된 경우)
@@ -559,76 +543,3 @@ class OrderExecutor:
         except Exception as e:
             print(f"[OrderExecutor][{track}_MULTI][WARN] close failed: {e}")
 
-    # ========================================
-    # 지정가 익절 체결 처리 (SHORT)
-    # ========================================
-    def handle_limit_tp_fill(
-        self,
-        *,
-        symbol: str,
-        short_engine,
-        fill_price: float,
-    ) -> SellResult:
-        """
-        SHORT 지정가 익절 체결 처리 (이미 체결된 것을 확인 후 호출)
-
-        Args:
-            symbol: 종목 심볼
-            short_engine: ShortEngine
-            fill_price: 체결가
-        """
-        from src.strategies.short_track import ExitReason as ShortExitReason
-
-        pos = short_engine.get_position()
-        if not pos:
-            return SellResult(success=False, symbol=symbol, message="no_position")
-
-        pnl = (fill_price - pos.entry_price) * pos.quantity
-        pnl_pct = (fill_price - pos.entry_price) / pos.entry_price * 100
-
-        print(f"[OrderExecutor][SHORT_LIMIT_TP] 지정가 익절 체결!")
-        print(f"[OrderExecutor][SHORT_LIMIT_TP] qty={pos.quantity:.8f} price={fill_price:,.0f} pnl={pnl:+,.0f} ({pnl_pct:+.2f}%)")
-
-        # short_engine 포지션 정리
-        short_engine.close_position(ShortExitReason.TAKE_PROFIT, trader=self.trader)
-
-        # 멀티 포지션 정리
-        self._close_multi_position("SHORT", symbol, fill_price, pos.quantity, "limit_take_profit")
-
-        # 거래 기록
-        self.trading_stats.record_trade(
-            symbol=symbol,
-            entry_price=pos.entry_price,
-            exit_price=fill_price,
-            quantity=pos.quantity,
-            exit_reason="limit_take_profit",
-            sell_fee=0,
-        )
-
-        # SHORT 청산 통계
-        holding_minutes = (datetime.now() - pos.entry_time).total_seconds() / 60
-        self.trading_stats.record_short_exit(pnl, holding_minutes)
-
-        # 텔레그램 알림
-        if self.notifier:
-            self.notifier.send_trade_alert(
-                action="SELL",
-                symbol=symbol,
-                price=fill_price,
-                quantity=pos.quantity,
-                amount=fill_price * pos.quantity,
-                reason="[SHORT_ENGINE] limit_take_profit",
-                pnl=pnl,
-                pnl_pct=pnl_pct,
-            )
-
-        return SellResult(
-            success=True,
-            symbol=symbol,
-            price=fill_price,
-            quantity=pos.quantity,
-            amount=fill_price * pos.quantity,
-            pnl=pnl,
-            pnl_pct=pnl_pct,
-            exit_reason="limit_take_profit",
-        )

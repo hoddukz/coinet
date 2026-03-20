@@ -126,9 +126,6 @@ def run(ctx: CycleContext) -> TrackResult:
         sys.exit(1)
     short_engine.print_status_oneline()
 
-    # 레짐 업데이트
-    short_engine.update_regime()
-
     # 포지션 정합성 체크
     if short_engine.enabled:
         if ctx.dry_run:
@@ -214,24 +211,6 @@ def run(ctx: CycleContext) -> TrackResult:
 def _check_short_exit(ctx: CycleContext, short_engine, context, symbol: str) -> TrackResult:
     """SHORT 포지션 청산 체크 (지정가 익절 + 시장가 청산)"""
 
-    # 지정가 익절 체결 확인 (최우선)
-    limit_tp_info = short_engine.get_limit_tp_info()
-    if limit_tp_info["has_order"]:
-        limit_filled, limit_fill_price = short_engine.check_limit_order_fill(ctx.trader)
-        if limit_filled:
-            executor = OrderExecutor(ctx.trader, ctx.trading_stats, ctx.position_manager, ctx.notifier)
-            limit_tp_result = executor.handle_limit_tp_fill(
-                symbol=short_engine.get_position().symbol if short_engine.get_position() else symbol,
-                short_engine=short_engine,
-                fill_price=limit_fill_price,
-            )
-            if limit_tp_result.success:
-                ctx.cycle_summary["exit"] = "LIMIT_TP"
-                ctx.cycle_summary["reason"] = "limit_take_profit"
-                ctx.cycle_summary["pos"] = "CLOSED"
-                print_cycle_summary(ctx.cycle_summary)
-                return TrackResult(action=CycleResult.RETURN, reason="LIMIT_TP")
-
     # 크로스 심볼 가드
     pos_for_guard = short_engine.get_position()
     if pos_for_guard and pos_for_guard.symbol != symbol:
@@ -253,12 +232,6 @@ def _check_short_exit(ctx: CycleContext, short_engine, context, symbol: str) -> 
         sell_qty = ctx.position if ctx.position > 0 else (pos.quantity if pos else 0)
         if pos and sell_qty > 0:
             print(f"🔴 SHORT 엔진 청산 실행: {sell_qty:.8f}")
-
-            # 지정가 익절 주문 취소 (시장가 청산 전)
-            limit_tp_info = short_engine.get_limit_tp_info()
-            if limit_tp_info["has_order"]:
-                print(f"[SHORT_LIMIT_TP] 시장가 청산 전 지정가 취소")
-                short_engine.cancel_limit_order(ctx.trader)
 
             # CLOSING 상태 전환
             short_position_state.set_closing(reason=exit_reason.value)

@@ -47,9 +47,6 @@ def _migrate_v1_to_v2(data: dict) -> dict:
     data.setdefault("opened_by", "long")
     # saved_at 추가
     data.setdefault("saved_at", data.get("last_update_at", datetime.now().isoformat()))
-    # 지정가 익절 필드 추가 (향후 확장용)
-    data.setdefault("limit_tp_uuid", None)
-    data.setdefault("limit_tp_price", 0)
     print(f"[LONG_STATE] migrated v1 -> v2")
     return data
 
@@ -157,13 +154,11 @@ def save_position(
     mode: str = "long",
     entry_reason: str = "",
     meta: dict = None,
-    limit_tp_uuid: str = None,
-    limit_tp_price: float = 0,
     # 하위호환: opened_at 파라미터도 허용
     opened_at: datetime = None,
 ) -> bool:
     """
-    포지션 상태 저장 (P1-622: SHORT 스키마 통일)
+    포지션 상태 저장
 
     Args:
         symbol: 심볼
@@ -175,8 +170,6 @@ def save_position(
         mode: 진입 모드 (long/ai)
         entry_reason: 진입 사유
         meta: 추가 메타데이터
-        limit_tp_uuid: 지정가 익절 주문 UUID
-        limit_tp_price: 지정가 익절 목표가
 
     Returns:
         bool: 성공 여부
@@ -210,9 +203,6 @@ def save_position(
             "last_update_at": now,
             "saved_at": now,
             "meta": meta or {},
-            # P1-622: 지정가 익절 필드
-            "limit_tp_uuid": limit_tp_uuid,
-            "limit_tp_price": limit_tp_price,
         }
         # P1-603: 원자적 쓰기
         try:
@@ -223,8 +213,7 @@ def save_position(
             with open(STATE_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
 
-        limit_info = f" limit_tp={limit_tp_price:,.0f}" if limit_tp_uuid else ""
-        print(f"[LONG_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}{limit_info}")
+        print(f"[LONG_STATE] save symbol={symbol} qty={quantity:.8f} price={entry_price:,.0f}")
         return True
     except Exception as e:
         print(f"[LONG_STATE] save failed reason=exception error={e}")
