@@ -133,6 +133,10 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
   - phase1 uncommitted에 `_FallbackProvider` 코드 이미 구현됨
   - 실거래(컨테이너 1개)에서는 Groq TPD 충분 → 우선순위 낮음
 
+## TODO (Phase 3 이후 리팩토링)
+- [ ] **trader.py 헬퍼 메서드 추출** — `execute_buy`/`execute_sell` 내 실패 케이스마다 `TradeResult(...)` 반복 구성 (5~6회). `_make_failed_buy_result()` 등 헬퍼로 묶으면 ~150줄 추가 감소 가능 (1,061줄 → ~900줄)
+- [ ] **short_track.py 잔여 stub 정리** — `_dynamic_config`, `get_dynamic_config()`, `ohlcv_df` 파라미터, `long_track.py`의 `update_regime()` stub
+
 ## TODO (Phase 4 준비)
 - [ ] **P1-623 검증**: 다음 진입 후 entry_rsi, target_tp_pct, mfe_pct 채워지는지 확인
 - [ ] rsi_slope 계산 로직 추가 (ohlcv_cache 연동)
