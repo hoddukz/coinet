@@ -194,7 +194,7 @@ class LongTrackStrategy:
         self._guardrail_daily_loss = 0.0
         self._guardrail_consecutive_sl = 0
 
-        self._dynamic_config: Dict = {}  # 현재 적용 중인 동적 설정
+
 
         # P1-596: 설정 로그
         self._print_config()
@@ -354,10 +354,9 @@ class LongTrackStrategy:
         dry_run: bool = True,
         ai_decision: str = "HOLD",
         ai_confidence: float = 0,
-        ohlcv_df=None,  # Dynamic Regime: OHLCV DataFrame
     ) -> LongDecision:
         """
-        LONG 트랙 매수 평가 (P1-606: AI 동시 충족 + Dynamic Regime)
+        LONG 트랙 매수 평가 (P1-606: AI 동시 충족)
 
         Args:
             symbol: 심볼
@@ -366,7 +365,6 @@ class LongTrackStrategy:
             dry_run: DRY RUN 모드 여부
             ai_decision: AI 판단 ("BUY"/"SELL"/"HOLD")
             ai_confidence: AI 확신도 (0~100)
-            ohlcv_df: OHLCV DataFrame for Dynamic Regime calculation
 
         Returns:
             LongDecision: 판단 결과
@@ -611,19 +609,6 @@ class LongTrackStrategy:
         Phase 2에서 "왜 거래 안 했는지" 분석에 활용
         """
         print(f"[LONG_ENTRY_BLOCK] symbol={symbol} reason={reason}")
-
-    def get_dynamic_config(self) -> Dict:
-        """
-        Dynamic Regime: 현재 적용 중인 동적 설정값 반환
-
-        Returns:
-            dict: 현재 레짐 설정값
-        """
-        return self._dynamic_config.copy() if self._dynamic_config else {}
-
-    def update_regime(self, ohlcv_df) -> str:
-        """레짐 업데이트 (Task 2-B-1: Dynamic Regime 제거, STANDARD 고정)"""
-        return "STANDARD"
 
     # ========================================
     # P2-REFACTOR Phase 4: LONG DCA 분할매수

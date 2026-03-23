@@ -146,7 +146,7 @@ class OrderExecutor:
         if track == "LONG":
             self._record_long_buy(symbol, result, entry_reason, long_strategy)
         elif track == "SHORT":
-            self._record_short_buy(symbol, result, entry_reason, short_engine, entry_meta, expected_gain_pct)
+            self._record_short_buy(symbol, result, entry_reason, short_engine, entry_meta)
         elif track == "GENERAL":
             self._record_general_buy(symbol, result, short_engine)
 
@@ -235,7 +235,7 @@ class OrderExecutor:
                 reason=entry_reason,
             )
 
-    def _record_short_buy(self, symbol, result, entry_reason, short_engine, entry_meta, expected_gain_pct):
+    def _record_short_buy(self, symbol, result, entry_reason, short_engine, entry_meta):
         """SHORT 트랙 매수 상태 기록"""
         if not short_engine:
             print(f"[OrderExecutor][SHORT][WARN] short_engine is None")

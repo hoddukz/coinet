@@ -146,8 +146,6 @@ class ShortEngine:
         if self.test_force_open and not self._position:
             self._inject_test_position(persist=True)
 
-        self._dynamic_config: Dict = {}  # 현재 적용 중인 동적 설정
-
     def _parse_float(self, key: str, default: float) -> float:
         """환경변수 float 파싱"""
         try:
@@ -467,15 +465,6 @@ class ShortEngine:
             return True, "sell_retry_pending"
         return False, ""
 
-    def get_dynamic_config(self) -> Dict:
-        """
-        Dynamic Regime: 현재 적용 중인 동적 설정값 반환
-
-        Returns:
-            dict: 현재 레짐 설정값
-        """
-        return self._dynamic_config.copy() if self._dynamic_config else {}
-
     def print_status_oneline(self):
         """P1-559 + P1-579 + Phase 1.2 + Dynamic Regime: 사이클 시작 시 1줄 상태 출력"""
         test_flags = self._collect_test_flags()
@@ -544,10 +533,9 @@ class ShortEngine:
         volatility_pct: float = 0,
         change_24h_pct: float = 0,
         volume_24h_krw: float = 0,
-        ohlcv_df=None,  # Dynamic Regime: OHLCV DataFrame
     ) -> Tuple[bool, float, str]:
         """
-        진입 판단 (P1-553-R01 + P1-565 + Dynamic Regime)
+        진입 판단 (P1-553-R01 + P1-565)
 
         Args:
             symbol: 심볼
@@ -562,7 +550,6 @@ class ShortEngine:
             volatility_pct: 변동성 (%)
             change_24h_pct: 24시간 변동률 (%) - P1-565
             volume_24h_krw: 24시간 거래대금 (원) - P1-565
-            ohlcv_df: OHLCV DataFrame for Dynamic Regime calculation
 
         Returns:
             tuple: (should_buy, buy_amount_krw, reason)
