@@ -176,6 +176,16 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-03-25 - Phase 2-C 완료
+- [x] 2-C-1 판정 통과 (49사이클 에러 0건) → main merge
+- [x] 2-C-2 판정 통과 (37사이클 에러 0건) → main merge (`26ac606`)
+- [x] Phase 2-C 완료: trader.py 정리 + main.py 분리
+  - `trader.py`: 1,640줄 → 1,059줄 (dead code 11개 + strategy.py 삭제, 929줄 제거)
+  - `main.py`: 1,855줄 → 1,340줄 (entry_state_manager.py + symbol_selector.py 분리, 515줄 이동)
+  - check_position_sync, run_trading_cycle은 글로벌 변수 결합으로 분리 불가 → main.py 유지
+- [x] 코드리뷰 반영: _dynamic_config, ohlcv_df, update_regime, expected_gain_pct 잔여 stub 정리
+- [x] 전체 cleanup 브랜치 + 컨테이너 + worktree 정리 완료
+
 ### 2026-03-20 - Task 2-B-4 판정 + Task 2-B-5 코드 작업
 - [x] 2-B-4 판정 통과 (22사이클 코드에러 0건, 네트워크 Traceback은 bridge DNS → --network host로 해결)
 - [x] Task 2-B-4 완료: TIMEOUT 분류 제거 (`c51800d`, 758줄 삭제)
