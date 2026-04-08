@@ -279,17 +279,23 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 
 ## Phase 3: LONG 검증 (2주)
 
-### 4/7~4/21
+### 3/25~4/7 — DRY_RUN 관찰
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
-| 1 | 진단 | LONG 200MA 진입 조건 재확인 | ⬜ |
-|   |      | 2주 관찰 중 LONG 진입 0건이면 → RSI/MA 임계값 완화 결정 | |
-| 2 | 테스트 | LONG + SHORT 동시 DRY_RUN | ⬜ |
-|   |        | 관찰 항목: LONG 진입 최소 1회, DCA 정상 동작, 동시 포지션 잔고 계산 | |
-| 3 | 측정 | 최종 코드 줄 수 측정 | ⬜ |
-|   |      | `find src/ -name "*.py" \| xargs wc -l \| tail -1` | |
-|   |      | `wc -l main.py src/strategies/short_track.py src/trader.py` | |
+| 1 | 판정 | **코드 안정성 검증 통과** — 264사이클 코드에러 0건 | ✅ |
+| 2 | 관찰 | LONG 진입 — **0건** (RSI 45 미충족 + BB 하단 미충족 + 200MA 아래) | ✅ |
+| 3 | 관찰 | SHORT 거래 — 10건 (3승 7패, 전부 timeout 청산, 누적 -6,252원 DRY_RUN) | ✅ |
+| 4 | 설정 | SHORT 스캐너가 BTC만 선택 버그 발견 → `LONG_SYMBOLS=KRW-BTC,KRW-ETH` 추가 | ✅ |
+| 5 | 진단 | 조건 완화 결정 → **A+C 조합 채택** (RSI 45→55 + 200MA→100MA) | ✅ |
+| 6 | 환경변수 | `.env` 수정 — `LONG_BUY_RSI_THRESHOLD=55`, `LONG_MA_PERIOD=100` | ⬜ (아이맥 복구 후) |
+| 7 | 배포 | 컨테이너 재생성 + LONG 진입 흐름 재검증 | ⬜ (아이맥 복구 후) |
+
+**Phase 3 판정 결과:**
+- ✅ **코드 안정성**: 통과 (264사이클 에러 0건)
+- ⚠️ **LONG 흐름 검증**: 미완 (시장 조건 미충족으로 진입 자체가 발생 안 함)
+- 📋 **LONG 조건 완화 결정**: A+C 조합 (RSI 45→55 + 200MA→100MA) — 아이맥 복구 후 적용 예정
+- 📋 **Phase 4 전환**: LONG 흐름 재검증 후 진행
 
 ---
 

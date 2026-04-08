@@ -176,6 +176,21 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-04-08 - Phase 3 판정 통과 + LONG 조건 완화 결정
+- [x] Phase 3 관찰 결과
+  - 코드 안정성: **264사이클 에러 0건** → 통과
+  - LONG 진입: **0건** (RSI 55~56 > 45, BB 하단 미충족, 200MA 아래)
+  - SHORT 거래: 10건 (3승 7패, 전부 timeout, 누적 -6,252원 DRY_RUN)
+- [x] 설정 버그 발견 + 수정
+  - SHORT 스캐너가 BTC만 진입하는 문제 → `.env`에 `LONG_SYMBOLS=KRW-BTC,KRW-ETH` 추가하여 LONG 심볼이 SHORT 스캐너에서 제외되도록 수정
+- [x] **LONG 조건 완화 결정 (A+C 조합)**
+  - A. RSI 45 → 55 (조건 완화로 진입 기회 확대)
+  - C. 200MA → 100MA (장기 추세 기준 단기화)
+  - 이유: 현재 BTC가 200MA 아래라 기존 조건으로는 진입 자체가 불가능, LONG 흐름 검증을 위해 임계값 완화 필수
+- [ ] 아이맥 복구 후 `.env` 수정 + 컨테이너 재생성 + LONG 진입 재검증
+- [ ] Phase 4 전환은 LONG 흐름 재검증 후 진행
+- **이슈**: MCP 아이맥 네트워크 끊김 (부트캠프 설치 후 Tailscale 연결 문제), 환경변수 수정 및 배포는 복구 후 진행
+
 ### 2026-03-25 - Phase 2-C 완료
 - [x] 2-C-1 판정 통과 (49사이클 에러 0건) → main merge
 - [x] 2-C-2 판정 통과 (37사이클 에러 0건) → main merge (`26ac606`)
