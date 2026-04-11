@@ -136,6 +136,7 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ## TODO (Phase 3 이후 리팩토링)
 - [ ] **trader.py 헬퍼 메서드 추출** — `execute_buy`/`execute_sell` 내 실패 케이스마다 `TradeResult(...)` 반복 구성 (5~6회). `_make_failed_buy_result()` 등 헬퍼로 묶으면 ~150줄 추가 감소 가능 (1,061줄 → ~900줄)
 - [ ] **short_track.py 잔여 stub 정리** — `_dynamic_config`, `get_dynamic_config()`, `ohlcv_df` 파라미터, `long_track.py`의 `update_regime()` stub
+- [ ] **MA 변수명 리네이밍** — `ma_200` → `ma_long` 또는 `ma` (technical_indicators.py, long_track.py, long_cycle.py 등 일괄 변경 필요, 동작에는 영향 없음)
 
 ## TODO (Phase 4 준비)
 - [ ] **P1-623 검증**: 다음 진입 후 entry_rsi, target_tp_pct, mfe_pct 채워지는지 확인
