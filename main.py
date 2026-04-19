@@ -710,7 +710,7 @@ def run_trading_cycle(
 
     # 배치 대상 심볼 수집: LONG 심볼 + SHORT 스캐너 후보 (최대 3개)
     _batch_long_symbols = list(long_strategy.symbols) if long_strategy.is_enabled() else []
-    _batch_short_symbols = list(short_candidates[:3]) if short_candidates else [symbol]
+    _batch_short_symbols = list(short_candidates[:2]) if short_candidates else [symbol]
     _all_batch_symbols = [("LONG", s) for s in _batch_long_symbols] + [("SHORT", s) for s in _batch_short_symbols]
 
     # 정기 스케줄 체크 (사이클 레벨)
