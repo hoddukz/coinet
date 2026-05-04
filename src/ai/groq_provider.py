@@ -70,7 +70,8 @@ class GroqProvider(AIProvider):
     """
 
     # 클래스 변수 (인스턴스 간 공유)
-    _current_key_index = 0
+    _current_key_index = 0   # analyze() 전용 인덱스 (단일 종목 호출)
+    _batch_key_index = 0     # analyze_multiple() 전용 인덱스 (배치 호출)
     _key_cooldown: Dict[int, Dict] = {}  # {index: {"cooldown_until": datetime, "last_error": str}}
     _alert_sent: Dict[str, datetime] = {}  # 알림 중복 방지
 
@@ -168,7 +169,7 @@ class GroqProvider(AIProvider):
             print(f"[Groq][RECOVER] API key #{key_index + 1} 쿨타임 해제")
 
     def _get_next_key(self) -> Optional[str]:
-        """쿨타임을 고려한 다음 API 키 반환 (모든 키 쿨타임이면 None)"""
+        """쿨타임을 고려한 다음 API 키 반환 — analyze() 전용 (_current_key_index 사용)"""
         checked = 0
 
         while checked < len(self.api_keys):
@@ -182,6 +183,29 @@ class GroqProvider(AIProvider):
                 else:
                     remaining_sec = self._get_remaining_cooldown_seconds(key_index)
                     print(f"[Groq][SKIP] API key #{key_index + 1} in cooldown (remaining={remaining_sec}s)")
+                    checked += 1
+                    continue
+
+            return self.api_keys[key_index]
+
+        # 모든 키가 쿨타임
+        return None
+
+    def _get_next_batch_key(self) -> Optional[str]:
+        """쿨타임을 고려한 다음 API 키 반환 — analyze_multiple() 전용 (_batch_key_index 사용)"""
+        checked = 0
+
+        while checked < len(self.api_keys):
+            key_index = GroqProvider._batch_key_index
+            GroqProvider._batch_key_index = (GroqProvider._batch_key_index + 1) % len(self.api_keys)
+
+            # 쿨타임 만료 체크 → 자동 해제
+            if key_index in GroqProvider._key_cooldown:
+                if not self._is_in_cooldown(key_index):
+                    self._clear_cooldown(key_index)
+                else:
+                    remaining_sec = self._get_remaining_cooldown_seconds(key_index)
+                    print(f"[Groq][SKIP][BATCH] API key #{key_index + 1} in cooldown (remaining={remaining_sec}s)")
                     checked += 1
                     continue
 
@@ -264,7 +288,7 @@ class GroqProvider(AIProvider):
 
         last_error = None
         for attempt in range(len(self.api_keys)):
-            api_key = self._get_next_key()
+            api_key = self._get_next_batch_key()
 
             # 모든 키가 쿨타임이면 HOLD 폴백
             if api_key is None:
@@ -395,5 +419,6 @@ class GroqProvider(AIProvider):
             "name": self.name,
             "model": self.model,
             "api_keys_count": len(self.api_keys),
-            "current_key_index": GroqProvider._current_key_index,
+            "single_key_index": GroqProvider._current_key_index,
+            "batch_key_index": GroqProvider._batch_key_index,
         }
