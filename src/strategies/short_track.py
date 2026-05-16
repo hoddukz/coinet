@@ -117,6 +117,9 @@ class ShortEngine:
         # 급락 쿨다운 상태 (메모리)
         self._panic_cooldown_until: Optional[datetime] = None
 
+        # TUNING-SHORT-T1: 강세장 SHORT 차단 (4H RSI 과열)
+        self.block_4h_rsi = self._parse_float("SHORT_BLOCK_4H_RSI", 0)  # 0=비활성
+
         # P1-569: 연속 진입 제한
         self.entry_cooldown_min = self._parse_int("SHORT_ENTRY_COOLDOWN_MIN", 60)  # 60분
         self._last_entry_time: Optional[datetime] = None
@@ -656,6 +659,21 @@ class ShortEngine:
                 return False, 0, f"guard_reject: entry_cooldown remaining={remaining:.0f}m"
 
         print(f"[SHORT_ENTRY][GUARD] all guards passed")
+
+        # TUNING-SHORT-T1: 강세장 SHORT 차단 (4H RSI 과열)
+        if self.block_4h_rsi > 0:
+            try:
+                from src.filters.ohlcv_cache import ohlcv_cache
+                from src.analysis.technical_indicators import _calculate_rsi
+                df_4h = ohlcv_cache.get(symbol, "minute240", count=20)
+                if df_4h is not None and len(df_4h) >= 14:
+                    rsi_4h = float(_calculate_rsi(df_4h['close']).iloc[-1])
+                    print(f"[SHORT_ENTRY][GUARD] bull_market_check: 4H_RSI={rsi_4h:.1f} threshold={self.block_4h_rsi}")
+                    if rsi_4h > self.block_4h_rsi:
+                        self._log_entry_block(symbol, "bull_market_filter")
+                        return False, 0, f"guard_reject: bull_market 4H_RSI={rsi_4h:.1f} > {self.block_4h_rsi}"
+            except Exception as e:
+                print(f"[SHORT_ENTRY][WARN] bull_market_filter error: {e}")
 
         # 진입 모드별 판단
         should_buy = False

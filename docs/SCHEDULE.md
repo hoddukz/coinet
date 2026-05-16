@@ -292,10 +292,52 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 | 7 | 배포 | 컨테이너 재생성 + LONG 진입 흐름 재검증 | ⬜ (아이맥 복구 후) |
 
 **Phase 3 판정 결과:**
-- ✅ **코드 안정성**: 통과 (264사이클 에러 0건)
-- ⚠️ **LONG 흐름 검증**: 미완 (시장 조건 미충족으로 진입 자체가 발생 안 함)
-- 📋 **LONG 조건 완화 결정**: A+C 조합 (RSI 45→55 + 200MA→100MA) — 아이맥 복구 후 적용 예정
-- 📋 **Phase 4 전환**: LONG 흐름 재검증 후 진행
+- ✅ **코드 안정성**: 통과 (566사이클 에러 0건, NAS 2주 관찰)
+- ⚠️ **LONG 흐름 검증**: 미완 (BTC/ETH RSI 2주 내내 55 이상 — 시장 조건 미충족)
+- ✅ **조건 완화 적용**: A+C 조합 (RSI 45→55 + 200MA→100MA) NAS 배포 완료 (4/19~)
+- ⚠️ **SHORT 성과**: 19건 11승 8패, 순손익 -6,646원 (손익비 문제 — Phase 3.5에서 튜닝)
+- ⚠️ **Trail 버그**: SHORT_TRAIL 기본값(2%/1%) 2주 적용 → 5/4 수정 완료 (1.2%/0.8%)
+
+---
+
+## Phase 3.5: SHORT 파라미터 튜닝 (누적 브랜치)
+
+> **브랜치 전략**: t1 → t2(t1 위) → t3(t2 위) → t3만 main merge
+> **관찰 기간**: 단계별 3~5일 (총 약 2주)
+> **작업명세**: TUNING-SHORT-T1~T3.md
+
+### 5/16~ — T1: Bull Market Short Filter
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T1-BULL-FILTER.md` | ✅ |
+| 2 | Git | `git checkout -b tuning/short-t1-bull-filter main` | ⬜ |
+| 3 | 코드 | `short_track.py` — 4H RSI > 65 시 SHORT 진입 차단 | ⬜ |
+| 4 | 환경변수 | `SHORT_BLOCK_4H_RSI=65` 추가 | ⬜ |
+| 5 | 배포 | NAS DRY_RUN 배포 | ⬜ |
+| 6 | 관찰 | 3~5일 에러 0건 확인 | ⬜ |
+
+### T2: Break-even SL 이동
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T2-BREAKEVEN.md` | ✅ |
+| 2 | Git | `git checkout -b tuning/short-t2-breakeven tuning/short-t1-bull-filter` | ⬜ |
+| 3 | 코드 | `price_watcher.py` — +0.5% 도달 시 SL → 진입가+수수료 이동 | ⬜ |
+| 4 | 환경변수 | `SHORT_BREAKEVEN_TRIGGER_PCT=0.005` 추가 | ⬜ |
+| 5 | 배포 | NAS DRY_RUN 배포 | ⬜ |
+| 6 | 관찰 | 3~5일 에러 0건 확인 | ⬜ |
+
+### T3: 소형코인 거래대금 필터
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T3-VOLUME-FILTER.md` | ✅ |
+| 2 | Git | `git checkout -b tuning/short-t3-volume-filter tuning/short-t2-breakeven` | ⬜ |
+| 3 | 환경변수 | `SHORT_SCAN_MIN_VOLUME_KRW=100000000000` (1,000억) 변경 | ⬜ |
+| 4 | 배포 | NAS DRY_RUN 배포 | ⬜ |
+| 5 | 관찰 | 3~5일 에러 0건 확인 | ⬜ |
+| 6 | Git | **t3 → main merge** + t1~t3 브랜치 삭제 | ⬜ |
 
 ---
 

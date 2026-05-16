@@ -1,6 +1,7 @@
 # API 키 및 환경 변수
 keys/
 .env
+*.env.master
 
 # 데이터베이스
 data/
