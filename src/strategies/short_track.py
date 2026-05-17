@@ -120,9 +120,16 @@ class ShortEngine:
         # TUNING-SHORT-T1: 강세장 SHORT 차단 (4H RSI 과열)
         self.block_4h_rsi = self._parse_float("SHORT_BLOCK_4H_RSI", 0)  # 0=비활성
 
-        # P1-569: 연속 진입 제한
+        # P1-569: 연속 진입 제한 (전역)
         self.entry_cooldown_min = self._parse_int("SHORT_ENTRY_COOLDOWN_MIN", 60)  # 60분
         self._last_entry_time: Optional[datetime] = None
+
+        # TUNING-SHORT-T0: 심볼별 재진입 쿨다운
+        self.cooldown_sl_min = self._parse_int("SHORT_COOLDOWN_SL_MIN", 240)       # 손절 후 4시간
+        self.cooldown_timeout_min = self._parse_int("SHORT_COOLDOWN_TIMEOUT_MIN", 120)  # 타임아웃 후 2시간
+        self.cooldown_trail_min = self._parse_int("SHORT_COOLDOWN_TRAIL_MIN", 60)  # 트레일링/익절 후 1시간
+        self._symbol_exit_time: dict = {}    # {symbol: datetime}
+        self._symbol_exit_reason: dict = {}  # {symbol: ExitReason}
 
         # P1-572: SELL 재시도 정책
         self.sell_retry_max = self._parse_int("SHORT_SELL_RETRY_MAX", 3)
@@ -658,6 +665,17 @@ class ShortEngine:
                 print(f"[SHORT_ENTRY] decision=SKIP reason=entry_cooldown")
                 return False, 0, f"guard_reject: entry_cooldown remaining={remaining:.0f}m"
 
+        # TUNING-SHORT-T0: 심볼별 재진입 쿨다운
+        if symbol in self._symbol_exit_time:
+            sym_reason = self._symbol_exit_reason.get(symbol)
+            sym_cooldown = self._get_symbol_cooldown(sym_reason)
+            sym_elapsed = (datetime.now() - self._symbol_exit_time[symbol]).total_seconds() / 60
+            if sym_elapsed < sym_cooldown:
+                remaining = sym_cooldown - sym_elapsed
+                print(f"[SHORT_ENTRY][GUARD] symbol_cooldown active: symbol={symbol} exit={sym_reason.value if sym_reason else 'unknown'} elapsed={sym_elapsed:.0f}m < {sym_cooldown:.0f}m")
+                print(f"[SHORT_ENTRY] decision=SKIP reason=symbol_cooldown")
+                return False, 0, f"guard_reject: symbol_cooldown remaining={remaining:.0f}m"
+
         print(f"[SHORT_ENTRY][GUARD] all guards passed")
 
         # TUNING-SHORT-T1: 강세장 SHORT 차단 (4H RSI 과열)
@@ -1001,9 +1019,30 @@ class ShortEngine:
 
         print(f"[SHORT_ENGINE] position_closed symbol={closed.symbol} reason={reason.value}")
         self._position = None
+        # TUNING-SHORT-T0: 심볼별 쿨다운 기록
+        self._symbol_exit_time[closed.symbol] = datetime.now()
+        self._symbol_exit_reason[closed.symbol] = reason
         # P1-584 R4: 상태 파일 삭제 시 사유 기록
         short_position_state.clear_position(reason=f"closed_{reason.value}")
         return closed
+
+    def _get_symbol_cooldown(self, reason) -> int:
+        """TUNING-SHORT-T0: 청산 이유별 심볼 쿨다운(분) 반환"""
+        if reason == ExitReason.STOP_LOSS:
+            return self.cooldown_sl_min
+        elif reason == ExitReason.TIMEOUT:
+            return self.cooldown_timeout_min
+        elif reason in (ExitReason.TRAILING_STOP, ExitReason.TAKE_PROFIT, ExitReason.BREAKEVEN):
+            return self.cooldown_trail_min
+        return self.cooldown_timeout_min
+
+    def is_symbol_in_cooldown(self, symbol: str) -> bool:
+        """TUNING-SHORT-T0: AI 배치 제외용 — 쿨다운 중이면 True"""
+        if symbol not in self._symbol_exit_time:
+            return False
+        cooldown = self._get_symbol_cooldown(self._symbol_exit_reason.get(symbol))
+        elapsed = (datetime.now() - self._symbol_exit_time[symbol]).total_seconds() / 60
+        return elapsed < cooldown
 
     def update_highest_price(self, current_price: float):
         """트레일링용 고점 업데이트"""
