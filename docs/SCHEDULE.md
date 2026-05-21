@@ -352,6 +352,7 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 |   |      | LIVE-3: Groq 유료 전환 결정 | |
 |   |      | LIVE-4: dedup 파일 기반 저장 | |
 |   |      | LIVE-5: POST /api/close 엔드포인트 | |
+|   |      | LIVE-6: PriceWatcher WebSocket 전환 (현재 10초 REST 폴링 → 실시간 틱) | |
 | 2 | 배포 | NAS DRY_RUN 1일 확인 | ⬜ |
 | 3 | 배포 | **LIVE 전환** (초기 10만원) | ⬜ |
 |   |      | 중단 조건: 단일 -5% 초과, 누적 -15% 초과, CRITICAL 로그 | |

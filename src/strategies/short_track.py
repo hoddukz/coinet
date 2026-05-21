@@ -131,6 +131,11 @@ class ShortEngine:
         self._symbol_exit_time: dict = {}    # {symbol: datetime}
         self._symbol_exit_reason: dict = {}  # {symbol: ExitReason}
 
+        # TUNING-SHORT-T2: Break-even SL
+        self.breakeven_trigger_pct = self._parse_float("SHORT_BREAKEVEN_TRIGGER_PCT", 0)  # 0=비활성
+        self._t2_breakeven_active = False
+        self._t2_breakeven_sl_price = 0.0
+
         # P1-572: SELL 재시도 정책
         self.sell_retry_max = self._parse_int("SHORT_SELL_RETRY_MAX", 3)
         self.sell_retry_backoff_sec = self._parse_int("SHORT_SELL_RETRY_BACKOFF_SEC", 10)
@@ -846,6 +851,13 @@ class ShortEngine:
                 print(f"[SHORT_EXIT] decision=EXIT reason=breakeven priority=1.5")
                 return True, ExitReason.BREAKEVEN, msg
 
+        # TUNING-SHORT-T2: Break-even SL 가격 도달 시 청산 (Priority 1.5)
+        if self._t2_breakeven_active and current_price >= self._t2_breakeven_sl_price:
+            msg = f"t2_breakeven_sl triggered current={current_price:,.0f} >= sl={self._t2_breakeven_sl_price:,.0f}"
+            print(f"[SHORT_ENGINE][T2] {msg}")
+            print(f"[SHORT_EXIT] decision=EXIT reason=breakeven priority=1.5")
+            return True, ExitReason.BREAKEVEN, msg
+
         # ========================================
         # Phase 1.2 + Phase 4: 타임아웃 체크 (모멘텀 + 레짐 기반 연장)
         # ========================================
@@ -1022,9 +1034,24 @@ class ShortEngine:
         # TUNING-SHORT-T0: 심볼별 쿨다운 기록
         self._symbol_exit_time[closed.symbol] = datetime.now()
         self._symbol_exit_reason[closed.symbol] = reason
+        # TUNING-SHORT-T2: Break-even SL 상태 리셋
+        self._t2_breakeven_active = False
+        self._t2_breakeven_sl_price = 0.0
         # P1-584 R4: 상태 파일 삭제 시 사유 기록
         short_position_state.clear_position(reason=f"closed_{reason.value}")
         return closed
+
+    def try_activate_t2_breakeven(self, current_price: float) -> tuple:
+        """TUNING-SHORT-T2: +0.5% 도달 시 SL을 진입가+수수료로 이동. 반환: (활성화됨, sl_price)"""
+        if self.breakeven_trigger_pct <= 0 or not self._position or self._t2_breakeven_active:
+            return False, 0.0
+        pos = self._position
+        pnl_pct = (pos.entry_price - current_price) / pos.entry_price  # SHORT: 가격 하락 = 수익
+        if pnl_pct >= self.breakeven_trigger_pct:
+            self._t2_breakeven_active = True
+            self._t2_breakeven_sl_price = pos.entry_price * 1.001  # 진입가 + 수수료(0.1%)
+            return True, self._t2_breakeven_sl_price
+        return False, 0.0
 
     def _get_symbol_cooldown(self, reason) -> int:
         """TUNING-SHORT-T0: 청산 이유별 심볼 쿨다운(분) 반환"""
