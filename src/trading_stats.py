@@ -206,7 +206,7 @@ class TradingStats:
             sell_fee: 매도 수수료 (기본값 0, 하위호환)
         """
         pnl = (exit_price - entry_price) * quantity - sell_fee
-        pnl_pct = (exit_price - entry_price) / entry_price
+        pnl_pct = pnl / (entry_price * quantity) if entry_price > 0 and quantity > 0 else 0
 
         # 거래 기록 생성
         trade = TradeRecord(
@@ -230,7 +230,8 @@ class TradingStats:
         stats["total_pnl_pct"] = stats["total_pnl"] / stats["starting_balance"]
         # 매수 시 차감했던 원금(수수료 포함) 복원 + PnL 반영
         open_costs = stats.get("open_buy_costs", {})
-        buy_cost = open_costs.pop(symbol, entry_price * quantity)
+        fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
+        buy_cost = open_costs.pop(symbol, entry_price * quantity * (1 + fee_rate))
         stats["ending_balance"] += buy_cost + pnl
         stats["trades"].append(asdict(trade))
 

@@ -306,38 +306,50 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 > **관찰 기간**: 단계별 3~5일 (총 약 2주)
 > **작업명세**: TUNING-SHORT-T1~T3.md
 
-### 5/16~ — T1: Bull Market Short Filter
+### 5/16~ — T0: 심볼별 재진입 쿨다운 (스케줄 외 추가)
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T0-SYMBOL-COOLDOWN.md` | ✅ |
+| 2 | Git | `tuning/short-t1-bull-filter` 위에서 T0 누적 구현 | ✅ |
+| 3 | 코드 | `short_track.py` — 심볼별 `_symbol_exit_time/reason` + `is_symbol_in_cooldown()` | ✅ |
+| 4 | 환경변수 | `SHORT_COOLDOWN_SL_MIN=240` / `TIMEOUT_MIN=120` / `TRAIL_MIN=60` 추가 | ✅ |
+| 5 | 배포 | NAS DRY_RUN 배포 (`coinet-phase3`) | ✅ |
+| 6 | 관찰 | 5/17~5/19 로그 — 동일 심볼 반복 진입 패턴 → 쿨다운으로 차단 확인 | ✅ |
+
+### T1: Bull Market Short Filter
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
 | 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T1-BULL-FILTER.md` | ✅ |
-| 2 | Git | `git checkout -b tuning/short-t1-bull-filter main` | ⬜ |
-| 3 | 코드 | `short_track.py` — 4H RSI > 65 시 SHORT 진입 차단 | ⬜ |
-| 4 | 환경변수 | `SHORT_BLOCK_4H_RSI=65` 추가 | ⬜ |
-| 5 | 배포 | NAS DRY_RUN 배포 | ⬜ |
-| 6 | 관찰 | 3~5일 에러 0건 확인 | ⬜ |
+| 2 | Git | `git checkout -b tuning/short-t1-bull-filter main` | ✅ |
+| 3 | 코드 | `short_track.py` — 4H RSI > 65 시 SHORT 진입 차단 | ✅ |
+| 4 | 환경변수 | `SHORT_BLOCK_4H_RSI=65` 추가 | ✅ |
+| 5 | 배포 | NAS DRY_RUN 배포 | ✅ |
+| 6 | 관찰 | 4H RSI 36~63 — 전부 65 미만, 차단 조건 미발동 (정상) | ✅ |
 
 ### T2: Break-even SL 이동
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
 | 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T2-BREAKEVEN.md` | ✅ |
-| 2 | Git | `git checkout -b tuning/short-t2-breakeven tuning/short-t1-bull-filter` | ⬜ |
-| 3 | 코드 | `price_watcher.py` — +0.5% 도달 시 SL → 진입가+수수료 이동 | ⬜ |
-| 4 | 환경변수 | `SHORT_BREAKEVEN_TRIGGER_PCT=0.005` 추가 | ⬜ |
-| 5 | 배포 | NAS DRY_RUN 배포 | ⬜ |
-| 6 | 관찰 | 3~5일 에러 0건 확인 | ⬜ |
+| 2 | Git | `git checkout -b tuning/short-t2-breakeven tuning/short-t1-bull-filter` | ✅ |
+| 3 | 코드 | `price_watcher.py` — +0.5% 도달 시 SL → 진입가+수수료 이동 | ✅ |
+| 4 | 환경변수 | `SHORT_BREAKEVEN_TRIGGER_PCT=0.005` 추가 | ✅ |
+| 5 | 배포 | NAS DRY_RUN 배포 (5/21~) | ✅ |
+| 6 | 관찰 | 5/21 이후 실거래 검증 대기 중 (포지션 미발생) | 🔄 |
 
 ### T3: 소형코인 거래대금 필터
 
 | # | 구분 | 작업 | 상태 |
 |---|------|------|------|
 | 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T3-VOLUME-FILTER.md` | ✅ |
-| 2 | Git | `git checkout -b tuning/short-t3-volume-filter tuning/short-t2-breakeven` | ⬜ |
-| 3 | 환경변수 | `SHORT_SCAN_MIN_VOLUME_KRW=100000000000` (1,000억) 변경 | ⬜ |
-| 4 | 배포 | NAS DRY_RUN 배포 | ⬜ |
-| 5 | 관찰 | 3~5일 에러 0건 확인 | ⬜ |
-| 6 | Git | **t3 → main merge** + t1~t3 브랜치 삭제 | ⬜ |
+| 2 | Git | `git checkout -b tuning/short-t3-volume-filter tuning/short-t2-breakeven` | ✅ |
+| 3 | 환경변수 | `SHORT_SCAN_MIN_VOLUME_KRW=100` (100억, **억 단위 입력**) | ✅ |
+| 3-1 | 버그 | 코드가 `* 1e8` 곱함 → 억 단위 입력 필요 (raw KRW 입력 시 threshold 10^19 → 전 코인 차단) | ✅ 수정완료 |
+| 4 | 배포 | NAS DRY_RUN 배포 (5/23~), 후보 5개 정상 출력 확인 | ✅ |
+| 5 | 관찰 | 3~5일 에러 0건 확인 | 🔄 진행중 |
+| 6 | Git | **t3 → main merge** + t0~t3 브랜치 삭제 | ⬜ |
 
 ---
 

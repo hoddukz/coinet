@@ -273,9 +273,11 @@ def close_position(
         if data and data.get("symbol"):
             entry_price = data.get("entry_price", 0)
             quantity = exit_quantity if exit_quantity > 0 else data.get("quantity", 0)
-            pnl_pct = ((exit_price - entry_price) / entry_price * 100) if entry_price > 0 and exit_price > 0 else 0
-            # P1-619: pnl 절대금액 계산 (원화)
-            pnl = (exit_price - entry_price) * quantity if entry_price > 0 and exit_price > 0 else 0
+            # P1-619: pnl 절대금액 계산 (원화) — 매수+매도 수수료 차감
+            fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
+            fees = (entry_price + exit_price) * quantity * fee_rate
+            pnl = (exit_price - entry_price) * quantity - fees if entry_price > 0 and exit_price > 0 else 0
+            pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
             # Phase 3B LIVE: MFE (Maximum Favorable Excursion) 계산
             highest_price = data.get("highest_price", entry_price)

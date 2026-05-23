@@ -325,9 +325,11 @@ class MultiPositionManager:
         # 히스토리 기록
         entry_price = position_data.get("entry_price", 0)
         quantity = exit_quantity if exit_quantity > 0 else position_data.get("quantity", 0)
-        pnl_pct = ((exit_price - entry_price) / entry_price * 100) if entry_price > 0 and exit_price > 0 else 0
-        # P1-619: pnl 절대금액 계산 (원화)
-        pnl = (exit_price - entry_price) * quantity if entry_price > 0 and exit_price > 0 else 0
+        # pnl 절대금액 계산 (원화) — 매수+매도 수수료 차감
+        fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
+        fees = (entry_price + exit_price) * quantity * fee_rate
+        pnl = (exit_price - entry_price) * quantity - fees if entry_price > 0 and exit_price > 0 else 0
+        pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
         history_record = {
             "track": self.track,

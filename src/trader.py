@@ -86,7 +86,7 @@ class Trader:
         # 설정 (P1-538: 환경변수에서 로드)
         self.min_buy_amount = get_min_buy_order_krw()
         self.min_sell_amount = get_min_sell_order_krw()
-        self.fee_rate = 0.0005  # 수수료 0.05%
+        self.fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
 
         # P1-590: 체결 확인 설정 (환경변수에서 로드)
         self.fill_timeout = float(os.getenv("TRADE_CONFIRM_TIMEOUT_SEC", "20"))
@@ -101,7 +101,11 @@ class Trader:
         self.test_mode = os.getenv("TRADER_TEST_MODE", "").lower() in ("1", "true", "yes")
 
         # P2-REFACTOR: DRY RUN 잔고 추적 (매수/매도 시 실시간 차감/복원)
-        self._dry_run_balance = float(os.getenv("INITIAL_BALANCE", os.getenv("DRY_RUN_BALANCE", 500000))) if self.dry_run else 0
+        try:
+            self._dry_run_balance = float(os.getenv("INITIAL_BALANCE", os.getenv("DRY_RUN_BALANCE", 500000))) if self.dry_run else 0
+        except (ValueError, TypeError):
+            self._dry_run_balance = 500000.0
+            print("[WARN] INITIAL_BALANCE 파싱 실패, 기본값 500,000원 사용")
 
     def _simulate_buy(
         self,
@@ -468,20 +472,35 @@ class Trader:
                 is_dry_run=self.dry_run,
             )
 
-        # 수수료 계산
+        # 수수료 계산 (DRY_RUN: SLIPPAGE 반영)
+        slippage = float(os.getenv("SLIPPAGE", "0.0")) if self.dry_run else 0.0
+        buy_price = current_price * (1 + slippage)
         fee = amount * self.fee_rate
-        actual_amount = amount - fee
-        quantity = actual_amount / current_price
+        quantity = amount / buy_price
 
         if self.dry_run and not self.test_mode:
             # Dry Run 모드 (테스트 모드 아님)
+            if self._dry_run_balance < amount:
+                return TradeResult(
+                    success=False,
+                    order_type="BUY",
+                    symbol=symbol,
+                    price=current_price,
+                    quantity=0,
+                    amount=amount,
+                    fee=0,
+                    message=f"[DRY RUN] 잔고 부족 (잔고: {self._dry_run_balance:,.0f}원, 필요: {amount:,.0f}원)",
+                    timestamp=timestamp,
+                    is_dry_run=True,
+                    status=TradeStatus.FAILED,
+                )
             # P2-REFACTOR: 잔고 차감
             self._dry_run_balance -= amount
             result = TradeResult(
                 success=True,
                 order_type="BUY",
                 symbol=symbol,
-                price=current_price,
+                price=buy_price,
                 quantity=quantity,
                 amount=amount,
                 fee=fee,

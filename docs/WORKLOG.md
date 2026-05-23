@@ -120,6 +120,7 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 - [ ] **LIVE-3** Groq 유료 전환 여부 결정 🟡
 - [ ] **LIVE-4** dedup 파일 기반 저장 (현재 메모리 기반 → 재시작 시 중복 알림) 🟡
 - [ ] **LIVE-5** POST /api/close 엔드포인트 구현 🟡
+- [ ] **LIVE-6** PriceWatcher WebSocket 전환 (현재 10초 REST 폴링 → 실시간 틱) 🟡
 
 ---
 
@@ -176,6 +177,24 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 ---
 
 ## 완료된 작업
+
+### 2026-05-23 - Phase 3.5 SHORT 파라미터 튜닝 T0~T3 배포 완료
+- [x] **T0**: 심볼별 재진입 쿨다운 구현 (`short_track.py`)
+  - SL 후 4시간, 타임아웃 후 2시간, 트레일링/익절 후 1시간 쿨다운
+  - `_symbol_exit_time/reason` dict + `is_symbol_in_cooldown()` 메서드 추가
+  - main.py 배치 분석에서 쿨다운 심볼 제외 로직 추가
+- [x] **T1**: 강세장 SHORT 차단 필터 (`short_track.py`)
+  - 4H RSI > 65 시 진입 차단 (`SHORT_BLOCK_4H_RSI=65`)
+- [x] **T2**: Break-even SL 이동 (`price_watcher.py`, `short_track.py`)
+  - +0.5% 수익 도달 시 SL → 진입가+수수료(0.1%)로 이동
+  - `try_activate_t2_breakeven()` + `_t2_breakeven_active` 플래그
+  - 실거래 검증 대기 중 (5/21 배포 후 포지션 미발생)
+- [x] **T3**: 소형코인 거래대금 필터 + 단위 버그 수정
+  - **버그 발견**: `short_symbol_scanner.py` line 99가 env값에 `* 1e8` 곱함 → 억 단위 입력 필요
+  - raw KRW 값(`100000000000`) 입력 시 threshold = 10^19 → 전 코인 차단 (0 candidates)
+  - 수정: `SHORT_SCAN_MIN_VOLUME_KRW=100` (100억, 억 단위)
+  - 배포 후 후보 5개 정상 출력 확인 (SUI 375억, SOL 210억, ADA 116억 등)
+  - 3~5일 관찰 중 → 이상 없으면 t3 → main merge 예정
 
 ### 2026-04-08 - Phase 3 판정 통과 + LONG 조건 완화 결정
 - [x] Phase 3 관찰 결과
