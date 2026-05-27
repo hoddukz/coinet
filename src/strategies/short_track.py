@@ -117,9 +117,24 @@ class ShortEngine:
         # 급락 쿨다운 상태 (메모리)
         self._panic_cooldown_until: Optional[datetime] = None
 
-        # P1-569: 연속 진입 제한
+        # TUNING-SHORT-T1: 강세장 SHORT 차단 (4H RSI 과열)
+        self.block_4h_rsi = self._parse_float("SHORT_BLOCK_4H_RSI", 0)  # 0=비활성
+
+        # P1-569: 연속 진입 제한 (전역)
         self.entry_cooldown_min = self._parse_int("SHORT_ENTRY_COOLDOWN_MIN", 60)  # 60분
         self._last_entry_time: Optional[datetime] = None
+
+        # TUNING-SHORT-T0: 심볼별 재진입 쿨다운
+        self.cooldown_sl_min = self._parse_int("SHORT_COOLDOWN_SL_MIN", 240)       # 손절 후 4시간
+        self.cooldown_timeout_min = self._parse_int("SHORT_COOLDOWN_TIMEOUT_MIN", 120)  # 타임아웃 후 2시간
+        self.cooldown_trail_min = self._parse_int("SHORT_COOLDOWN_TRAIL_MIN", 60)  # 트레일링/익절 후 1시간
+        self._symbol_exit_time: dict = {}    # {symbol: datetime}
+        self._symbol_exit_reason: dict = {}  # {symbol: ExitReason}
+
+        # TUNING-SHORT-T2: Break-even SL
+        self.breakeven_trigger_pct = self._parse_float("SHORT_BREAKEVEN_TRIGGER_PCT", 0)  # 0=비활성
+        self._t2_breakeven_active = False
+        self._t2_breakeven_sl_price = 0.0
 
         # P1-572: SELL 재시도 정책
         self.sell_retry_max = self._parse_int("SHORT_SELL_RETRY_MAX", 3)
@@ -655,7 +670,33 @@ class ShortEngine:
                 print(f"[SHORT_ENTRY] decision=SKIP reason=entry_cooldown")
                 return False, 0, f"guard_reject: entry_cooldown remaining={remaining:.0f}m"
 
+        # TUNING-SHORT-T0: 심볼별 재진입 쿨다운
+        if symbol in self._symbol_exit_time:
+            sym_reason = self._symbol_exit_reason.get(symbol)
+            sym_cooldown = self._get_symbol_cooldown(sym_reason)
+            sym_elapsed = (datetime.now() - self._symbol_exit_time[symbol]).total_seconds() / 60
+            if sym_elapsed < sym_cooldown:
+                remaining = sym_cooldown - sym_elapsed
+                print(f"[SHORT_ENTRY][GUARD] symbol_cooldown active: symbol={symbol} exit={sym_reason.value if sym_reason else 'unknown'} elapsed={sym_elapsed:.0f}m < {sym_cooldown:.0f}m")
+                print(f"[SHORT_ENTRY] decision=SKIP reason=symbol_cooldown")
+                return False, 0, f"guard_reject: symbol_cooldown remaining={remaining:.0f}m"
+
         print(f"[SHORT_ENTRY][GUARD] all guards passed")
+
+        # TUNING-SHORT-T1: 강세장 SHORT 차단 (4H RSI 과열)
+        if self.block_4h_rsi > 0:
+            try:
+                from src.filters.ohlcv_cache import ohlcv_cache
+                from src.analysis.technical_indicators import _calculate_rsi
+                df_4h = ohlcv_cache.get(symbol, "minute240", count=20)
+                if df_4h is not None and len(df_4h) >= 14:
+                    rsi_4h = float(_calculate_rsi(df_4h['close']).iloc[-1])
+                    print(f"[SHORT_ENTRY][GUARD] bull_market_check: 4H_RSI={rsi_4h:.1f} threshold={self.block_4h_rsi}")
+                    if rsi_4h > self.block_4h_rsi:
+                        self._log_entry_block(symbol, "bull_market_filter")
+                        return False, 0, f"guard_reject: bull_market 4H_RSI={rsi_4h:.1f} > {self.block_4h_rsi}"
+            except Exception as e:
+                print(f"[SHORT_ENTRY][WARN] bull_market_filter error: {e}")
 
         # 진입 모드별 판단
         should_buy = False
@@ -809,6 +850,13 @@ class ShortEngine:
                 print(f"[SHORT_ENGINE][Phase1.2] {msg}")
                 print(f"[SHORT_EXIT] decision=EXIT reason=breakeven priority=1.5")
                 return True, ExitReason.BREAKEVEN, msg
+
+        # TUNING-SHORT-T2: Break-even SL 가격 도달 시 청산 (Priority 1.5)
+        if self._t2_breakeven_active and current_price >= self._t2_breakeven_sl_price:
+            msg = f"t2_breakeven_sl triggered current={current_price:,.0f} >= sl={self._t2_breakeven_sl_price:,.0f}"
+            print(f"[SHORT_ENGINE][T2] {msg}")
+            print(f"[SHORT_EXIT] decision=EXIT reason=breakeven priority=1.5")
+            return True, ExitReason.BREAKEVEN, msg
 
         # ========================================
         # Phase 1.2 + Phase 4: 타임아웃 체크 (모멘텀 + 레짐 기반 연장)
@@ -983,9 +1031,45 @@ class ShortEngine:
 
         print(f"[SHORT_ENGINE] position_closed symbol={closed.symbol} reason={reason.value}")
         self._position = None
+        # TUNING-SHORT-T0: 심볼별 쿨다운 기록
+        self._symbol_exit_time[closed.symbol] = datetime.now()
+        self._symbol_exit_reason[closed.symbol] = reason
+        # TUNING-SHORT-T2: Break-even SL 상태 리셋
+        self._t2_breakeven_active = False
+        self._t2_breakeven_sl_price = 0.0
         # P1-584 R4: 상태 파일 삭제 시 사유 기록
         short_position_state.clear_position(reason=f"closed_{reason.value}")
         return closed
+
+    def try_activate_t2_breakeven(self, current_price: float) -> tuple:
+        """TUNING-SHORT-T2: +0.5% 도달 시 SL을 진입가+수수료로 이동. 반환: (활성화됨, sl_price)"""
+        if self.breakeven_trigger_pct <= 0 or not self._position or self._t2_breakeven_active:
+            return False, 0.0
+        pos = self._position
+        pnl_pct = (pos.entry_price - current_price) / pos.entry_price  # SHORT: 가격 하락 = 수익
+        if pnl_pct >= self.breakeven_trigger_pct:
+            self._t2_breakeven_active = True
+            self._t2_breakeven_sl_price = pos.entry_price * 1.001  # 진입가 + 수수료(0.1%)
+            return True, self._t2_breakeven_sl_price
+        return False, 0.0
+
+    def _get_symbol_cooldown(self, reason) -> int:
+        """TUNING-SHORT-T0: 청산 이유별 심볼 쿨다운(분) 반환"""
+        if reason == ExitReason.STOP_LOSS:
+            return self.cooldown_sl_min
+        elif reason == ExitReason.TIMEOUT:
+            return self.cooldown_timeout_min
+        elif reason in (ExitReason.TRAILING_STOP, ExitReason.TAKE_PROFIT, ExitReason.BREAKEVEN):
+            return self.cooldown_trail_min
+        return self.cooldown_timeout_min
+
+    def is_symbol_in_cooldown(self, symbol: str) -> bool:
+        """TUNING-SHORT-T0: AI 배치 제외용 — 쿨다운 중이면 True"""
+        if symbol not in self._symbol_exit_time:
+            return False
+        cooldown = self._get_symbol_cooldown(self._symbol_exit_reason.get(symbol))
+        elapsed = (datetime.now() - self._symbol_exit_time[symbol]).total_seconds() / 60
+        return elapsed < cooldown
 
     def update_highest_price(self, current_price: float):
         """트레일링용 고점 업데이트"""

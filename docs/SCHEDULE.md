@@ -292,10 +292,64 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 | 7 | 배포 | 컨테이너 재생성 + LONG 진입 흐름 재검증 | ⬜ (아이맥 복구 후) |
 
 **Phase 3 판정 결과:**
-- ✅ **코드 안정성**: 통과 (264사이클 에러 0건)
-- ⚠️ **LONG 흐름 검증**: 미완 (시장 조건 미충족으로 진입 자체가 발생 안 함)
-- 📋 **LONG 조건 완화 결정**: A+C 조합 (RSI 45→55 + 200MA→100MA) — 아이맥 복구 후 적용 예정
-- 📋 **Phase 4 전환**: LONG 흐름 재검증 후 진행
+- ✅ **코드 안정성**: 통과 (566사이클 에러 0건, NAS 2주 관찰)
+- ⚠️ **LONG 흐름 검증**: 미완 (BTC/ETH RSI 2주 내내 55 이상 — 시장 조건 미충족)
+- ✅ **조건 완화 적용**: A+C 조합 (RSI 45→55 + 200MA→100MA) NAS 배포 완료 (4/19~)
+- ⚠️ **SHORT 성과**: 19건 11승 8패, 순손익 -6,646원 (손익비 문제 — Phase 3.5에서 튜닝)
+- ⚠️ **Trail 버그**: SHORT_TRAIL 기본값(2%/1%) 2주 적용 → 5/4 수정 완료 (1.2%/0.8%)
+
+---
+
+## Phase 3.5: SHORT 파라미터 튜닝 (누적 브랜치)
+
+> **브랜치 전략**: t1 → t2(t1 위) → t3(t2 위) → t3만 main merge
+> **관찰 기간**: 단계별 3~5일 (총 약 2주)
+> **작업명세**: TUNING-SHORT-T1~T3.md
+
+### 5/16~ — T0: 심볼별 재진입 쿨다운 (스케줄 외 추가)
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T0-SYMBOL-COOLDOWN.md` | ✅ |
+| 2 | Git | `tuning/short-t1-bull-filter` 위에서 T0 누적 구현 | ✅ |
+| 3 | 코드 | `short_track.py` — 심볼별 `_symbol_exit_time/reason` + `is_symbol_in_cooldown()` | ✅ |
+| 4 | 환경변수 | `SHORT_COOLDOWN_SL_MIN=240` / `TIMEOUT_MIN=120` / `TRAIL_MIN=60` 추가 | ✅ |
+| 5 | 배포 | NAS DRY_RUN 배포 (`coinet-phase3`) | ✅ |
+| 6 | 관찰 | 5/17~5/19 로그 — 동일 심볼 반복 진입 패턴 → 쿨다운으로 차단 확인 | ✅ |
+
+### T1: Bull Market Short Filter
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T1-BULL-FILTER.md` | ✅ |
+| 2 | Git | `git checkout -b tuning/short-t1-bull-filter main` | ✅ |
+| 3 | 코드 | `short_track.py` — 4H RSI > 65 시 SHORT 진입 차단 | ✅ |
+| 4 | 환경변수 | `SHORT_BLOCK_4H_RSI=65` 추가 | ✅ |
+| 5 | 배포 | NAS DRY_RUN 배포 | ✅ |
+| 6 | 관찰 | 4H RSI 36~63 — 전부 65 미만, 차단 조건 미발동 (정상) | ✅ |
+
+### T2: Break-even SL 이동
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T2-BREAKEVEN.md` | ✅ |
+| 2 | Git | `git checkout -b tuning/short-t2-breakeven tuning/short-t1-bull-filter` | ✅ |
+| 3 | 코드 | `price_watcher.py` — +0.5% 도달 시 SL → 진입가+수수료 이동 | ✅ |
+| 4 | 환경변수 | `SHORT_BREAKEVEN_TRIGGER_PCT=0.005` 추가 | ✅ |
+| 5 | 배포 | NAS DRY_RUN 배포 (5/21~) | ✅ |
+| 6 | 관찰 | 5/21 이후 실거래 검증 대기 중 (포지션 미발생) | 🔄 |
+
+### T3: 소형코인 거래대금 필터
+
+| # | 구분 | 작업 | 상태 |
+|---|------|------|------|
+| 1 | 명세 | 작업명세서 작성 — `TUNING-SHORT-T3-VOLUME-FILTER.md` | ✅ |
+| 2 | Git | `git checkout -b tuning/short-t3-volume-filter tuning/short-t2-breakeven` | ✅ |
+| 3 | 환경변수 | `SHORT_SCAN_MIN_VOLUME_KRW=100` (100억, **억 단위 입력**) | ✅ |
+| 3-1 | 버그 | 코드가 `* 1e8` 곱함 → 억 단위 입력 필요 (raw KRW 입력 시 threshold 10^19 → 전 코인 차단) | ✅ 수정완료 |
+| 4 | 배포 | NAS DRY_RUN 배포 (5/23~), 후보 5개 정상 출력 확인 | ✅ |
+| 5 | 관찰 | 3~5일 에러 0건 확인 | 🔄 진행중 |
+| 6 | Git | **t3 → main merge** + t0~t3 브랜치 삭제 | ⬜ |
 
 ---
 
@@ -310,6 +364,7 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 |   |      | LIVE-3: Groq 유료 전환 결정 | |
 |   |      | LIVE-4: dedup 파일 기반 저장 | |
 |   |      | LIVE-5: POST /api/close 엔드포인트 | |
+|   |      | LIVE-6: PriceWatcher WebSocket 전환 (현재 10초 REST 폴링 → 실시간 틱) | |
 | 2 | 배포 | NAS DRY_RUN 1일 확인 | ⬜ |
 | 3 | 배포 | **LIVE 전환** (초기 10만원) | ⬜ |
 |   |      | 중단 조건: 단일 -5% 초과, 누적 -15% 초과, CRITICAL 로그 | |

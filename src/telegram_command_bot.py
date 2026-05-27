@@ -874,7 +874,7 @@ Profit Factor: {stats['profit_factor']:.2f}
         plt.savefig(buf, format='png', dpi=100)
         plt.close()
 
-        win_rate = wins / (wins + losses) * 100
+        win_rate = stats['win_rate'] * 100
         caption = f"Win Rate: {win_rate:.1f}% ({wins}W {losses}L)"
         self.send_photo(chat_id, buf, caption)
 

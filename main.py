@@ -710,7 +710,12 @@ def run_trading_cycle(
 
     # 배치 대상 심볼 수집: LONG 심볼 + SHORT 스캐너 후보 (최대 3개)
     _batch_long_symbols = list(long_strategy.symbols) if long_strategy.is_enabled() else []
-    _batch_short_symbols = list(short_candidates[:2]) if short_candidates else [symbol]
+    _raw_short_symbols = list(short_candidates[:2]) if short_candidates else [symbol]
+    # TUNING-SHORT-T0: 쿨다운 중인 심볼 AI 배치 제외
+    _se_for_batch = get_short_engine()
+    _batch_short_symbols = [s for s in _raw_short_symbols if not _se_for_batch.is_symbol_in_cooldown(s)]
+    if not _batch_short_symbols:
+        _batch_short_symbols = _raw_short_symbols[:1]  # 전부 쿨다운이면 1개만 유지
     _all_batch_symbols = [("LONG", s) for s in _batch_long_symbols] + [("SHORT", s) for s in _batch_short_symbols]
 
     # 정기 스케줄 체크 (사이클 레벨)

@@ -23,6 +23,7 @@ P2-REFACTOR Phase 2: 7개 매수/매도 경로를 1개로 통합
   6. 텔레그램 알림
 """
 
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
@@ -321,8 +322,10 @@ class OrderExecutor:
         pnl = 0
         pnl_pct = 0
         if entry_price > 0:
-            pnl = (result.price - entry_price) * result.quantity
-            pnl_pct = (result.price - entry_price) / entry_price * 100
+            fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
+            fees = (entry_price + result.price) * result.quantity * fee_rate
+            pnl = (result.price - entry_price) * result.quantity - fees
+            pnl_pct = pnl / (entry_price * result.quantity) * 100 if result.quantity > 0 else 0
         elif exit_decision and hasattr(exit_decision, 'profit_pct'):
             pnl_pct = exit_decision.profit_pct * 100
             if hasattr(exit_decision, 'entry_price') and exit_decision.entry_price > 0:
