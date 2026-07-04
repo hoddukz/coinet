@@ -348,8 +348,8 @@ main ── trader-cleanup ── DRY_RUN ── merge to main ── main-split
 | 3 | 환경변수 | `SHORT_SCAN_MIN_VOLUME_KRW=100` (100억, **억 단위 입력**) | ✅ |
 | 3-1 | 버그 | 코드가 `* 1e8` 곱함 → 억 단위 입력 필요 (raw KRW 입력 시 threshold 10^19 → 전 코인 차단) | ✅ 수정완료 |
 | 4 | 배포 | NAS DRY_RUN 배포 (5/23~), 후보 5개 정상 출력 확인 | ✅ |
-| 5 | 관찰 | 3~5일 에러 0건 확인 | 🔄 진행중 |
-| 6 | Git | **t3 → main merge** + t0~t3 브랜치 삭제 | ⬜ |
+| 5 | 관찰 | 3~5일 에러 0건 확인 (5/23~5/27, 8건 거래, 에러 0건) | ✅ |
+| 6 | Git | **t3 → main merge** + t0~t3 브랜치 삭제 (5/27) | ✅ |
 
 ---
 
