@@ -1,0 +1,4 @@
+# Tag: config
+# Path: /Users/hodduk/Documents/git/coinet/dashboard/requirements.txt
+fastapi
+uvicorn
