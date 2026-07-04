@@ -1023,7 +1023,7 @@ class ShortEngine:
             print(f"[SHORT][ENTRY] meta: {meta_str}")
         return self._position
 
-    def close_position(self, reason: ExitReason, trader=None) -> Optional[ShortPosition]:
+    def close_position(self, reason: ExitReason, trader=None, exit_price: float = 0) -> Optional[ShortPosition]:
         """포지션 청산 (P1-584: clear_position에 사유 전달)"""
         if not self._position:
             return None
@@ -1038,7 +1038,7 @@ class ShortEngine:
         self._t2_breakeven_active = False
         self._t2_breakeven_sl_price = 0.0
         # P1-584 R4: 상태 파일 삭제 시 사유 기록
-        short_position_state.clear_position(reason=f"closed_{reason.value}")
+        short_position_state.clear_position(reason=reason.value, exit_price=exit_price)
         return closed
 
     def try_activate_t2_breakeven(self, current_price: float) -> tuple:

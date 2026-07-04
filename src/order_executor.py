@@ -445,7 +445,7 @@ class OrderExecutor:
         if short_engine:
             pos = short_engine.get_position()
             if pos:
-                short_engine.close_position(short_exit_reason or short_engine._get_exit_reason_enum(exit_reason), trader=self.trader)
+                short_engine.close_position(short_exit_reason or short_engine._get_exit_reason_enum(exit_reason), trader=self.trader, exit_price=result.price)
 
                 # SHORT 청산 통계
                 holding_minutes = (datetime.now() - pos.entry_time).total_seconds() / 60
@@ -480,7 +480,7 @@ class OrderExecutor:
             long_mgr = get_long_manager()
             long_pos_data = long_mgr.get_position_by_symbol(symbol)
             if long_pos_data:
-                long_mgr.close_position(long_pos_data.get("id"), "ai_sell", result.price)
+                long_mgr.close_position(long_pos_data.get("id"), "ai_sell", result.price, record_history=False)
 
         # SHORT position_state 닫기
         short_state = short_position_state.load_position()
@@ -495,7 +495,7 @@ class OrderExecutor:
             short_mgr = get_short_manager()
             pos_data = short_mgr.get_position_by_symbol(symbol)
             if pos_data:
-                short_mgr.close_position(pos_data.get("id"), "ai_sell", result.price)
+                short_mgr.close_position(pos_data.get("id"), "ai_sell", result.price, record_history=False)
 
     def _cleanup_halt_sell(self, symbol, result, exit_reason):
         """HALT(긴급 손절) 매도 후 상태 정리"""
@@ -539,6 +539,7 @@ class OrderExecutor:
                     exit_price=exit_price,
                     exit_quantity=exit_quantity,
                     reason=reason,
+                    record_history=False,
                 )
                 print(f"[OrderExecutor][{track}_MULTI] closed id={multi_pos.id} symbol={symbol}")
             else:

@@ -246,8 +246,8 @@ main ── fix/short-a-bugs (A1 → A2+A3 커밋 순차) ── DRY_RUN 3일 �
 
 ### Phase A
 - [x] A1: T2 breakeven 방향 수정 (3개 위치) — 2026-07-04, Sonnet implementer 구현 + Fable 검증 (단위 3케이스 통과)
-- [ ] A2+A3 사전조사 보고 → 정본 기록자 확정
-- [ ] A2+A3: exit_price 전달 + 단일 기록자 + 가드레일 실 pnl
+- [x] A2+A3 사전조사 보고 → 정본 기록자 확정 (short/long_position_state 정본) — 2026-07-04
+- [x] A2+A3: exit_price 전달 + 단일 기록자 + 가드레일 실 pnl — 2026-07-04, Sonnet implementer 구현 + Fable 검증
 - [ ] NAS 배포 + 3일 관찰 (에러 0 + 검증 로그 확인)
 - [ ] main merge + 문서 반영
 
@@ -264,7 +264,8 @@ main ── fix/short-a-bugs (A1 → A2+A3 커밋 순차) ── DRY_RUN 3일 �
 - [ ] 백테스트(Phase D 방식) → DRY_RUN → merge
 
 ### 발견 사항 (작업 중 발견한 범위 외 문제 — 고치지 말고 여기 기록)
-- (예시) 파일:라인 — 증상 — 발견일
+- `order_executor.py:483,498` — `mgr.close_position(id, "ai_sell", result.price)` 위치 인자 오매핑: `"ai_sell"`→exit_price, `result.price`→exit_quantity로 들어감 (시그니처는 `(position_id, exit_price, exit_quantity, reason)`). record_history=False 처리로 현재 실질 영향 없으나 인자 순서 자체는 기존 버그 — 2026-07-04 발견
+- `_cleanup_general_sell`/`_cleanup_halt_sell`이 SHORT 청산 시 `short_position_state`를 직접 닫아 `short_engine`의 in-memory 포지션(`_position`)과 desync 가능성 — 2026-07-04 발견
 
 ---
 
