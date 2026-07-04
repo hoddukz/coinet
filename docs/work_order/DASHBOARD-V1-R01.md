@@ -94,3 +94,48 @@ NAS 실행 (배포 시):
 ## 브랜치
 
 `feature/dashboard` (main에서 분기) — 봇 코드 무변경이므로 Phase A와 독립적으로 main merge 가능
+
+---
+
+# v1.1 추가 (2026-07-04, 사용자 요청): 계좌 현황
+
+## 신규 API: `GET /api/account`
+
+**현금 잔고:**
+- `/data/db/trading_stats.json` → `daily_stats` → 날짜키 정렬 최신 항목의 `ending_balance`
+
+**보유 종목 평가:**
+- short/long positions 파일의 보유 종목에 대해 Upbit 공개 시세 조회:
+  `https://api.upbit.com/v1/ticker?markets=KRW-A,KRW-B` (1회 배치 호출, 인증 불필요)
+- **표준 라이브러리 `urllib.request`만 사용** (신규 의존성 금지), timeout 3초
+- 시세 조회 실패 시 current_price=null + 평가 필드 null (500 금지, 나머지 데이터는 정상 반환)
+- 보유 종목 없으면 Upbit 호출 자체를 생략
+
+**응답 필드:**
+```json
+{
+  "error": null,
+  "cash": 223115,
+  "holdings_value": 68000,
+  "total_asset": 291115,
+  "holdings": [
+    {"track":"SHORT","symbol":"KRW-XLM","quantity":..,"entry_price":..,
+     "invested":..,"current_price":..,"eval_value":..,"pnl":..,"pnl_pct":..,"status":"OPEN"}
+  ],
+  "balance_date": "2026-07-04"
+}
+```
+- invested = entry_price × quantity, eval_value = current_price × quantity
+- pnl = eval_value - invested, pnl_pct = pnl / invested × 100
+
+## UI 변경 (index.html)
+
+- 최상단에 **"계좌 현황"** 섹션 추가: 카드 3개 (총자산 / 현금 / 코인 평가액)
+- 기존 "현재 포지션" 테이블을 보유 종목 평가 테이블로 **확장**: 종목·수량·매수가·현재가·평가금액·평가손익(±%, 색상)·상태
+- 자동 새로고침(60초)에 /api/account 포함
+
+## v1.1 검증 기준
+
+- [ ] 포지션 없을 때: cash=총자산, holdings 빈 배열, Upbit 미호출
+- [ ] 포지션 있을 때: 평가손익 계산 정확 (수기 검증 1건)
+- [ ] Upbit 응답 실패 모킹 시 500 없이 graceful 처리

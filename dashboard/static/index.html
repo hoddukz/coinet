@@ -171,6 +171,26 @@
 <h1>coinet 대시보드</h1>
 <div class="updated-at" id="updated-at">로딩 중...</div>
 
+<section>
+  <h2>계좌 현황</h2>
+  <div class="cards" id="account-cards">
+    <div class="card">
+      <div class="label">총자산</div>
+      <div class="value neutral" id="acc-total">-</div>
+    </div>
+    <div class="card">
+      <div class="label">현금</div>
+      <div class="value neutral" id="acc-cash">-</div>
+    </div>
+    <div class="card">
+      <div class="label">코인 평가액</div>
+      <div class="value neutral" id="acc-holdings">-</div>
+    </div>
+  </div>
+  <div class="sub" id="acc-date"></div>
+  <div class="error-msg" id="acc-error"></div>
+</section>
+
 <div class="cards" id="summary-cards">
   <div class="card">
     <div class="label">오늘 PnL</div>
@@ -206,7 +226,7 @@
 </section>
 
 <section>
-  <h2>현재 포지션</h2>
+  <h2>현재 포지션 (평가)</h2>
   <div class="table-wrap" id="positions-wrap">
     <div class="empty-msg">로딩 중...</div>
   </div>
@@ -314,37 +334,52 @@ function renderGuardrail(g) {
   `;
 }
 
-async function loadPositions() {
-  const data = await fetchJson('/api/positions');
-  const wrap = document.getElementById('positions-wrap');
-  const positions = data.positions || [];
+async function loadAccount() {
+  const data = await fetchJson('/api/account');
 
-  if (positions.length === 0) {
+  const totalEl = document.getElementById('acc-total');
+  totalEl.textContent = fmtNum(data.total_asset) + ' 원';
+
+  const cashEl = document.getElementById('acc-cash');
+  cashEl.textContent = fmtNum(data.cash) + ' 원';
+
+  const holdEl = document.getElementById('acc-holdings');
+  holdEl.textContent = fmtNum(data.holdings_value) + ' 원';
+
+  document.getElementById('acc-date').textContent =
+    data.balance_date ? `기준일: ${data.balance_date}` : '';
+  document.getElementById('acc-error').textContent = data.error || '';
+
+  renderHoldings(data.holdings || []);
+}
+
+function renderHoldings(holdings) {
+  const wrap = document.getElementById('positions-wrap');
+
+  if (holdings.length === 0) {
     wrap.innerHTML = '<div class="empty-msg">포지션 없음</div>';
     return;
   }
 
-  let rows = positions.map(p => `
+  let rows = holdings.map(h => `
     <tr>
-      <td>${p.track ?? '-'}</td>
-      <td>${p.symbol ?? '-'}</td>
-      <td>${fmtNum(p.entry_price)}</td>
-      <td>${p.quantity ?? '-'}</td>
-      <td>${(p.entry_time ?? '').replace('T', ' ').substring(0, 19)}</td>
-      <td>${p.status ?? '-'}</td>
+      <td>${h.track ?? '-'}</td>
+      <td>${h.symbol ?? '-'}</td>
+      <td>${h.quantity ?? '-'}</td>
+      <td>${fmtNum(h.entry_price)}</td>
+      <td>${h.current_price != null ? fmtNum(h.current_price) : '-'}</td>
+      <td>${h.eval_value != null ? fmtNum(h.eval_value) : '-'}</td>
+      <td class="${pnlClass(h.pnl)}">${h.pnl != null ? fmtNum(h.pnl) + ' (' + h.pnl_pct + '%)' : '-'}</td>
+      <td>${h.status ?? '-'}</td>
     </tr>
   `).join('');
 
   wrap.innerHTML = `
     <table>
-      <thead><tr><th>트랙</th><th>심볼</th><th>진입가</th><th>수량</th><th>진입시각</th><th>상태</th></tr></thead>
+      <thead><tr><th>트랙</th><th>심볼</th><th>수량</th><th>매수가</th><th>현재가</th><th>평가금액</th><th>평가손익</th><th>상태</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   `;
-
-  if (data.errors) {
-    wrap.innerHTML += `<div class="error-msg">${JSON.stringify(data.errors)}</div>`;
-  }
 }
 
 async function loadHistory() {
@@ -458,7 +493,7 @@ document.querySelectorAll('.period-buttons button').forEach(btn => {
 async function refreshAll() {
   await Promise.all([
     loadSummary(),
-    loadPositions(),
+    loadAccount(),
     loadHistory(),
     loadEquity(currentEquityDays),
   ]);

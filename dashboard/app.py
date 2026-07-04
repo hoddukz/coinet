@@ -9,16 +9,23 @@ coinet 웹 대시보드 백엔드 (읽기 전용, DASHBOARD-V1-R01)
   2026-07-04 이전 버그로 인해 거래 1건당 2개씩 기록된 pnl=0 유령 레코드이므로
   모든 집계/목록에서 반드시 제외한다.
 - 모든 엔드포인트는 파일 없음/파싱 실패 시에도 500 대신 빈 데이터 + error 필드를 반환한다.
+- v1.1: /api/account 는 보유 종목 평가를 위해 Upbit 공개 시세 API를 stdlib urllib으로만
+  조회한다 (신규 의존성 추가 금지). 조회 실패 시에도 500 없이 null 필드로 graceful 처리.
 """
 
 import json
 import os
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
+
+UPBIT_TICKER_URL = "https://api.upbit.com/v1/ticker"
+UPBIT_TIMEOUT_SEC = 3
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -74,6 +81,65 @@ def _parse_dt(value: Optional[str]) -> Optional[datetime]:
 
 def _now_kst() -> datetime:
     return datetime.now(KST).replace(tzinfo=None)
+
+
+def _load_all_positions() -> tuple[list, Optional[dict]]:
+    """
+    short_positions.json / long_positions.json 을 읽어 현재 보유 포지션 목록을 반환한다.
+    반환: (positions, errors) — errors는 트랙별 로드 실패 메시지 dict (없으면 None)
+    """
+    result = []
+    errors = {}
+
+    for track, path in (("SHORT", SHORT_POSITIONS_PATH), ("LONG", LONG_POSITIONS_PATH)):
+        data, err = _load_json(path)
+        if err:
+            errors[track] = err
+            continue
+        if not isinstance(data, dict):
+            errors[track] = "invalid_position_data"
+            continue
+        positions = data.get("positions", [])
+        for p in positions:
+            if not isinstance(p, dict):
+                continue
+            result.append({
+                "track": track,
+                "symbol": p.get("symbol"),
+                "status": p.get("status"),
+                "entry_price": p.get("entry_price"),
+                "quantity": p.get("quantity"),
+                "entry_time": p.get("entry_time"),
+                "entry_reason": p.get("entry_reason"),
+                "allocation_pct": p.get("allocation_pct"),
+                "highest_price": p.get("highest_price"),
+            })
+
+    return result, (errors or None)
+
+
+def _fetch_upbit_prices(markets: list) -> tuple[dict, Optional[str]]:
+    """
+    Upbit 공개 시세 API를 1회 배치 조회한다 (stdlib urllib만 사용, 신규 의존성 금지).
+    실패 시 ({}, 에러메시지) 반환 — 절대 예외를 상위로 전파하지 않는다.
+    """
+    if not markets:
+        return {}, None
+    try:
+        query = urllib.parse.urlencode({"markets": ",".join(markets)})
+        url = f"{UPBIT_TICKER_URL}?{query}"
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=UPBIT_TIMEOUT_SEC) as resp:
+            body = resp.read().decode("utf-8")
+        data = json.loads(body)
+        prices = {}
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, dict) and item.get("market"):
+                    prices[item["market"]] = item.get("trade_price")
+        return prices, None
+    except Exception as e:
+        return {}, f"upbit_fetch_error: {e}"
 
 
 def _load_trade_records() -> tuple[list, Optional[str]]:
@@ -237,33 +303,106 @@ def api_equity(days: int = 30):
 @app.get("/api/positions")
 def api_positions():
     try:
-        result = []
-        errors = {}
-
-        for track, path in (("SHORT", SHORT_POSITIONS_PATH), ("LONG", LONG_POSITIONS_PATH)):
-            data, err = _load_json(path)
-            if err:
-                errors[track] = err
-                continue
-            if not isinstance(data, dict):
-                errors[track] = "invalid_position_data"
-                continue
-            positions = data.get("positions", [])
-            for p in positions:
-                if not isinstance(p, dict):
-                    continue
-                result.append({
-                    "track": track,
-                    "symbol": p.get("symbol"),
-                    "status": p.get("status"),
-                    "entry_price": p.get("entry_price"),
-                    "quantity": p.get("quantity"),
-                    "entry_time": p.get("entry_time"),
-                    "entry_reason": p.get("entry_reason"),
-                    "allocation_pct": p.get("allocation_pct"),
-                    "highest_price": p.get("highest_price"),
-                })
-
-        return {"errors": errors or None, "count": len(result), "positions": result}
+        result, errors = _load_all_positions()
+        return {"errors": errors, "count": len(result), "positions": result}
     except Exception as e:
         return {"errors": {"general": str(e)}, "count": 0, "positions": []}
+
+
+@app.get("/api/account")
+def api_account():
+    """
+    v1.1: 계좌 현황 (현금 + 보유 종목 평가)
+    - 현금: trading_stats.json daily_stats 최신 날짜의 ending_balance
+    - 보유 종목 평가: Upbit 공개 시세(urllib) 1회 배치 조회, 실패 시 null 필드로 graceful 처리
+    """
+    try:
+        error_parts = []
+
+        # --- 현금 (최신 일별 통계 ending_balance) ---
+        stats_data, stats_err = _load_json(TRADING_STATS_PATH)
+        cash = 0.0
+        balance_date = None
+        if stats_err:
+            error_parts.append(f"cash: {stats_err}")
+        elif isinstance(stats_data, dict):
+            daily_stats = stats_data.get("daily_stats", {})
+            if isinstance(daily_stats, dict) and daily_stats:
+                balance_date = sorted(daily_stats.keys())[-1]
+                latest_entry = daily_stats.get(balance_date) or {}
+                cash = round(_safe_float(latest_entry.get("ending_balance")), 0)
+            else:
+                error_parts.append("cash: no_daily_stats")
+        else:
+            error_parts.append("cash: invalid_trading_stats_data")
+
+        # --- 보유 종목 평가 ---
+        positions, pos_errors = _load_all_positions()
+        if pos_errors:
+            error_parts.append(f"positions: {pos_errors}")
+
+        open_positions = [p for p in positions if _safe_float(p.get("quantity")) > 0]
+        symbols = sorted({p["symbol"] for p in open_positions if p.get("symbol")})
+
+        price_map: dict = {}
+        if symbols:
+            price_map, price_err = _fetch_upbit_prices(symbols)
+            if price_err:
+                error_parts.append(f"price: {price_err}")
+
+        holdings = []
+        holdings_value = 0.0
+        for p in open_positions:
+            symbol = p.get("symbol")
+            entry_price = _safe_float(p.get("entry_price"))
+            quantity = _safe_float(p.get("quantity"))
+            invested = round(entry_price * quantity, 0)
+
+            current_price = price_map.get(symbol)
+            if current_price is not None:
+                current_price = _safe_float(current_price)
+                eval_value = round(current_price * quantity, 0)
+                pnl = round(eval_value - invested, 0)
+                pnl_pct = round(pnl / invested * 100, 2) if invested else None
+            else:
+                current_price = None
+                eval_value = None
+                pnl = None
+                pnl_pct = None
+
+            holdings.append({
+                "track": p.get("track"),
+                "symbol": symbol,
+                "quantity": quantity,
+                "entry_price": entry_price,
+                "invested": invested,
+                "current_price": current_price,
+                "eval_value": eval_value,
+                "pnl": pnl,
+                "pnl_pct": pnl_pct,
+                "status": p.get("status"),
+            })
+
+            # 시세 조회 실패 시에도 총자산이 크게 왜곡되지 않도록 매입가로 대체
+            holdings_value += eval_value if eval_value is not None else invested
+
+        holdings_value = round(holdings_value, 0)
+        total_asset = round(cash + holdings_value, 0)
+
+        return {
+            "error": "; ".join(error_parts) if error_parts else None,
+            "cash": cash,
+            "holdings_value": holdings_value,
+            "total_asset": total_asset,
+            "holdings": holdings,
+            "balance_date": balance_date,
+        }
+    except Exception as e:
+        return {
+            "error": f"account_error: {e}",
+            "cash": 0,
+            "holdings_value": 0,
+            "total_asset": 0,
+            "holdings": [],
+            "balance_date": None,
+        }
