@@ -852,8 +852,8 @@ class ShortEngine:
                 return True, ExitReason.BREAKEVEN, msg
 
         # TUNING-SHORT-T2: Break-even SL 가격 도달 시 청산 (Priority 1.5)
-        if self._t2_breakeven_active and current_price >= self._t2_breakeven_sl_price:
-            msg = f"t2_breakeven_sl triggered current={current_price:,.0f} >= sl={self._t2_breakeven_sl_price:,.0f}"
+        if self._t2_breakeven_active and current_price <= self._t2_breakeven_sl_price:
+            msg = f"t2_breakeven_sl triggered current={current_price:,.0f} <= sl={self._t2_breakeven_sl_price:,.0f}"
             print(f"[SHORT_ENGINE][T2] {msg}")
             print(f"[SHORT_EXIT] decision=EXIT reason=breakeven priority=1.5")
             return True, ExitReason.BREAKEVEN, msg
@@ -1046,7 +1046,7 @@ class ShortEngine:
         if self.breakeven_trigger_pct <= 0 or not self._position or self._t2_breakeven_active:
             return False, 0.0
         pos = self._position
-        pnl_pct = (pos.entry_price - current_price) / pos.entry_price  # SHORT: 가격 하락 = 수익
+        pnl_pct = (current_price - pos.entry_price) / pos.entry_price  # 매수 포지션: 가격 상승 = 수익
         if pnl_pct >= self.breakeven_trigger_pct:
             self._t2_breakeven_active = True
             self._t2_breakeven_sl_price = pos.entry_price * 1.001  # 진입가 + 수수료(0.1%)

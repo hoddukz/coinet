@@ -74,7 +74,7 @@ class PriceWatcher:
                 # TUNING-SHORT-T2: Break-even SL 활성화 체크
                 activated, be_sl_price = self.short_engine.try_activate_t2_breakeven(current_price)
                 if activated:
-                    pnl_pct = (pos.entry_price - current_price) / pos.entry_price * 100
+                    pnl_pct = (current_price - pos.entry_price) / pos.entry_price * 100
                     print(f"[PriceWatcher] BREAKEVEN symbol={pos.symbol} pnl=+{pnl_pct:.2f}% → SL 이동: {pos.entry_price:,.0f} → {be_sl_price:,.0f}")
 
                 # 청산 조건 체크 (AI 없이 규칙 기반만)
