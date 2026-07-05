@@ -591,11 +591,11 @@ class ShortEngine:
         # ========================================
         try:
             from src.filters import trend_filter_4h, TrendFilterState
-            trend_state = trend_filter_4h.evaluate()
+            trend_state = trend_filter_4h.evaluate(symbol=symbol)
 
             if trend_state != TrendFilterState.ALLOW:
                 self._log_entry_block(symbol, f"trend_{trend_state.value}")
-                return False, 0, f"trend_block: BTC 하락추세 (state={trend_state.value})"
+                return False, 0, f"trend_block: {symbol} 하락추세 (state={trend_state.value})"
         except Exception as e:
             print(f"[SHORT_TREND_FILTER] error={e}")
             # 필터 오류 시 안전하게 BLOCK

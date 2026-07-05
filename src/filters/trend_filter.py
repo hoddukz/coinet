@@ -68,6 +68,7 @@ class TrendFilter:
         name: str = "",
         ratio_threshold: float = 0.95,
         threshold_env_key: str = None,
+        stateless: bool = False,
     ):
         """
         Args:
@@ -75,9 +76,13 @@ class TrendFilter:
             name: 필터 이름 (로그용)
             ratio_threshold: MA20/MA60 비율 임계값 기본값
             threshold_env_key: 임계값 환경변수 키 (있으면 환경변수 우선)
+            stateless: True면 confirm_count/WARMUP/상태파일 로직을 건너뛰고
+                       현재봉+직전봉 ratio가 둘 다 임계값 이상이면 즉시 ALLOW,
+                       아니면 즉시 BLOCK (TUNING-SHORT-B1: SHORT 필터 심볼별 오염 방지)
         """
         self.timeframe = timeframe
         self.name = name or f"trend_{timeframe}"
+        self.stateless = stateless
 
         # 환경변수에서 설정 로드
         self.enabled = os.getenv("TREND_FILTER_ENABLED", "true").lower() == "true"
@@ -95,7 +100,8 @@ class TrendFilter:
         # 상태 초기화 후 파일에서 로드
         self._confirm_count = 0
         self._last_state = TrendFilterState.BLOCK
-        self._load_state()
+        if not self.stateless:
+            self._load_state()
         self._last_ma20 = 0.0
         self._last_ma60 = 0.0
         self._last_ratio = 0.0
@@ -142,6 +148,23 @@ class TrendFilter:
         current_uptrend = self._last_ratio >= self.ratio_threshold
         prev_ratio = prev_ma20 / prev_ma60 if prev_ma60 > 0 else 0
         prev_uptrend = prev_ratio >= self.ratio_threshold
+
+        if self.stateless:
+            # TUNING-SHORT-B1: 무상태 평가 - 현재봉+직전봉 ratio 둘 다 임계값
+            # 이상이면 ALLOW, 아니면 BLOCK. confirm_count/WARMUP/상태파일 미사용.
+            self._last_state = (
+                TrendFilterState.ALLOW if (current_uptrend and prev_uptrend) else TrendFilterState.BLOCK
+            )
+
+            print(
+                f"[TREND_FILTER] {self.name} "
+                f"state={self._last_state.value} "
+                f"symbol={symbol} "
+                f"MA20={current_ma20:,.0f} MA60={current_ma60:,.0f} "
+                f"ratio={self._last_ratio:.4f} (threshold={self.ratio_threshold})"
+            )
+
+            return self._last_state
 
         # 상태 판단 + 히스테리시스
         if current_uptrend and prev_uptrend:
@@ -234,9 +257,12 @@ trend_filter_daily = TrendFilter(
 )
 
 # SHORT용: 1시간봉 추세 필터 (기본 0.90)
+# TUNING-SHORT-B1: 심볼별 오염(다른 심볼의 confirm_count를 이어받는 결함) 방지를 위해
+# stateless=True (현재봉+직전봉 ratio 둘 다 임계값 이상이면 즉시 ALLOW, 아니면 즉시 BLOCK)
 trend_filter_4h = TrendFilter(
     timeframe="minute60",
     name="SHORT_1H",
     ratio_threshold=0.90,
     threshold_env_key="TREND_FILTER_RATIO_THRESHOLD_SHORT",
+    stateless=True,
 )

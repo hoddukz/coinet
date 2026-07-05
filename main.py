@@ -755,8 +755,10 @@ def run_trading_cycle(
 
                 # 결과 검증 및 캐시 저장
                 _batch_results = []
+                _batch_decisions_validated = []
                 for _ctx, _dec, (_track, _sym) in zip(_batch_contexts_list, _batch_decisions, _batch_context_keys):
                     _dec = validate_decision(_dec, balance=balance, min_order_amount=get_min_buy_order_krw())
+                    _batch_decisions_validated.append(_dec)
                     _batch_results.append({
                         "track": _track,
                         "symbol": _sym,
@@ -786,6 +788,15 @@ def run_trading_cycle(
                 # P2-REFACTOR: 배치 실패 시에도 슬롯 갱신 (cascading AI call 방지)
                 ai_throttle_state.record_batch_ai_call(_valid_results, reason="TIME_SCHEDULED")
                 print(f"[AI_BATCH] 배치 분석 완료: {len(_valid_results)}/{len(_batch_results)}개 캐시됨")
+
+                # TUNING-SHORT-B1: AI 섀도 로깅 (Phase C 채점용, 매매 판단 무관)
+                try:
+                    from src.ai import shadow_logger
+                    shadow_logger.log_shadow_analysis(
+                        _batch_contexts_list, _batch_decisions_validated, primary_model=ai.name
+                    )
+                except Exception as e:
+                    print(f"[AI_SHADOW] 호출 실패: {e}")
 
             except Exception as e:
                 print(f"[AI_BATCH][ERROR] 배치 분석 실패: {e}")
