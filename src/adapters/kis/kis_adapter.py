@@ -18,9 +18,10 @@ KIS(한국투자증권) REST API 어댑터 - ExchangeAdapter 구현
 """
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, Optional, Tuple
 
+import pandas as pd
 import requests
 
 from src.adapters.base import AdapterOrderResult, ExchangeAdapter
@@ -33,6 +34,7 @@ from src.adapters.kis.throttle import RateLimiter
 TR_ID_MAP = {
     "live": {
         "current_price": "FHKST01010100",  # 주식현재가 시세
+        "daily_price": "FHKST03010100",  # 국내주식기간별시세(일/주/월/년) # TODO(7/6 키 확인)
         "balance": "TTTC8434R",  # 주식잔고조회
         "buy": "TTTC0802U",  # 주식 현금 매수 주문
         "sell": "TTTC0801U",  # 주식 현금 매도 주문
@@ -41,6 +43,7 @@ TR_ID_MAP = {
     "paper": {
         # 모의투자 시세 조회 TR은 실전과 동일(V-prefix 없음)으로 알려져 있음 - 재확인 필요
         "current_price": "FHKST01010100",
+        "daily_price": "FHKST03010100",  # TODO(7/6 키 확인): 모의투자도 동일 TR인지 재검증
         "balance": "VTTC8434R",
         "buy": "VTTC0802U",
         "sell": "VTTC0801U",
@@ -49,6 +52,8 @@ TR_ID_MAP = {
 }
 
 PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
+# TODO(7/6 키 확인): 국내주식기간별시세(일봉) 엔드포인트 경로/파라미터명 재검증
+DAILY_PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 BALANCE_PATH = "/uapi/domestic-stock/v1/trading/inquire-balance"
 ORDER_CASH_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
 ORDER_STATUS_PATH = "/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
@@ -74,6 +79,48 @@ def _parse_price_response(data: dict) -> float:
     if price is None:
         raise KISOrderError(f"현재가 응답에 stck_prpr 없음: {data}")
     return float(price)
+
+
+def _parse_ohlcv_response(data: dict) -> pd.DataFrame:
+    """
+    국내주식기간별시세(일봉) 응답 -> DataFrame(index=date, columns=[open, high, low, close, volume])
+
+    # TODO(7/6 키 확인): 실제 응답 필드명(stck_bsop_date, stck_oprc/hgpr/lwpr/clpr, acml_vol)
+    # 과 output2 정렬 순서(최신순/과거순)를 실제 응답으로 재검증할 것.
+    # 여기서는 정렬 순서에 의존하지 않고 날짜 오름차순으로 직접 정렬한다.
+    """
+    rt_cd = data.get("rt_cd")
+    if rt_cd is not None and rt_cd != "0":
+        msg = data.get("msg1", "") or ""
+        raise KISOrderError(f"일봉 조회 실패: {msg} (rt_cd={rt_cd})")
+
+    rows = data.get("output2", []) or []
+    records = []
+    for item in rows:
+        date_str = item.get("stck_bsop_date")
+        if not date_str:
+            continue
+        try:
+            records.append(
+                {
+                    "date": date_str,
+                    "open": float(item.get("stck_oprc", 0) or 0),
+                    "high": float(item.get("stck_hgpr", 0) or 0),
+                    "low": float(item.get("stck_lwpr", 0) or 0),
+                    "close": float(item.get("stck_clpr", 0) or 0),
+                    "volume": float(item.get("acml_vol", 0) or 0),
+                }
+            )
+        except (TypeError, ValueError):
+            continue
+
+    if not records:
+        return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+
+    df = pd.DataFrame(records)
+    df["date"] = pd.to_datetime(df["date"], format="%Y%m%d")
+    df = df.sort_values("date").set_index("date")
+    return df[["open", "high", "low", "close", "volume"]]
 
 
 def _parse_balance_response(data: dict) -> Dict[str, Any]:
@@ -255,6 +302,39 @@ class KISAdapter(ExchangeAdapter):
             params={"fid_cond_mrkt_div_code": "J", "fid_input_iscd": symbol},
         )
         return _parse_price_response(data)
+
+    def get_ohlcv(self, symbol: str, count: int = 100) -> pd.DataFrame:
+        """
+        일봉 OHLCV 조회 (최근 count개, 날짜 오름차순 index)
+
+        ExchangeAdapter 인터페이스에는 없는 KIS(주식) 전용 부가 메서드.
+        LONG 전략(RSI/BB/MA)이 pyupbit의 ohlcv_cache 대신 이 메서드로 데이터를 받는다.
+
+        # TODO(7/6 키 발급 후 실제 확인): 국내주식기간별시세(FHKST03010100) 1회 호출
+        # 최대 반환 건수(통상 100건 내외)와, count가 이를 초과할 때 페이지네이션
+        # 필요 여부를 실제 응답으로 재검증할 것.
+        """
+        end = datetime.now()
+        # 주말/공휴일을 감안해 필요한 영업일 수보다 넉넉하게 조회 기간을 잡는다
+        start = end - timedelta(days=max(int(count * 1.6), 30) + 10)
+
+        data = self._request(
+            "GET",
+            DAILY_PRICE_PATH,
+            self.tr_ids["daily_price"],
+            params={
+                "fid_cond_mrkt_div_code": "J",
+                "fid_input_iscd": symbol,
+                "fid_input_date_1": start.strftime("%Y%m%d"),
+                "fid_input_date_2": end.strftime("%Y%m%d"),
+                "fid_period_div_code": "D",
+                "fid_org_adj_prc": "0",
+            },
+        )
+        df = _parse_ohlcv_response(data)
+        if len(df) > count:
+            df = df.iloc[-count:]
+        return df
 
     def get_balance(self) -> Dict[str, Any]:
         _, _, account_no = kis_auth.get_credentials(self.mode)

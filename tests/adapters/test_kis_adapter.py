@@ -16,6 +16,7 @@ from src.adapters.kis.kis_adapter import (
     KISAdapter,
     KISOrderError,
     _parse_balance_response,
+    _parse_ohlcv_response,
     _parse_order_response,
     _parse_order_status_response,
     _parse_price_response,
@@ -84,6 +85,39 @@ FIXTURE_ORDER_REJECTED_RESPONSE = {
     "msg_cd": "APBK0918",
     "msg1": "매매 불가능한 상품입니다.",
     "output": {},
+}
+
+# 일봉(국내주식기간별시세) 응답 - output2는 실제 KIS 응답처럼 최신순(내림차순)으로 배치
+# (파싱 함수가 정렬 순서에 의존하지 않고 날짜 오름차순으로 재정렬하는지 검증)
+FIXTURE_OHLCV_RESPONSE = {
+    "rt_cd": "0",
+    "msg1": "정상처리 되었습니다.",
+    "output2": [
+        {
+            "stck_bsop_date": "20260703",
+            "stck_oprc": "78000",
+            "stck_hgpr": "79000",
+            "stck_lwpr": "77500",
+            "stck_clpr": "78500",
+            "acml_vol": "1200000",
+        },
+        {
+            "stck_bsop_date": "20260702",
+            "stck_oprc": "77000",
+            "stck_hgpr": "78200",
+            "stck_lwpr": "76800",
+            "stck_clpr": "78000",
+            "acml_vol": "1100000",
+        },
+        {
+            "stck_bsop_date": "20260701",
+            "stck_oprc": "76500",
+            "stck_hgpr": "77200",
+            "stck_lwpr": "76000",
+            "stck_clpr": "77000",
+            "acml_vol": "900000",
+        },
+    ],
 }
 
 FIXTURE_ORDER_STATUS_RESPONSE = {
@@ -270,3 +304,45 @@ def test_kis_adapter_get_current_price_without_keys_raises(monkeypatch):
         assert False, "should have raised due to missing API keys"
     except kis_auth.KISAuthError:
         pass
+
+
+# ──────────────────────────────────────────────
+# _parse_ohlcv_response / get_ohlcv (일봉 조회, W1-3)
+# ──────────────────────────────────────────────
+
+
+def test_parse_ohlcv_response_returns_sorted_ascending():
+    df = _parse_ohlcv_response(FIXTURE_OHLCV_RESPONSE)
+    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+    assert len(df) == 3
+    # 응답은 최신순(내림차순)이었으나 오름차순(과거 -> 최신)으로 재정렬되어야 함
+    assert list(df.index.strftime("%Y%m%d")) == ["20260701", "20260702", "20260703"]
+    assert df.iloc[-1]["close"] == 78500.0
+    assert df.iloc[0]["close"] == 77000.0
+
+
+def test_parse_ohlcv_response_empty_output2():
+    df = _parse_ohlcv_response({"rt_cd": "0", "output2": []})
+    assert df.empty
+    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+
+
+def test_parse_ohlcv_response_rejected_raises():
+    try:
+        _parse_ohlcv_response({"rt_cd": "1", "msg1": "조회 실패"})
+        assert False, "should have raised"
+    except KISOrderError:
+        pass
+
+
+def test_get_ohlcv_uses_request_and_trims_to_count(monkeypatch):
+    """get_ohlcv는 _request 응답을 파싱해 DataFrame으로 반환하고 count로 자른다 (키 불필요)"""
+    monkeypatch.setenv("KIS_MODE", "paper")
+    adapter = KISAdapter(mode="paper")
+    adapter._request = lambda *args, **kwargs: FIXTURE_OHLCV_RESPONSE
+
+    df = adapter.get_ohlcv("005930", count=2)
+
+    assert len(df) == 2
+    # count=2로 잘랐으므로 가장 오래된 20260701은 제외되고 최신 2개만 남아야 함
+    assert list(df.index.strftime("%Y%m%d")) == ["20260702", "20260703"]
