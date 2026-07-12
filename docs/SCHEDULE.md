@@ -3,6 +3,9 @@
 
 # CLEANUP 일자별 작업 스케줄
 
+> ⚠️ **아카이브됨 (2026-07-12)**: 이 문서의 역할은 [STATUS.md](STATUS.md)(관제탑)로 대체됨.
+> CLEANUP-R01 ~ Phase 3.5 기간의 일자별 기록 보존용으로만 유지. 더 이상 갱신하지 않음.
+
 **기준 문서:** `docs/work_order/CLEANUP-MASTER-R01-00.md`
 **최종 수정:** 2026-03-10
 
