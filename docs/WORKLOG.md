@@ -178,6 +178,14 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-07-12 - Phase A 판정 통과 + B1 배포 + KIS W1-3
+- [x] **Phase A 판정 통과** (8일 관찰): 신규 에러 0, 18거래=18레코드(유령 0), 가드레일 실손익 누적 확인 → main merge (`18c235a`)
+- [x] **성과 분석** (7/4~7/12, 18건): EV -0.7% → **-0.36%/거래** (개선, 아직 음수). timeout 12/18(67%)이 주 손실원, 손익비 역전 지속 (평균 승 +117 vs 패 -419)
+- [x] **중대 발견**: NAS `.env`에서 `SHORT_BREAKEVEN_TRIGGER_PCT` 소실 → 관찰 기간 내내 T2 비활성이었음 → 복구(0.005) 후 재배포. 교훈: 배포 시 `docker exec printenv` 핵심 env 확인 절차 필요
+- [x] **B1 배포** (`tuning/short-b-regime`): 심볼별 추세 필터(임계 0.99) + AI 섀도 로깅(gpt-5.4, OpenAI 무료 한도 프로그램) — 3~5일 관찰 시작
+- [x] **B2 가드레일 검증**: 자본 전달·한도 4종·연속SL 매칭 정상. 발견 2건(fail-open, 한도 하드코딩) 마스터 플랜에 기록
+- [x] **KIS W1-3** (`kis/adapter-skeleton`): main_kis.py + kis_long_track + OHLCV 조회, 테스트 63개 통과, 코인봇 0 수정. 키 연결 테스트는 내일
+
 ### 2026-07-04 - STRATEGY-REBUILD Phase A + 웹 대시보드 v1/v1.1 + KIS 로드맵
 - [x] **전략 재건 진단**: 5/27 이후 107건 분석 — EV -0.7%/거래, 구조 버그 3개 발견
   - 마스터 플랜: `docs/work_order/STRATEGY-REBUILD-MASTER-R01.md`
