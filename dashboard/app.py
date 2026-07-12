@@ -11,6 +11,10 @@ coinet 웹 대시보드 백엔드 (읽기 전용, DASHBOARD-V1-R01)
 - 모든 엔드포인트는 파일 없음/파싱 실패 시에도 500 대신 빈 데이터 + error 필드를 반환한다.
 - v1.1: /api/account 는 보유 종목 평가를 위해 Upbit 공개 시세 API를 stdlib urllib으로만
   조회한다 (신규 의존성 추가 금지). 조회 실패 시에도 500 없이 null 필드로 graceful 처리.
+- v1.2: trading_stats.json 의 ending_balance(장부)에 봇 버그로 인한 드리프트가 누적되어
+  있어 신뢰할 수 없음. /api/account 의 cash는 DASH_INITIAL_BALANCE + 실현손익 합계 -
+  현재 보유 포지션 매입원가로 자체 계산(computed_cash)하고, 장부값은 ledger_balance /
+  ledger_drift 필드로 병기해 드리프트를 감시한다.
 """
 
 import json
@@ -26,6 +30,17 @@ from fastapi.responses import FileResponse, JSONResponse
 
 UPBIT_TICKER_URL = "https://api.upbit.com/v1/ticker"
 UPBIT_TIMEOUT_SEC = 3
+
+
+def _parse_initial_balance() -> float:
+    """DASH_INITIAL_BALANCE 환경변수를 float로 파싱한다. 실패 시 기본값 500000."""
+    try:
+        return float(os.getenv("DASH_INITIAL_BALANCE", "500000"))
+    except (TypeError, ValueError):
+        return 500000.0
+
+
+DASH_INITIAL_BALANCE = _parse_initial_balance()
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -313,28 +328,31 @@ def api_positions():
 def api_account():
     """
     v1.1: 계좌 현황 (현금 + 보유 종목 평가)
-    - 현금: trading_stats.json daily_stats 최신 날짜의 ending_balance
+    v1.2: trading_stats.json ending_balance(장부)는 봇 버그로 드리프트가 누적되어
+          신뢰할 수 없으므로, cash는 자체 계산(computed_cash)으로 대체한다.
+          장부값은 ledger_balance / ledger_drift 필드로 병기(드리프트 감시용).
+    - computed_cash = DASH_INITIAL_BALANCE + 실현손익 합계(유령 레코드 제외) - 보유 포지션 매입원가 합계
     - 보유 종목 평가: Upbit 공개 시세(urllib) 1회 배치 조회, 실패 시 null 필드로 graceful 처리
     """
     try:
         error_parts = []
 
-        # --- 현금 (최신 일별 통계 ending_balance) ---
+        # --- 장부 잔고 (드리프트 감시용, 최신 일별 통계 ending_balance) ---
         stats_data, stats_err = _load_json(TRADING_STATS_PATH)
-        cash = 0.0
+        ledger_balance = 0.0
         balance_date = None
         if stats_err:
-            error_parts.append(f"cash: {stats_err}")
+            error_parts.append(f"ledger: {stats_err}")
         elif isinstance(stats_data, dict):
             daily_stats = stats_data.get("daily_stats", {})
             if isinstance(daily_stats, dict) and daily_stats:
                 balance_date = sorted(daily_stats.keys())[-1]
                 latest_entry = daily_stats.get(balance_date) or {}
-                cash = round(_safe_float(latest_entry.get("ending_balance")), 0)
+                ledger_balance = round(_safe_float(latest_entry.get("ending_balance")), 0)
             else:
-                error_parts.append("cash: no_daily_stats")
+                error_parts.append("ledger: no_daily_stats")
         else:
-            error_parts.append("cash: invalid_trading_stats_data")
+            error_parts.append("ledger: invalid_trading_stats_data")
 
         # --- 보유 종목 평가 ---
         positions, pos_errors = _load_all_positions()
@@ -352,11 +370,13 @@ def api_account():
 
         holdings = []
         holdings_value = 0.0
+        invested_total = 0.0
         for p in open_positions:
             symbol = p.get("symbol")
             entry_price = _safe_float(p.get("entry_price"))
             quantity = _safe_float(p.get("quantity"))
             invested = round(entry_price * quantity, 0)
+            invested_total += invested
 
             current_price = price_map.get(symbol)
             if current_price is not None:
@@ -387,11 +407,22 @@ def api_account():
             holdings_value += eval_value if eval_value is not None else invested
 
         holdings_value = round(holdings_value, 0)
-        total_asset = round(cash + holdings_value, 0)
+
+        # --- v1.2: 자체 계산 현금 (장부 드리프트 무시) ---
+        trade_records, trade_err = _load_trade_records()
+        if trade_err:
+            error_parts.append(f"pnl: {trade_err}")
+        realized_pnl_total = round(sum(_safe_float(r.get("pnl")) for r in trade_records), 0)
+
+        computed_cash = round(DASH_INITIAL_BALANCE + realized_pnl_total - invested_total, 0)
+        ledger_drift = round(ledger_balance - computed_cash, 0)
+        total_asset = round(computed_cash + holdings_value, 0)
 
         return {
             "error": "; ".join(error_parts) if error_parts else None,
-            "cash": cash,
+            "cash": computed_cash,
+            "ledger_balance": ledger_balance,
+            "ledger_drift": ledger_drift,
             "holdings_value": holdings_value,
             "total_asset": total_asset,
             "holdings": holdings,
@@ -401,6 +432,8 @@ def api_account():
         return {
             "error": f"account_error: {e}",
             "cash": 0,
+            "ledger_balance": 0,
+            "ledger_drift": 0,
             "holdings_value": 0,
             "total_asset": 0,
             "holdings": [],

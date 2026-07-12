@@ -181,6 +181,7 @@
     <div class="card">
       <div class="label">현금</div>
       <div class="value neutral" id="acc-cash">-</div>
+      <div class="sub" id="acc-ledger"></div>
     </div>
     <div class="card">
       <div class="label">코인 평가액</div>
@@ -260,6 +261,13 @@ let currentEquityDays = 30;
 function fmtNum(n) {
   if (n === null || n === undefined || isNaN(n)) return "-";
   return Math.round(n).toLocaleString('ko-KR');
+}
+
+function fmtSigned(n) {
+  if (n === null || n === undefined || isNaN(n)) return "-";
+  const rounded = Math.round(n);
+  const formatted = Math.abs(rounded).toLocaleString('ko-KR');
+  return rounded < 0 ? `-${formatted}` : `+${formatted}`;
 }
 
 function pnlClass(n) {
@@ -345,6 +353,11 @@ async function loadAccount() {
 
   const holdEl = document.getElementById('acc-holdings');
   holdEl.textContent = fmtNum(data.holdings_value) + ' 원';
+
+  const ledgerEl = document.getElementById('acc-ledger');
+  ledgerEl.textContent = (data.ledger_balance !== undefined && data.ledger_balance !== null)
+    ? `장부 ${fmtNum(data.ledger_balance)}원 (드리프트 ${fmtSigned(data.ledger_drift)}원)`
+    : '';
 
   document.getElementById('acc-date').textContent =
     data.balance_date ? `기준일: ${data.balance_date}` : '';
