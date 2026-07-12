@@ -178,6 +178,20 @@ cat /volume2/data1/my_project/coinet/logs/cron_monitor.log
 
 ## 완료된 작업
 
+### 2026-07-04 - STRATEGY-REBUILD Phase A + 웹 대시보드 v1/v1.1 + KIS 로드맵
+- [x] **전략 재건 진단**: 5/27 이후 107건 분석 — EV -0.7%/거래, 구조 버그 3개 발견
+  - 마스터 플랜: `docs/work_order/STRATEGY-REBUILD-MASTER-R01.md`
+- [x] **Phase A 수정 + 배포** (`fix/short-a-bugs`, DRY_RUN 관찰 시작, 7/7 판정)
+  - A1: T2 breakeven 방향 반전 버그 (공매도식 계산 → 매수 기준, 3개 위치)
+  - A2+A3: 히스토리 단일 기록자 + exit_price 전달 → 가드레일 실제 pnl 수신
+  - 이중 기록 유령 레코드(`closed_*`) 원인 제거 (기존 323건 중 159건이 유령)
+- [x] **웹 대시보드 v1/v1.1** (main 머지 완료, `dashboard/`)
+  - NAS 별도 컨테이너 (RAM 32MB), archive 읽기 전용 마운트
+  - 접속: http://100.81.3.49:8080 (Tailscale) — 손익곡선/거래내역/계좌현황/보유종목 평가
+- [x] **KIS 주식 확장 로드맵**: `docs/work_order/KIS-EXPANSION-MASTER-R01.md` (7/6 시작, 3주, 모노레포 유지)
+- [x] **AI 모델 섀도 비교 결정**: Groq 유지 + GPT 병렬 채점 (Phase B 배포에 포함, 기간 추가 없음)
+- [x] **협업 방식 전환**: 구현=Sonnet implementer 에이전트, 검증=감독 세션 (토큰 절감)
+
 ### 2026-05-23 - Phase 3.5 SHORT 파라미터 튜닝 T0~T3 배포 완료
 - [x] **T0**: 심볼별 재진입 쿨다운 구현 (`short_track.py`)
   - SL 후 4시간, 타임아웃 후 2시간, 트레일링/익절 후 1시간 쿨다운

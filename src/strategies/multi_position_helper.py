@@ -230,6 +230,7 @@ def close_position(
     exit_price: float,
     exit_quantity: float = 0,
     reason: str = "closed",
+    record_history: bool = True,
 ) -> bool:
     """
     포지션 청산 완료 처리
@@ -249,6 +250,7 @@ def close_position(
         exit_price=exit_price,
         exit_quantity=exit_quantity,
         reason=reason,
+        record_history=record_history,
     )
 
 

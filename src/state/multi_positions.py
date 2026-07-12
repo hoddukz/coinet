@@ -302,7 +302,8 @@ class MultiPositionManager:
         position_id: str,
         exit_price: float = 0,
         exit_quantity: float = 0,
-        reason: str = "closed"
+        reason: str = "closed",
+        record_history: bool = True,
     ) -> bool:
         """
         P1-608: 포지션 청산 + 히스토리 기록
@@ -331,27 +332,28 @@ class MultiPositionManager:
         pnl = (exit_price - entry_price) * quantity - fees if entry_price > 0 and exit_price > 0 else 0
         pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
-        history_record = {
-            "track": self.track,
-            "symbol": position_data.get("symbol"),
-            "entry_price": entry_price,
-            "exit_price": exit_price,
-            "quantity": quantity,
-            "entry_time": position_data.get("entry_time", ""),
-            "exit_time": datetime.now().isoformat(),
-            "exit_reason": reason,
-            "pnl_pct": round(pnl_pct, 4),
-            "pnl": round(pnl, 0),  # P1-619: 절대금액
-            "entry_reason": position_data.get("entry_reason", ""),
-            "allocation_pct": position_data.get("allocation_pct", 1.0),
-            "used_reserve": position_data.get("used_reserve", False),
-        }
+        if record_history:
+            history_record = {
+                "track": self.track,
+                "symbol": position_data.get("symbol"),
+                "entry_price": entry_price,
+                "exit_price": exit_price,
+                "quantity": quantity,
+                "entry_time": position_data.get("entry_time", ""),
+                "exit_time": datetime.now().isoformat(),
+                "exit_reason": reason,
+                "pnl_pct": round(pnl_pct, 4),
+                "pnl": round(pnl, 0),  # P1-619: 절대금액
+                "entry_reason": position_data.get("entry_reason", ""),
+                "allocation_pct": position_data.get("allocation_pct", 1.0),
+                "used_reserve": position_data.get("used_reserve", False),
+            }
 
-        try:
-            from src.state.position_history import append_history
-            append_history(history_record)
-        except Exception as e:
-            print(f"{self.log_prefix}[WARN] history append failed error={e}")
+            try:
+                from src.state.position_history import append_history
+                append_history(history_record)
+            except Exception as e:
+                print(f"{self.log_prefix}[WARN] history append failed error={e}")
 
         # 포지션 제거
         state["positions"].pop(position_idx)
