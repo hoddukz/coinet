@@ -49,8 +49,7 @@ class OpenAIProvider(AIProvider):
                     {"role": "system", "content": self._get_system_prompt()},
                     {"role": "user", "content": prompt},
                 ],
-                temperature=0.3,  # 일관성 있는 응답
-                max_tokens=1000,
+                max_completion_tokens=1000,  # 신형 모델은 max_tokens/temperature 미지원
             )
             return self._parse_response(response.choices[0].message.content, context.symbol)
         except Exception as e:
@@ -73,8 +72,7 @@ class OpenAIProvider(AIProvider):
                     {"role": "system", "content": self._get_system_prompt()},
                     {"role": "user", "content": prompt},
                 ],
-                temperature=0.3,
-                max_tokens=2000,
+                max_completion_tokens=2000,
             )
             return self._parse_multi_response(response.choices[0].message.content, contexts)
         except Exception as e:
