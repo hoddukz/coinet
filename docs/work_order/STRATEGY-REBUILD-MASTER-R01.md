@@ -255,14 +255,14 @@ main ── fix/short-a-bugs (A1 → A2+A3 커밋 순차) ── DRY_RUN 3일 �
 - [x] A1: T2 breakeven 방향 수정 (3개 위치) — 2026-07-04, Sonnet implementer 구현 + Fable 검증 (단위 3케이스 통과)
 - [x] A2+A3 사전조사 보고 → 정본 기록자 확정 (short/long_position_state 정본) — 2026-07-04
 - [x] A2+A3: exit_price 전달 + 단일 기록자 + 가드레일 실 pnl — 2026-07-04, Sonnet implementer 구현 + Fable 검증
-- [ ] NAS 배포 + 3일 관찰 (에러 0 + 검증 로그 확인)
-- [ ] main merge + 문서 반영
+- [x] NAS 배포 + 8일 관찰 — 신규 에러 0, 18거래=18레코드, 가드레일 실손익 누적 확인 — 2026-07-12 판정 통과
+- [x] main merge (`18c235a`) + 브랜치 삭제 — 2026-07-12
 
 ### Phase B
-- [ ] B1 설계안 보고 (히스테리시스 심볼별 처리 포함)
-- [ ] B1: 심볼별 추세 필터 + 임계값 0.99
-- [ ] B2: 가드레일 한도 동작 검증 보고
-- [ ] NAS 배포 + 3~5일 관찰
+- [x] B1 설계안 보고 (stateless 무상태 평가로 히스테리시스 오염 제거) — 2026-07-05 승인
+- [x] B1: 심볼별 추세 필터 + 임계값 0.99 + AI 섀도 로깅 (`tuning/short-b-regime` `12c34f6`) — 2026-07-05
+- [x] B2: 가드레일 한도 동작 검증 보고 — 2026-07-12. 자본 전달·한도 4종·연속SL 매칭 정상. 발견 2건 하단 기록
+- [x] NAS 배포 (2026-07-12, T2 트리거 env 복구 포함) — 3~5일 관찰 중
 - [ ] main merge + 문서 반영
 
 ### Phase C (선행조건: A+B 후 7일 or 30거래)
@@ -273,6 +273,9 @@ main ── fix/short-a-bugs (A1 → A2+A3 커밋 순차) ── DRY_RUN 3일 �
 ### 발견 사항 (작업 중 발견한 범위 외 문제 — 고치지 말고 여기 기록)
 - `order_executor.py:483,498` — `mgr.close_position(id, "ai_sell", result.price)` 위치 인자 오매핑: `"ai_sell"`→exit_price, `result.price`→exit_quantity로 들어감 (시그니처는 `(position_id, exit_price, exit_quantity, reason)`). record_history=False 처리로 현재 실질 영향 없으나 인자 순서 자체는 기존 버그 — 2026-07-04 발견
 - `_cleanup_general_sell`/`_cleanup_halt_sell`이 SHORT 청산 시 `short_position_state`를 직접 닫아 `short_engine`의 in-memory 포지션(`_position`)과 desync 가능성 — 2026-07-04 발견
+- `short_track.py:634` — 가드레일 체크 예외 시 **fail-open**(진입 허용). 북극성 1순위(안 녹는다) 관점에서 fail-closed(차단)가 맞음 — 2026-07-12 발견 (B2 검증 중)
+- `short_guardrail_state.py:29-31` — 한도값 하드코딩 (일 -1%/주 -3%/연속SL 2회), env 조정 불가. LIVE 전 env화 검토 (낮음) — 2026-07-12 발견
+- NAS `.env`에서 `SHORT_BREAKEVEN_TRIGGER_PCT` 소실돼 있었음 (시점 불명) → 7/4~7/12 관찰 기간 T2 비활성 상태였음. 2026-07-12 복구 (`0.005`). 교훈: 배포 시 핵심 env를 `docker exec printenv`로 확인하는 절차 필요 — 2026-07-12 발견
 
 ---
 
