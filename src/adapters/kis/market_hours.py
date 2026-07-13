@@ -11,8 +11,11 @@ KIS 국내주식 장운영시간 / 휴장 판정
 """
 
 import os
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Optional, Set
+
+# 컨테이너가 UTC로 돌아도 장시간 판정은 항상 KST 기준 (2026-07-13 배포 검증에서 발견)
+KST = timezone(timedelta(hours=9))
 
 REGULAR_OPEN = dtime(9, 0)
 REGULAR_CLOSE = dtime(15, 30)
@@ -26,7 +29,10 @@ WEEKEND_WEEKDAYS = (5, 6)  # Monday=0 ... Saturday=5, Sunday=6
 
 
 def _resolve_now(now: Optional[datetime]) -> datetime:
-    return now if now is not None else datetime.now()
+    if now is not None:
+        return now
+    # 시스템 TZ와 무관하게 KST 벽시계 시각 반환 (naive)
+    return datetime.now(KST).replace(tzinfo=None)
 
 
 def get_holidays() -> Set[str]:
