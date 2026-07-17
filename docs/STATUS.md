@@ -7,24 +7,23 @@
 > 세부 내용은 넣지 않는다 — 상태 한 줄 + 링크만. 1페이지 유지.
 > 방향·판정 기준은 [NORTH_STAR.md](NORTH_STAR.md) (헌법, 이 문서보다 우선)
 
-**최종 갱신:** 2026-07-13
+**최종 갱신:** 2026-07-17
 
 ## 갈래별 현재 위치 (상한 3개)
 
 | 갈래 | 상태 | 상세 |
 |---|---|---|
-| ① 전략 재건 | **Phase B 관찰 2일차** — 24h 에러 0, 추세필터 차단 15회/허용 34회, 거래 0 (폭락장 관망 = 설계 의도) | [STRATEGY-REBUILD-MASTER-R01](work_order/STRATEGY-REBUILD-MASTER-R01.md) |
-| ② KIS 주식 | **W2 진입 — 모의투자 가동 시작** (7/13, `coinet-kis` 컨테이너). W1 실계좌 검증 완료 (TODO 7개 해소, 왕복 모의거래 성공, 수수료 비대칭 실측 39원/424원) | [KIS-ADAPTER-W1-R01](work_order/KIS-ADAPTER-W1-R01.md), 브랜치 `kis/adapter-skeleton` |
-| ③ 운영지원 | 대시보드 v1.2 (현금 자체계산 + 장부 드리프트 상시표시), 섀도 채점기 가동 — **첫날 GPT 우세 신호** (방향적중 63.6% vs 35.3%, 단 GPT 표본 11건) | `scripts/score_shadow.py` |
+| ① 전략 재건 | **Phase B 판정 통과·merge 완료 (7/17) → Phase C 측정 시작** — 30거래 누적 후 파라미터 확정. fail-closed 가드레일 선처리 완료 | [STRATEGY-REBUILD-MASTER-R01](work_order/STRATEGY-REBUILD-MASTER-R01.md) |
+| ② KIS 주식 | **W2 모의투자 — 첫 거래 익절** (KODEX200 +98,721원/+10.26%, 7/15). ⚠️청산가 118,130 실세 여부 연휴 후 검증. 7/17~19 연휴 휴장 (KIS_HOLIDAYS 등록) | [KIS-ADAPTER-W1-R01](work_order/KIS-ADAPTER-W1-R01.md), 브랜치 `kis/adapter-skeleton` |
+| ③ 운영지원 | 대시보드 v1.2 (현금 자체계산 + 장부 드리프트 상시표시), 섀도 5일 누적(470레코드): **우세 소멸, 사실상 동률** (1h: Groq 46.5% vs GPT 46.9%) — 첫날 신호는 소표본 노이즈였음 | `scripts/score_shadow.py` |
 
 ## 예정된 판정·데드라인
 
 | 날짜 | 이벤트 |
 |---|---|
-| ~7/15-17 | Phase B 관찰 판정 → main merge (+ fail-open 가드레일 1줄 선처리) |
-| ~7/17-24 | Phase C 측정 (30거래) → "최종 설정" 확정 — **폭락장 무거래로 지연 가능** |
+| 7/17~ | **Phase C 측정 중** (30거래 누적 대기) → "최종 설정" 확정 |
 | **늦어도 9월 중하순** | **SHORT 생존 판정** — 거래 희소해져 8주 시간상한에 걸릴 가능성 높음 (설계대로) |
-| ~7/27 전후 | KIS 모의투자 1~2주 판정 → 소액 실전 전환 결정 |
+| ~7/27 전후 | KIS 모의투자 판정 → 소액 실전 전환 결정 (연휴로 장일 기준 계산) |
 
 ## 대기 중인 결정·백로그
 
@@ -36,14 +35,14 @@
 
 ## 다음 세션 첫 작업
 
-1. **KIS 모의투자 첫 장일 결과 확인** (7/14 이후 — 진입 시도/주문/에러, `docker logs coinet-kis`)
-2. Phase B 관찰 로그 점검 → 7/15-17 판정 준비
-3. 섀도 채점 스팟체크 (`score_shadow.py` — GPT 우세 신호 유지되는지)
+1. **KODEX200 청산가 118,130 검증** (연휴 후 7/20 — 실세 vs 모의서버 체결 특성)
+2. Phase C 측정 진행 확인 (거래 누적, timeout pnl 곡선 분석 도구 준비)
+3. trading_stats 장부 드리프트 원인 수사 (B merge 완료됐으므로 착수 가능)
 
 ## 운영 메모 (자주 쓰는 것)
 
-- NAS 컨테이너 3개: `coinet-phase3`(코인봇, 브랜치 tuning/short-b-regime) / `coinet-kis`(주식 모의, env `/volume2/.../coinet/.env.kis`, 소스 worktree `coinet-kis-src`) / `coinet-dashboard`
+- NAS 컨테이너 3개: `coinet-phase3`(코인봇, main) / `coinet-kis`(주식 모의, env `/volume2/.../coinet/.env.kis`, 소스 worktree `coinet-kis-src`) / `coinet-dashboard`
 - 배포: git pull → `docker build --network host` → `docker rm -f` + `docker run --env-file` (restart로는 env 반영 안 됨)
 - **배포 후 핵심 env 확인 필수**: `docker exec <컨테이너> printenv SHORT_BREAKEVEN_TRIGGER_PCT AI_SHADOW_ENABLED TREND_FILTER_RATIO_THRESHOLD_SHORT`
-- 로그 로테이션(`--log-opt max-size=20m`): dashboard·kis 적용됨, **phase3는 다음 재생성 때 추가**
+- 로그 로테이션: 컨테이너 3개 전부 적용 완료 (7/17)
 - 컨테이너는 UTC — 시간 판정 코드는 반드시 명시적 KST 사용 (7/13 KIS 버그 교훈)
