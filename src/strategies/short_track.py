@@ -631,7 +631,8 @@ class ShortEngine:
                 return False, 0, f"guardrail_reject: {guardrail_reason}"
         except Exception as e:
             print(f"[SHORT_ENTRY][WARN] guardrail check failed: {e}")
-            # 가드레일 체크 실패 시 안전하게 진입 허용 (전략 로직 우선)
+            # 북극성 1순위(하방 방어): 안전장치 상태를 모르면 진입하지 않는다 (fail-closed)
+            return False, 0, f"guardrail_error_failclosed: {e}"
 
         # ========================================
         # P1-565: 진입 가드 체크
