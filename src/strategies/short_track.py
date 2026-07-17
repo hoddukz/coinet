@@ -591,11 +591,11 @@ class ShortEngine:
         # ========================================
         try:
             from src.filters import trend_filter_4h, TrendFilterState
-            trend_state = trend_filter_4h.evaluate()
+            trend_state = trend_filter_4h.evaluate(symbol=symbol)
 
             if trend_state != TrendFilterState.ALLOW:
                 self._log_entry_block(symbol, f"trend_{trend_state.value}")
-                return False, 0, f"trend_block: BTC 하락추세 (state={trend_state.value})"
+                return False, 0, f"trend_block: {symbol} 하락추세 (state={trend_state.value})"
         except Exception as e:
             print(f"[SHORT_TREND_FILTER] error={e}")
             # 필터 오류 시 안전하게 BLOCK
@@ -631,7 +631,8 @@ class ShortEngine:
                 return False, 0, f"guardrail_reject: {guardrail_reason}"
         except Exception as e:
             print(f"[SHORT_ENTRY][WARN] guardrail check failed: {e}")
-            # 가드레일 체크 실패 시 안전하게 진입 허용 (전략 로직 우선)
+            # 북극성 1순위(하방 방어): 안전장치 상태를 모르면 진입하지 않는다 (fail-closed)
+            return False, 0, f"guardrail_error_failclosed: {e}"
 
         # ========================================
         # P1-565: 진입 가드 체크
