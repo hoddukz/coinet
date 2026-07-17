@@ -89,11 +89,27 @@ def _today_kst_str() -> str:
 
 
 def _cache_is_fresh(cache: dict, today_str: str) -> bool:
-    """캐시가 '오늘' 갱신되었는지 여부 (fetched_at 날짜 부분만 비교)"""
+    """
+    캐시가 갱신 불필요할 만큼 신선한지 여부.
+
+    한 번의 API 갱신이 ~30일치를 커버하므로 매일 갱신은 불필요하다.
+    매일 갱신하면 실전 토큰이 매일 발급돼 사용자에게 KIS 보안 알림이 매일 발송됨
+    (2026-07-17 확인) → 기본 7일 이내 갱신본이면 fresh로 간주.
+    env KIS_HOLIDAY_REFRESH_DAYS로 조정 가능.
+    """
     fetched_at = cache.get("fetched_at")
     if not fetched_at:
         return False
-    return str(fetched_at)[:10] == today_str
+    try:
+        interval_days = int(os.getenv("KIS_HOLIDAY_REFRESH_DAYS", "7"))
+    except (TypeError, ValueError):
+        interval_days = 7
+    try:
+        fetched_date = datetime.strptime(str(fetched_at)[:10], "%Y-%m-%d").date()
+        today = datetime.strptime(today_str, "%Y-%m-%d").date()
+        return (today - fetched_date).days < interval_days
+    except ValueError:
+        return False
 
 
 def _normalize_date(value) -> str:
