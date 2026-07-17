@@ -387,6 +387,7 @@ class MultiPositionManager:
         holdings: Dict[str, float],
         get_recent_sell_price_func=None,
         tolerance_pct: float = 0.01,
+        trading_stats=None,
     ) -> Dict[str, str]:
         """
         P1-619: 모든 포지션에 대해 잔고 정합성 체크
@@ -395,6 +396,8 @@ class MultiPositionManager:
             holdings: 실제 보유 잔고 {symbol: quantity}
             get_recent_sell_price_func: 최근 매도가 조회 함수 (symbol, lookback_hours) -> float
             tolerance_pct: 수량 오차 허용 범위
+            trading_stats: fix/ledger-reconcile - 제공 시 CLEARED 처리에서
+                            매수 원금(open_buy_costs)을 ending_balance로 복원
 
         Returns:
             dict: {position_id: result} - KEEP, CLEARED, FIXED
@@ -434,6 +437,12 @@ class MultiPositionManager:
                 exit_price=exit_price,
                 reason="reconcile_cleared"
             )
+            # fix/ledger-reconcile: 매수 원금 복원 (복원 실패가 reconcile을 막지 않도록 격리)
+            if trading_stats:
+                try:
+                    trading_stats.restore_open_cost(symbol, fallback_amount=pos.entry_price * pos.quantity)
+                except Exception as e:
+                    print(f"{self.log_prefix}[WARN] restore_open_cost failed: {e}")
             results[position_id] = "CLEARED"
             print(f"{self.log_prefix} reconcile CLEARED id={position_id} symbol={symbol} exit_price={exit_price:,.0f}")
 

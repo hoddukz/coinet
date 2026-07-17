@@ -244,7 +244,17 @@ class ShortEngine:
             print("[SHORT_TEST] force_open injected")
         print(f"[SHORT_TEST] symbol={self._position.symbol} entry_price={self._position.entry_price:,.0f}")
 
-    def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None, holdings_detail: dict = None, recent_sell_price: float = 0.0) -> str:
+    @staticmethod
+    def _restore_reconcile_cost(trading_stats, symbol: str, entry_price: float, quantity: float):
+        """fix/ledger-reconcile: reconcile clear 시 매수 원금 복원 (복원 실패가 reconcile을 막지 않도록 격리)"""
+        if not trading_stats or not symbol:
+            return
+        try:
+            trading_stats.restore_open_cost(symbol, fallback_amount=entry_price * quantity)
+        except Exception as e:
+            print(f"[SHORT_RECONCILE][WARN] restore_open_cost failed: {e}")
+
+    def reconcile_position(self, holdings: dict, dry_run: bool = True, notifier=None, holdings_detail: dict = None, recent_sell_price: float = 0.0, trading_stats=None) -> str:
         """
         P1-566 + P1-576 + P1-584 + P1-600 + P1-619: 포지션 상태 정합성 체크 및 자가복구
 
@@ -259,6 +269,8 @@ class ShortEngine:
             notifier: TelegramNotifier (LIVE 알림용)
             holdings_detail: P1-600 상세 잔고 {symbol: {qty, avg_buy_price, ...}} (옵션)
             recent_sell_price: P1-619 업비트 최근 매도 체결가
+            trading_stats: fix/ledger-reconcile - 제공 시 clear 처리에서
+                            매수 원금(open_buy_costs)을 ending_balance로 복원
 
         Returns:
             str: "KEEP" | "CLEARED" | "FIXED" | "ADOPTED" | "SKIPPED"
@@ -270,6 +282,7 @@ class ShortEngine:
 
         state_symbol = self._position.symbol if self._position else None
         state_qty = self._position.quantity if self._position else 0
+        state_entry_price = self._position.entry_price if self._position else 0
 
         # 실제 잔고에서 state 심볼의 수량 확인
         actual_qty = holdings.get(state_symbol, 0) if state_symbol else 0
@@ -283,6 +296,7 @@ class ShortEngine:
                 # DRY_RUN: 자동 정정
                 self._position = None
                 short_position_state.clear_position(reason="reconcile_cleared", exit_price=recent_sell_price)
+                self._restore_reconcile_cost(trading_stats, state_symbol, state_entry_price, state_qty)
                 print(f"[SHORT_RECONCILE] decision=CLEARED reason={reason}{exit_price_info}")
                 return "CLEARED"
             else:
@@ -301,6 +315,7 @@ class ShortEngine:
                     )
                 self._position = None
                 short_position_state.clear_position(reason="reconcile_live_cleared", exit_price=recent_sell_price)
+                self._restore_reconcile_cost(trading_stats, state_symbol, state_entry_price, state_qty)
                 return "CLEARED"
 
         # 케이스 2: state=NONE, 실제>0 → P1-600 ADOPTED (자동 이어받기) 또는 경고
