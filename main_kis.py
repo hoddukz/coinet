@@ -42,7 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dotenv import load_dotenv
 
 from src.adapters.base import AdapterOrderResult
-from src.adapters.kis import market_hours
+from src.adapters.kis import holiday_service, market_hours
 from src.adapters.kis.fees import calc_buy_fee, calc_sell_fee
 from src.adapters.kis.kis_adapter import KISAdapter
 from src.state import kis_long_state
@@ -408,6 +408,11 @@ def main() -> None:
 
     if args.loop:
         while True:
+            try:
+                holiday_service.refresh_holiday_cache()
+            except Exception as e:
+                # 휴장일 캐시 갱신 실패는 폴백(stale 캐시/env)으로 흡수되므로 루프는 계속한다
+                print(f"{LOG_PREFIX}[WARN] 휴장일 캐시 갱신 실패 error={e}")
             try:
                 run_cycle(adapter, strategy, symbols, dry_run, ledger=ledger, notifier=notifier)
             except KeyboardInterrupt:

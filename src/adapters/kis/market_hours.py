@@ -6,13 +6,17 @@ KIS 국내주식 장운영시간 / 휴장 판정
 - 정규장: 09:00 ~ 15:30 KST
 - 동시호가: 08:30~09:00(개장), 15:20~15:30(폐장)
 - 주말(토/일) 휴장
-- 공휴일: env KIS_HOLIDAYS="2026-01-01,2026-02-09,..." 수동 리스트 (자동 조회는 2단계 스코프)
+- 공휴일: env KIS_HOLIDAYS="2026-01-01,2026-02-09,..." 수동 리스트 ∪ holiday_service의
+  API 자동조회 결과(합집합). holiday_service 쪽 실패는 전부 내부에서 흡수되므로
+  여기서는 항상 안전하게 True/False만 돌려받는다.
 - 모든 판정 함수는 now(datetime)를 주입할 수 있어 테스트가 시스템 시각에 의존하지 않는다.
 """
 
 import os
 from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Optional, Set
+
+from src.adapters.kis import holiday_service
 
 # 컨테이너가 UTC로 돌아도 장시간 판정은 항상 KST 기준 (2026-07-13 배포 검증에서 발견)
 KST = timezone(timedelta(hours=9))
@@ -52,8 +56,16 @@ def is_weekend(now: Optional[datetime] = None) -> bool:
 
 
 def is_holiday(now: Optional[datetime] = None) -> bool:
+    """env KIS_HOLIDAYS ∪ holiday_service(API 캐시/폴백) 합집합으로 휴일 여부 판정"""
     now = _resolve_now(now)
-    return now.strftime("%Y-%m-%d") in get_holidays()
+    date_str = now.strftime("%Y-%m-%d")
+    if date_str in get_holidays():
+        return True
+    try:
+        return holiday_service.is_holiday(date_str)
+    except Exception:
+        # holiday_service는 내부적으로 예외를 흡수하지만, 이중 안전장치로 한 번 더 감싼다.
+        return False
 
 
 def is_market_open(now: Optional[datetime] = None) -> bool:
