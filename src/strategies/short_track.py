@@ -35,6 +35,7 @@ class ExitReason(Enum):
         0. TEST_FORCE_EXIT - 테스트 훅 (최우선)
         1. STOP_LOSS - 손절 (리스크 관리 최우선)
         1.5. BREAKEVEN - 본절 가드 (Phase 1.2)
+        1.8. EARLY_ABANDON - 조기 포기 (STRATEGY-REBUILD Phase C: dead trade cut)
         2. TIMEOUT - 타임아웃 (시간 기반 강제 청산)
         3. TRAILING_STOP - 트레일링 스탑 (이익 보호)
         4. TAKE_PROFIT - 익절 (목표 수익 달성)
@@ -45,6 +46,7 @@ class ExitReason(Enum):
     TEST_FORCE_EXIT = "test_force_exit"  # P1-564: Priority 0
     STOP_LOSS = "stop_loss"              # P1-564: Priority 1
     BREAKEVEN = "breakeven"              # Phase 1.2: Priority 1.5 - 본절 가드
+    EARLY_ABANDON = "early_abandon"      # STRATEGY-REBUILD Phase C: Priority 1.8 - 조기 포기
     TIMEOUT = "timeout"                  # P1-564: Priority 2
     TRAILING_STOP = "trailing_stop"      # P1-564: Priority 3
     TAKE_PROFIT = "take_profit"          # P1-564: Priority 4
@@ -57,6 +59,7 @@ EXIT_PRIORITY = {
     ExitReason.TEST_FORCE_EXIT: 0,
     ExitReason.STOP_LOSS: 1,
     ExitReason.BREAKEVEN: 1.5,  # Phase 1.2: 본절 가드
+    ExitReason.EARLY_ABANDON: 1.8,  # STRATEGY-REBUILD Phase C: 조기 포기
     ExitReason.TIMEOUT: 2,
     ExitReason.TRAILING_STOP: 3,
     ExitReason.TAKE_PROFIT: 4,
@@ -135,6 +138,10 @@ class ShortEngine:
         self.breakeven_trigger_pct = self._parse_float("SHORT_BREAKEVEN_TRIGGER_PCT", 0)  # 0=비활성
         self._t2_breakeven_active = False
         self._t2_breakeven_sl_price = 0.0
+
+        # STRATEGY-REBUILD Phase C: 조기 포기 (dead trade cut)
+        self.early_abandon_min = self._parse_int("SHORT_EARLY_ABANDON_MIN", 0)  # 0=비활성
+        self.early_abandon_mfe_pct = self._parse_float("SHORT_EARLY_ABANDON_MFE_PCT", 0.003)
 
         # P1-572: SELL 재시도 정책
         self.sell_retry_max = self._parse_int("SHORT_SELL_RETRY_MAX", 3)
@@ -874,6 +881,19 @@ class ShortEngine:
             print(f"[SHORT_EXIT] decision=EXIT reason=breakeven priority=1.5")
             return True, ExitReason.BREAKEVEN, msg
 
+        # STRATEGY-REBUILD Phase C: 조기 포기 (dead trade cut) — Priority 1.8
+        if self.early_abandon_min > 0 and pos.entry_time:
+            hold_min = (datetime.now() - pos.entry_time).total_seconds() / 60
+            mfe_pct = (pos.highest_price - entry_price) / entry_price if entry_price > 0 else 0
+            if hold_min >= self.early_abandon_min and mfe_pct < self.early_abandon_mfe_pct:
+                msg = (
+                    f"early_abandon triggered hold={hold_min:.0f}m >= {self.early_abandon_min}m "
+                    f"mfe={mfe_pct*100:.2f}% < {self.early_abandon_mfe_pct*100:.1f}%"
+                )
+                print(f"[SHORT_ENGINE] {msg}")
+                print(f"[SHORT_EXIT] decision=EXIT reason=early_abandon priority=1.8")
+                return True, ExitReason.EARLY_ABANDON, msg
+
         # ========================================
         # Phase 1.2 + Phase 4: 타임아웃 체크 (모멘텀 + 레짐 기반 연장)
         # ========================================
@@ -1073,7 +1093,7 @@ class ShortEngine:
         """TUNING-SHORT-T0: 청산 이유별 심볼 쿨다운(분) 반환"""
         if reason == ExitReason.STOP_LOSS:
             return self.cooldown_sl_min
-        elif reason == ExitReason.TIMEOUT:
+        elif reason in (ExitReason.TIMEOUT, ExitReason.EARLY_ABANDON):
             return self.cooldown_timeout_min
         elif reason in (ExitReason.TRAILING_STOP, ExitReason.TAKE_PROFIT, ExitReason.BREAKEVEN):
             return self.cooldown_trail_min
