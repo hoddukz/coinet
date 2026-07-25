@@ -245,6 +245,37 @@ class TradingStats:
         print(f"[TradingStats] 거래 기록: {symbol} {pnl:+,.0f}원 ({pnl_pct*100:+.2f}%)")
         print(f"[TradingStats] 오늘 누적: {stats['total_pnl']:+,.0f}원 ({stats['total_pnl_pct']*100:+.2f}%)")
 
+    def restore_open_cost(self, symbol: str, fallback_amount: float = 0) -> float:
+        """fix/ledger-reconcile: reconcile 경로(매도 없이 포지션만 제거)에서
+        누락되는 open_buy_costs 복원.
+
+        record_trade()(정상 매도)와 달리 reconcile clear는 매도 체결이 없으므로
+        open_buy_costs에 남아있는 매수 원금이 영영 ending_balance에 복원되지
+        않는 버그를 막기 위한 메서드.
+
+        Args:
+            symbol: 복원 대상 종목
+            fallback_amount: open_buy_costs에 기록이 없을 때 사용할 복원액
+                              (0이면 아무것도 하지 않음)
+
+        Returns:
+            float: 실제로 복원된 금액 (복원 없으면 0)
+        """
+        stats = self._get_today_stats()
+        open_costs = stats.get("open_buy_costs", {})
+        restore_amount = open_costs.pop(symbol, 0)
+
+        if restore_amount <= 0:
+            restore_amount = fallback_amount
+
+        if restore_amount <= 0:
+            return 0
+
+        stats["ending_balance"] += restore_amount
+        self._save_data()
+        print(f"[TradingStats] reconcile 복원: {symbol} +{restore_amount:,.0f}원")
+        return restore_amount
+
     def record_buy(self, symbol: str, amount: float):
         """매수 기록 - 잔고에서 매수 금액 차감
 

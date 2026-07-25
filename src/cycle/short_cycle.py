@@ -148,7 +148,7 @@ def run(ctx: CycleContext) -> TrackResult:
 
             reconcile_result = short_engine.reconcile_position(
                 holdings, dry_run=ctx.dry_run, notifier=ctx.notifier, holdings_detail=holdings_detail,
-                recent_sell_price=recent_sell_price_short
+                recent_sell_price=recent_sell_price_short, trading_stats=ctx.trading_stats
             )
             if reconcile_result == "CLEARED":
                 ctx.trading_stats.record_short_reconcile_clear()
@@ -161,6 +161,7 @@ def run(ctx: CycleContext) -> TrackResult:
                 multi_results = short_multi_manager.reconcile_all(
                     holdings=holdings,
                     get_recent_sell_price_func=ctx.trader.get_recent_sell_price,
+                    trading_stats=ctx.trading_stats,
                 )
                 for pos_id, result in multi_results.items():
                     if result == "CLEARED":

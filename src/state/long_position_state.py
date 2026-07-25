@@ -685,12 +685,15 @@ def reconcile_position(
     tolerance_ratio: float = 0.001,
     tolerance_abs: float = 1e-8,
     recent_sell_price: float = 0.0,  # P1-619: 업비트에서 조회한 최근 매도가
+    trading_stats=None,  # fix/ledger-reconcile: 제공 시 CLEARED 처리에서 매수 원금 복원
 ) -> tuple:
     """
     LONG 포지션 정합성 체크 (거래소 잔고 vs state)
 
     Args:
         recent_sell_price: P1-619 - 업비트 최근 매도 체결가 (reconcile_cleared 시 pnl 계산용)
+        trading_stats: fix/ledger-reconcile - 제공 시 CLEARED 처리에서
+                        매수 원금(open_buy_costs)을 ending_balance로 복원
 
     Returns:
         tuple: (ReconcileResult, reason_str)
@@ -699,6 +702,7 @@ def reconcile_position(
     state_exists = state is not None
     state_qty = state.get("quantity", 0) if state else 0
     state_symbol = state.get("symbol") if state else None
+    state_entry_price = state.get("entry_price", 0) if state else 0
 
     # 허용 오차 계산
     tolerance = max(tolerance_abs, state_qty * tolerance_ratio) if state_qty > 0 else tolerance_abs
@@ -719,6 +723,12 @@ def reconcile_position(
         print(f"[LONG_RECONCILE] result=CLEARED reason=state_open_but_no_balance symbol={state_symbol}{exit_price_info}")
         if not dry_run:
             close_position(reason="reconcile_cleared", exit_price=recent_sell_price)
+            # fix/ledger-reconcile: 매수 원금 복원 (복원 실패가 reconcile을 막지 않도록 격리)
+            if trading_stats and state_symbol:
+                try:
+                    trading_stats.restore_open_cost(state_symbol, fallback_amount=state_entry_price * state_qty)
+                except Exception as e:
+                    print(f"[LONG_RECONCILE][WARN] restore_open_cost failed: {e}")
         return (ReconcileResult.CLEARED, "state_open_but_no_balance")
 
     # Case 3: state 없음 + 잔고 있음 → ADOPTED (LONG_SYMBOLS 체크)
