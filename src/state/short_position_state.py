@@ -313,12 +313,25 @@ def close_position(
                 print(f"[SHORT_STATE][WARN] history append failed error={e}")
 
             # Phase 3B LIVE: 가드레일 기록
+            # R-02(2026-08-23 감사): 가드레일은 "실제 거래 결과"만 기록해야 한다.
+            #  (a) reconcile_* 은 유령 포지션 정리(실거래 아님) → 기록 자체를 스킵.
+            #      기록하면 exit_reason != "stop_loss" 이므로 consecutive_sl/sl_cooldown이
+            #      리셋되어 연속 손절 쿨다운(24h)이 통째로 풀린다.
+            #  (b) recovered_closing_<원인> 은 실거래이지만 접두사 때문에 SL로 인식되지 않아
+            #      역시 쿨다운을 리셋한다 → 원래 청산 사유로 되돌려 전달.
             try:
                 from src.state import short_guardrail_state
-                short_guardrail_state.record_trade_result(
-                    pnl=round(pnl, 0),
-                    exit_reason=reason,
-                )
+                _reason_str = str(reason or "")
+                if _reason_str.startswith("reconcile_"):
+                    print(f"[SHORT_STATE] guardrail skip reason={_reason_str} (정리성 청산, 실거래 아님)")
+                else:
+                    _guard_reason = _reason_str
+                    if _guard_reason.startswith("recovered_closing_"):
+                        _guard_reason = _guard_reason[len("recovered_closing_"):]
+                    short_guardrail_state.record_trade_result(
+                        pnl=round(pnl, 0),
+                        exit_reason=_guard_reason,
+                    )
             except Exception as e:
                 print(f"[SHORT_STATE][WARN] guardrail record failed error={e}")
 
