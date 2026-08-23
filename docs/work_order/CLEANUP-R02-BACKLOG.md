@@ -117,3 +117,9 @@ position_manager(레거시) + short/long_position_state(단일) + multi_position
 > 3. 수정은 좁게, **발견은 전부 기록**
 
 이 규칙을 8/23에 적용한 결과 DCA 위험을 사전 발견함 (위 "예측된 다음 위험 지점" 참조).
+
+### [4] 기록 파트 감사 완료 (2026-08-23) → `docs/audit/PART4-RECORD.md`
+- 암묵적 가정 **41개** 추출. 최다 공유 축: "청산=포지션 종료"(5모듈), "트랙·심볼당 포지션 1개"(4모듈), "단일 프로세스·단일 스레드"(전 모듈)
+- 상태 파일 중복 소유 **5건** — position_history 쓰기 4모듈 / guardrail 사건 5종 / trading_stats 쓰기 스레드 2개(락·원자적쓰기 없음) / telegram·dashboard가 모듈 우회 직접 파싱 / 고아 파일 2건
+- 신규 위험 **12건**(R-01~R-12). R-02는 즉시 수정·배포 완료
+- 부수 확인: `short_daily_stats`는 저장·로드 코드 자체가 없어 재시작마다 소실 / LONG 가드레일은 in-memory 전용(SHORT는 파일 영속, 비대칭) / `long_state.py`와 `long_position_state.py`는 중복 아님(전자=심볼 쿨다운, 후자=포지션 실물)
