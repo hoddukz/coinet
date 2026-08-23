@@ -123,3 +123,14 @@ position_manager(레거시) + short/long_position_state(단일) + multi_position
 - 상태 파일 중복 소유 **5건** — position_history 쓰기 4모듈 / guardrail 사건 5종 / trading_stats 쓰기 스레드 2개(락·원자적쓰기 없음) / telegram·dashboard가 모듈 우회 직접 파싱 / 고아 파일 2건
 - 신규 위험 **12건**(R-01~R-12). R-02는 즉시 수정·배포 완료
 - 부수 확인: `short_daily_stats`는 저장·로드 코드 자체가 없어 재시작마다 소실 / LONG 가드레일은 in-memory 전용(SHORT는 파일 영속, 비대칭) / `long_state.py`와 `long_position_state.py`는 중복 아님(전자=심볼 쿨다운, 후자=포지션 실물)
+
+### [3] 실행 파트 감사 완료 (2026-08-23) → `docs/audit/PART3-EXECUTION.md`
+- 암묵적 가정 **44개**(E01~E44), 신규 위험 **11건**(X-01~X-11), DRY_RUN/LIVE 분기 16지점 전수 기록
+- **가설 정정(중요)**: "[3]은 버그 0건" 전제가 부정확. `order_executor.py`가 P2-REFACTOR 이후 받은 fix 5건이 **전부 `_cleanup_*`(=기록 층)**, `trader.py` 실행 로직 수정은 타임존 1건뿐. → **[3] 파일에서 난 버그조차 실은 [4]의 책임 부분**이었음. "기록이 문제"라는 진단을 오히려 강화
+- **[3]이 건강한 실제 요인 3가지** (R02에 이식할 패턴):
+  1. **거래소 호출층이 상태를 소유하지 않음** — `trader.py`는 state 파일을 읽지도 쓰지도 않고 `trading_stats`를 import조차 안 함
+  2. **관문 객체 무상태 + 순서가 코드에 고정** — `OrderExecutor`는 주입 참조만 보관, 9곳에서 매번 생성해도 무해. 매수 8단계·매도 6단계가 한 함수에 나열
+  3. **키워드 전용 인자(`*`)가 오매핑 원천 차단** — PART4 R-03(위치 인자 오매핑)은 `*`가 없는 함수에서만 발생
+- **단, [3]도 원자성·스레드 안전은 없음** — 공유 상태 10종 중 락 보호는 로그 파일 하나뿐
+- **LIVE 전환 게이트 추가 필요**: X-02 — **HALT(긴급 손절) 트랙 전체가 DRY_RUN에서 도달 불가**(`main.py:644` `if position > 0`이 DRY_RUN에선 항상 거짓, `sell_all=True`도 DRY_RUN 실패). 최후 안전망이 LIVE 첫날 초회 실행됨. 실행 이력 0회 확인. **LIVE 전 반드시 별도 검증 필요**
+- X-01(set_closing 단방향 + `save_position()`의 `status="OPEN"` 하드코딩이 CLOSING 마커 삭제) — **실제 중복 청산 이력 0건 확인**, 잠재 위험으로 R02 처리

@@ -7,7 +7,7 @@
 > 세부 내용은 넣지 않는다 — 상태 한 줄 + 링크만. 1페이지 유지.
 > 방향·판정 기준은 [NORTH_STAR.md](NORTH_STAR.md) (헌법, 이 문서보다 우선)
 
-**최종 갱신:** 2026-08-17
+**최종 갱신:** 2026-08-23
 
 ## 갈래별 현재 위치 (상한 3개)
 
@@ -15,7 +15,7 @@
 |---|---|---|
 | ① 전략 재건 | **A/B 실험 가동 (8/17~)** — A=rule게이트 / B=ai게이트(gpt-oss-120b). Groq 폐기 강제 + AI모드 RSI우회 발견이 계기. **판정 9/19 유지** | [STRATEGY-REBUILD-MASTER-R01](work_order/STRATEGY-REBUILD-MASTER-R01.md) |
 | ② KIS 주식 | **W2 모의투자 — 첫 거래 익절** (KODEX200 +98,721원/+10.26%, 7/15). ⚠️청산가 118,130 실세 여부 연휴 후 검증. **휴장일 API 자동화 완료** (CTCA0903R, 3단 폴백 — 7/17~19 연휴 자동 인식, 사람 개입 불필요) | [KIS-ADAPTER-W1-R01](work_order/KIS-ADAPTER-W1-R01.md), 브랜치 `kis/adapter-skeleton` |
-| ③ 운영지원 | 대시보드 v1.2 (현금 자체계산 + 장부 드리프트 상시표시), 섀도 5일 누적(470레코드): **우세 소멸, 사실상 동률** (1h: Groq 46.5% vs GPT 46.9%) — 첫날 신호는 소표본 노이즈였음 | `scripts/score_shadow.py` |
+| ③ 운영지원 (+파트 감사) | 대시보드 v1.2 (현금 자체계산 + 장부 드리프트 상시표시), 섀도 5일 누적(470레코드): **우세 소멸, 사실상 동률** (1h: Groq 46.5% vs GPT 46.9%) — 첫날 신호는 소표본 노이즈였음 | `scripts/score_shadow.py` |
 
 ## 예정된 판정·데드라인
 
@@ -25,6 +25,9 @@
 | ~7/27 전후 | KIS 모의투자 판정 → 소액 실전 전환 결정 (연휴로 장일 기준 계산) |
 
 ## 대기 중인 결정·백로그
+
+- **파트별 감사 진행 중** (R02 선행, 읽기 전용): [4] 기록 ✅ `docs/audit/PART4-RECORD.md` / [3] 실행 ✅ `docs/audit/PART3-EXECUTION.md` / 남은 [1] 오케스트레이션·[5] 관측 / [2] 판단은 9/19 판정 후
+- **LIVE 게이트 신규**: X-02 HALT 트랙이 DRY_RUN에서 도달 불가 — LIVE 전 별도 검증 필수
 
 - Phase C 검토 후보 (조기포기·부분익절 등) → [마스터플랜 §5](work_order/STRATEGY-REBUILD-MASTER-R01.md)
 - **trading_stats 장부 드리프트 -223K 원인 수사** (거래 0건 날 -62K 증발 단서) → B merge 시, [마스터플랜 §8](work_order/STRATEGY-REBUILD-MASTER-R01.md)
