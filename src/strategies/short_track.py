@@ -106,6 +106,9 @@ class ShortEngine:
         self.trail_early_pct = self._parse_float("SHORT_TRAIL_EARLY_PCT", 0.01)  # +1.0%에서 트레일링 조기 활성화
         self.extended_hold_minutes = self._parse_int("SHORT_EXTENDED_HOLD_MINUTES", 480)  # 모멘텀 시 연장 타임아웃 (8시간)
 
+        # fix/partial-tp-and-rule-gate: rule 모드 하락추세 요구 조건부화 (A/B 실험용)
+        self.rule_require_downtrend = os.getenv("SHORT_RULE_REQUIRE_DOWNTREND", "true").lower() == "true"
+
         # P1-553-R01 / P1-562: 진입 조건 파라미터
         self.entry_max_rsi = self._parse_float("SHORT_ENTRY_MAX_RSI", 35)
         self.entry_max_vol_pct = self._parse_float("SHORT_ENTRY_MAX_VOL_PCT", 6)
@@ -729,19 +732,22 @@ class ShortEngine:
             # P1-558: 규칙 기반 진입 조건 상세 로그
             print(f"[SHORT_ENTRY][RULE] checking conditions...")
 
-            # (1) trend == DOWNTREND
-            trend_pass = (trend == "DOWNTREND")
-            print(f"[SHORT_ENTRY][RULE] trend={trend} pass={1 if trend_pass else 0}")
-            if not trend_pass:
-                print(f"[SHORT_ENTRY] decision=SKIP reason=trend_not_downtrend")
-                return False, 0, f"rule_reject: trend={trend} (require DOWNTREND)"
+            if self.rule_require_downtrend:
+                # (1) trend == DOWNTREND
+                trend_pass = (trend == "DOWNTREND")
+                print(f"[SHORT_ENTRY][RULE] trend={trend} pass={1 if trend_pass else 0}")
+                if not trend_pass:
+                    print(f"[SHORT_ENTRY] decision=SKIP reason=trend_not_downtrend")
+                    return False, 0, f"rule_reject: trend={trend} (require DOWNTREND)"
 
-            # (2) ma_alignment == BEARISH
-            ma_pass = (ma_alignment == "BEARISH")
-            print(f"[SHORT_ENTRY][RULE] ma={ma_alignment} pass={1 if ma_pass else 0}")
-            if not ma_pass:
-                print(f"[SHORT_ENTRY] decision=SKIP reason=ma_not_bearish")
-                return False, 0, f"rule_reject: ma_alignment={ma_alignment} (require BEARISH)"
+                # (2) ma_alignment == BEARISH
+                ma_pass = (ma_alignment == "BEARISH")
+                print(f"[SHORT_ENTRY][RULE] ma={ma_alignment} pass={1 if ma_pass else 0}")
+                if not ma_pass:
+                    print(f"[SHORT_ENTRY] decision=SKIP reason=ma_not_bearish")
+                    return False, 0, f"rule_reject: ma_alignment={ma_alignment} (require BEARISH)"
+            else:
+                print(f"[SHORT_ENTRY][RULE] downtrend/ma check skipped (SHORT_RULE_REQUIRE_DOWNTREND=false)")
 
             # (3) P1-562: RSI <= 최대값 (과매도 구간에서만 진입)
             rsi_pass = (rsi <= self.entry_max_rsi)
@@ -759,7 +765,10 @@ class ShortEngine:
 
             # 모든 조건 통과
             should_buy = True
-            reason = f"rule_entry: trend={trend} ma={ma_alignment} rsi={rsi:.1f} vol={volatility_pct:.1f}%"
+            if self.rule_require_downtrend:
+                reason = f"rule_entry: trend={trend} ma={ma_alignment} rsi={rsi:.1f} vol={volatility_pct:.1f}%"
+            else:
+                reason = f"rule_entry: rsi={rsi:.1f} vol={volatility_pct:.1f}% (downtrend_check=off)"
             print(f"[SHORT_ENTRY] decision=ENTER reason=all_conditions_passed")
 
         elif self.entry_mode == "ai":
