@@ -193,6 +193,7 @@ class TradingStats:
         quantity: float,
         exit_reason: str,
         sell_fee: float = 0,
+        partial: bool = False,
     ):
         """
         거래 기록
@@ -204,6 +205,9 @@ class TradingStats:
             quantity: 수량
             exit_reason: 청산 이유
             sell_fee: 매도 수수료 (기본값 0, 하위호환)
+            partial: fix/partial-tp-and-rule-gate: 부분 청산 여부.
+                     True면 판매 수량 비례분만 open_buy_costs에서 복원하고
+                     나머지 원금은 남겨둔다 (장부 과대 복원 방지).
         """
         pnl = (exit_price - entry_price) * quantity - sell_fee
         pnl_pct = pnl / (entry_price * quantity) if entry_price > 0 and quantity > 0 else 0
@@ -231,8 +235,22 @@ class TradingStats:
         # 매수 시 차감했던 원금(수수료 포함) 복원 + PnL 반영
         open_costs = stats.get("open_buy_costs", {})
         fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
-        buy_cost = open_costs.pop(symbol, entry_price * quantity * (1 + fee_rate))
-        stats["ending_balance"] += buy_cost + pnl
+        restore = entry_price * quantity * (1 + fee_rate)  # 이번에 판 수량만큼의 원금(수수료 포함)
+
+        if partial:
+            # fix/partial-tp-and-rule-gate: 부분 청산은 판 수량 비례분만 복원하고
+            # 나머지 미청산 원금은 open_buy_costs에 남겨둔다 (이중/과대 복원 방지)
+            if symbol in open_costs:
+                remaining = open_costs[symbol] - restore
+                if remaining > 1e-6:
+                    open_costs[symbol] = remaining
+                else:
+                    open_costs.pop(symbol, None)
+            stats["ending_balance"] += restore + pnl
+        else:
+            buy_cost = open_costs.pop(symbol, restore)
+            stats["ending_balance"] += buy_cost + pnl
+
         stats["trades"].append(asdict(trade))
 
         if pnl >= 0:

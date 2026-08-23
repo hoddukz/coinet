@@ -11,6 +11,10 @@ open_buy_costs[symbol]에 원금을 누적한다. 정상 매도(record_trade)는
 TC01: record_buy() → restore_open_cost() 호출 시 ending_balance 원복 확인
 TC02: open_buy_costs에 기록이 없을 때 fallback_amount 사용
 TC03: open_buy_costs도 없고 fallback도 0이면 아무 것도 하지 않음 (no-op)
+
+fix/partial-tp-and-rule-gate: record_trade(partial=...) 회귀 테스트
+TC04: 부분 청산 3회(원금 3000/3000/4000)를 나눠 판 뒤 ending_balance가
+      정확히 원금(10000) + 총pnl만큼만 복원되는지 (이중/과대 복원 방지)
 """
 
 import os
@@ -102,3 +106,60 @@ class TestRestoreOpenCost:
         assert restored == 80000
         stats_dict = stats._get_today_stats()
         assert stats_dict["ending_balance"] == 500000 - 80000 + 80000
+
+
+class TestRecordTradePartial:
+    """fix/partial-tp-and-rule-gate: record_trade(partial=...) 회귀 테스트"""
+
+    def setup_method(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.data_file = os.path.join(self.temp_dir, "trading_stats.json")
+        self._orig_fee_rate = os.environ.get("FEE_RATE")
+        os.environ["FEE_RATE"] = "0"  # 복원액 계산을 정수로 딱 떨어뜨리기 위함
+
+    def teardown_method(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        if self._orig_fee_rate is None:
+            os.environ.pop("FEE_RATE", None)
+        else:
+            os.environ["FEE_RATE"] = self._orig_fee_rate
+
+    def _new_stats(self, initial_balance: float = 500000) -> TradingStats:
+        return TradingStats(data_file=self.data_file, initial_balance=initial_balance)
+
+    def test_partial_sells_restore_exact_principal_no_double_restore(self):
+        """TC04: 원금 10000을 3000/3000/4000으로 나눠 매도 시 이중 복원 없이 정확히 복원"""
+        stats = self._new_stats(initial_balance=500000)
+
+        symbol = "KRW-TEST"
+        stats.record_buy(symbol, 10000)  # entry_price=1000 * qty=10
+        stats_dict = stats._get_today_stats()
+        assert stats_dict["ending_balance"] == 490000
+        assert stats_dict["open_buy_costs"][symbol] == 10000
+
+        # 부분 매도 1: qty=3 (원금 3000 상당), pnl = (1100-1000)*3 = 300
+        stats.record_trade(symbol, entry_price=1000, exit_price=1100, quantity=3,
+                            exit_reason="partial_tp1", partial=True)
+        stats_dict = stats._get_today_stats()
+        assert stats_dict["ending_balance"] == 490000 + 3000 + 300
+        assert stats_dict["open_buy_costs"][symbol] == 7000
+
+        # 부분 매도 2: qty=3 (원금 3000 상당), pnl = 300
+        stats.record_trade(symbol, entry_price=1000, exit_price=1100, quantity=3,
+                            exit_reason="partial_tp2", partial=True)
+        stats_dict = stats._get_today_stats()
+        assert stats_dict["ending_balance"] == 490000 + 3000 + 300 + 3000 + 300
+        assert stats_dict["open_buy_costs"][symbol] == 4000
+
+        # 전량 매도(마지막 잔량): qty=4 (원금 4000 상당), pnl = 400, partial=False
+        stats.record_trade(symbol, entry_price=1000, exit_price=1100, quantity=4,
+                            exit_reason="take_profit", partial=False)
+        stats_dict = stats._get_today_stats()
+
+        expected_ending_balance = 500000 + 1000  # 초기잔고 + 총pnl(300+300+400)
+        assert stats_dict["ending_balance"] == expected_ending_balance
+        # open_buy_costs에서 심볼이 완전히 소진되어 사라져야 함 (이중 복원 방지)
+        assert symbol not in stats_dict["open_buy_costs"]
+        assert stats_dict["trade_count"] == 3
+        assert stats_dict["wins"] == 3
+        assert stats_dict["losses"] == 0

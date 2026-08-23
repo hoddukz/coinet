@@ -346,6 +346,7 @@ class OrderExecutor:
                 quantity=result.quantity,
                 exit_reason=exit_reason,
                 sell_fee=fee,
+                partial=partial,
             )
 
         # 3. 트랙별 상태 정리
@@ -399,8 +400,36 @@ class OrderExecutor:
 
         if partial:
             # POST-7: 부분 매도 — record_partial_tp()는 long_cycle.py에서 호출
-            # 포지션 유지, state 삭제 안 함
+            # 포지션 유지, state 삭제 안 함 (close_position() 호출 금지)
             print(f"[OrderExecutor][LONG] partial sell cleanup: qty={result.quantity:.8f} price={result.price:,.0f}")
+
+            # fix/partial-tp-and-rule-gate: 부분 익절 히스토리 누락 수정
+            # close_position()의 history_record와 동일한 키 구성 + partial=True 추가
+            try:
+                from src.state.position_history import append_history
+                state_data = long_position_state.load_position()
+                entry_price_hist = state_data.get("entry_price", 0) if state_data else 0
+                entry_time_hist = state_data.get("entry_time", "") if state_data else ""
+                entry_reason_hist = state_data.get("entry_reason", "") if state_data else ""
+
+                history_record = {
+                    "track": "LONG",
+                    "symbol": symbol,
+                    "entry_price": entry_price_hist,
+                    "exit_price": result.price,
+                    "quantity": result.quantity,  # 부분 청산 수량
+                    "entry_time": entry_time_hist,
+                    "exit_time": datetime.now().isoformat(),
+                    "exit_reason": exit_reason,
+                    # pnl/pnl_pct: execute_sell()에서 매수+매도 수수료 차감 후 산출된 값 (fee-adjusted)
+                    "pnl": round(pnl, 0),
+                    "pnl_pct": round(pnl_pct, 4),
+                    "entry_reason": entry_reason_hist,
+                    "partial": True,
+                }
+                append_history(history_record)
+            except Exception as e:
+                print(f"[OrderExecutor][LONG][WARN] partial history append failed: {e}")
 
             # long_strategy 매도 기록 (통계용)
             if long_strategy:
