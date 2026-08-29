@@ -142,9 +142,13 @@ position_manager(레거시) + short/long_position_state(단일) + multi_position
 **감사 후 실운영 검증 결과 (2026-08-29, Fable 직접 확인)**:
 | 위험 | 감사 지적 | 실측 | 판정 |
 |---|---|---|---|
-| O-R01 `--loop` 누락 | 실행 스크립트 5개 전부 `--loop` 없음 → PriceWatcher 미기동 | **현재 컨테이너는 `--loop` 사용, PriceWatcher 정상 기동 확인** | ⚠️ **함정 실재** — Dockerfile CMD(`INTERVAL_SEC` 단발)로 뜨면 워처·CommandBot 없이 조용히 돌아감. 현 운영은 수동 `docker run` 명령이 이를 우회 중. **재현 가능한 배포 스크립트 부재가 진짜 리스크** |
-| O-R12 TZ 미주입 | Dockerfile/compose에 `TZ` 없음 → UTC 구동 | **컨테이너 TZ 미설정, UTC 확인**. daily_stats 키는 UTC 날짜로 롤오버 중 | ⚠️ **실재** — 일일 손실 한도·데일리 리포트·4H 캔들 경계가 KST 기준 09시에 리셋됨 |
+| O-R01 `--loop` 누락 | 실행 스크립트 5개 전부 `--loop` 없음 → PriceWatcher 미기동 | **현재 컨테이너는 `--loop` 사용, PriceWatcher 정상 기동 확인** | ✅ **2026-08-29 부분 조치** — `scripts/deploy_nas.sh` 신설(--loop·TZ·restart 정책 고정 + 배포 후 자동 검증). Dockerfile CMD/compose는 여전히 `--loop` 없음 → **R02에서 정리 필요** |
+| O-R12 TZ 미주입 | Dockerfile/compose에 `TZ` 없음 → UTC 구동 | **컨테이너 TZ 미설정, UTC 확인** | ✅ **2026-08-29 조치 완료** — `-e TZ=Asia/Seoul` 적용, 두 시계 정렬 검증(`date.today()` == `datetime.now(KST)`). 원인: `trading_stats`는 컨테이너 TZ를 따르고(`date.today()`) 가드레일은 코드에 KST 박음(`datetime.now(KST)`) → TZ 미설정 시 KST 00~09시에 서로 다른 날짜 참조 |
 | O-R03 `_trading_halted` 해제 불가 | 되돌리는 코드 0건 | 발동 이력 **0회** | 잠복 |
 
 - 기타 주요: O-R02(LONG 성공 시 조기 return으로 SHORT 청산 체크 스킵 — `--loop`면 워처가 메움) / O-R07(SIGALRM TimeoutError가 `except Exception` 8곳에 삼켜지고 one-shot이라 상한 소멸) / O-R09(SHORT 매매 성공 사이클에만 `log_cycle_end` 없음 — 7/17 분석 난항과 동일 뿌리) / O-R05(`_last_scan_top_candidates`가 포지션 보유 중 영구 미갱신) / O-R08(LONG 심볼이 SHORT 스캐너 exclude에 없음 — PART3 §2-1 미결 항목의 답: **차단 없음**)
 - 감사의 정정 의견: "[1]은 통증뿐, 버그로 안 이어짐"은 부정확. 결합의 본체는 전역 변수 개수가 아니라 **"프로세스가 여러 사이클을 산다"는 전제 + 트랙 순차·조기 return 구조**이며 하방방어·측정에 직접 닿음
+
+### 인프라 메모 (2026-08-29)
+- **NAS git 인증 만료**: `git pull` 시 "Invalid username or token". NAS에 `git_auth.sh` 존재. 소스가 이미 최신이면 pull 생략하고 배포 가능하나, **다음 코드 배포 전 재인증 필요**
+- 배포는 이제 `ssh vpn_hodduk 'bash -s' < scripts/deploy_nas.sh [a|b|all]`로 표준화
