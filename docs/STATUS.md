@@ -7,12 +7,13 @@
 > 세부 내용은 넣지 않는다 — 상태 한 줄 + 링크만. 1페이지 유지.
 > 방향·판정 기준은 [NORTH_STAR.md](NORTH_STAR.md) (헌법, 이 문서보다 우선)
 
-**최종 갱신:** 2026-09-06
+**최종 갱신:** 2026-09-12
 
 ## 갈래별 현재 위치 (상한 3개)
 
 | 갈래 | 상태 | 상세 |
 |---|---|---|
+| ⓪ **CLEANUP-R02 시스템 재건** | **🔴 최우선 (9/12~)** — 장부 -196,941원 손상이 5개월간 주문 크기를 결정해온 것을 발견. LONG 포지션이 매일 reconcile로 지워져 **LONG 트랙이 거래를 못 하는 상태**. Phase 0(안전망) 진행 중 | [CLEANUP-R02-MASTER](work_order/CLEANUP-R02-MASTER.md) FROZEN, 브랜치 `refactor/cleanup-r02-phase0` |
 | ① 전략 재건 | **SHORT 배제·관측모드 확정 (9/5)** — 4개월 153거래 EV 음수 지속, A/B 표본부족(4/6건)으로 우열 불가. 튜닝 금지, 정기점검 시 곁눈질만. 9/19 컨테이너 1개로 정리 | [NORTH_STAR §운영규칙4](NORTH_STAR.md) |
 | ② KIS 주식 | **🛑 전략 연구 HOLD 확정 (9/6)** — 추세추종 엣지는 실재(동일노출 벤치마크 대비 +8.8~10.1%p)하나 **정수 주식 실행 불가**(목표 30종목 중 9~19종목만 체결, 1억원도 동일). MDD 12.5%→27~33%로 북극성 위반. 모의투자 컨테이너는 유지 | [LONG-STRATEGY-DECISION](work_order/LONG-STRATEGY-DECISION.md), [NORTH_STAR §Research Stop Rule](NORTH_STAR.md) |
 | ③ 운영지원 (+파트 감사) | 대시보드 v1.2 (현금 자체계산 + 장부 드리프트 상시표시), 섀도 5일 누적(470레코드): **우세 소멸, 사실상 동률** (1h: Groq 46.5% vs GPT 46.9%) — 첫날 신호는 소표본 노이즈였음 | `scripts/score_shadow.py` |
@@ -38,14 +39,22 @@
 
 ## 다음 세션 첫 작업
 
-> **9/6 확정: 전략 연구 전면 중단.** 주식·코인 모두 새 백테스트·파라미터 탐색 금지.
-> 판단 기준은 [NORTH_STAR §검증 종료 조건](NORTH_STAR.md) — "이 발견이 북극성을 위협하는가?"
+> **9/6 확정: 전략 연구 전면 중단.** 판단 기준은 [NORTH_STAR §검증 종료 조건](NORTH_STAR.md)
+> **9/12~ CLEANUP-R02 시스템 재건 착수.** 정본: [CLEANUP-R02-MASTER](work_order/CLEANUP-R02-MASTER.md) (FROZEN)
+> 브랜치 `refactor/cleanup-r02-phase0`. **9/19 이전 운영 배포 금지**
 
-1. **🔴 R01-C: ETH 사이징 추적** — LONG 예산 150,000원인데 실제 주문 26,440원(17.6%). **코드 수정 없이 흐름만 추적**(budget → 가용현금 → sizing → 주문). 전략 연구 아님, 시스템 감사 → [COIN-AUDIT-R01](work_order/COIN-AUDIT-R01.md)
-   - ⚠️ **"버그냐 설계냐"로 끝나지 않음.** 설계대로라면 → 이 설계가 111일 2거래(=판정까지 3년)를 만든다는 뜻 → 별도 판단 필요 ([NORTH_STAR §표본 획득 속도](NORTH_STAR.md))
-2. **9/19 A/B 정리** — 컨테이너 1개로 복귀 (판정 아님, 정리 작업). 13일 남음
-3. 대시보드 드리프트 -291,935원 분해 — 표시 버그(KIS 모의거래가 코인 현금에 혼입) vs 실제 장부 증발. ※ 오늘 감사(`position_history.json`)와는 **다른 파일**(`trading_stats.json`)이라 감사 결과 오염 아님
-4. [2] 판단 파트 감사 (9/19 이후) — [5] 관측은 완료됨
+1. **🔴 Phase 0 마무리 — 골든마스터 6종** (Gate 0의 마지막 항목)
+   고정 입력 주입 방식. 시나리오: 정상진입 / 부분익절 / 손절 / reconcile / 주문실패 / 재시작복구
+   → 마스터 §3-1. ※ 완료 시 Gate 0 판정
+2. **Phase 1 — reconcile 조사** (조사 항목은 마스터 §4-1-2에 기록 완료)
+   본체: **reconcile이 왜 매일 LONG을 지우는가**. 이중 복원은 증상이므로 이후에
+3. **9/19 A/B 정리** — A(규칙 진입) 채택, B 삭제 → 컨테이너 1개. 사전 규칙 조건 이미 충족
+4. 대시보드 드리프트 — Phase 1의 장부 정정과 함께 처리
+
+### Phase 0 완료분 (2026-09-12)
+- `scripts/replay_ledger.py` — Replay/Shadow Ledger (읽기 전용)
+- `src/monitoring/invariants.py` — 불변식 A/B/C. 실데이터에서 알려진 문제 3건 전부 검출
+- `tests/test_invariants.py` — 회귀 20건 통과 (과거 사고 4건 재현)
 
 
 ## 운영 메모 (자주 쓰는 것)
