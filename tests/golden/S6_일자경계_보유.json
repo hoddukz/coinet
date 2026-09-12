@@ -1,0 +1,12 @@
+{
+  "all_trades_count": 1,
+  "carried_open_costs": {
+    "KRW-BTC": 100000.0
+  },
+  "ending_balance": 504997.5,
+  "losses": 0,
+  "open_buy_costs": {},
+  "total_pnl": 4947.5,
+  "trade_count": 1,
+  "wins": 1
+}

@@ -1,0 +1,10 @@
+{
+  "_note": "이중 복원 버그의 현재 동작 기록 (Phase 1 조사 대상)",
+  "all_trades_count": 1,
+  "ending_balance": 604997.5,
+  "losses": 0,
+  "open_buy_costs": {},
+  "total_pnl": 4947.5,
+  "trade_count": 1,
+  "wins": 1
+}
