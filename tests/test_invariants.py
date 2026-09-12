@@ -115,10 +115,14 @@ class TestCashConservation:
 # ══════════════════════════════════════════════════════════════
 class TestPositionConsistency:
     def _run(self, tmp, single=None, multi=None):
-        if single is not None:
-            _write(os.path.join(tmp, "long_position_state.json"), single)
-        if multi is not None:
-            _write(os.path.join(tmp, "long_positions.json"), multi)
+        # 4개 파일을 모두 준비한다. 하나라도 없으면 "검증 불가"(MINOR)가 되는데,
+        # 그건 별도 테스트(TestUnreadableIsNotEmpty)에서 다룬다.
+        _write(os.path.join(tmp, "long_position_state.json"),
+               single if single is not None else {"positions": []})
+        _write(os.path.join(tmp, "long_positions.json"),
+               multi if multi is not None else {"positions": []})
+        _write(os.path.join(tmp, "short_position_state.json"), {"positions": []})
+        _write(os.path.join(tmp, "short_positions.json"), {"positions": []})
         return check_position_consistency(tmp)
 
     def test_양쪽_비었으면_통과(self, tmp_path):
@@ -243,4 +247,71 @@ class TestEntryPolicy:
         _write(os.path.join(d, "position_history.json"), {"records": []})
         results = check_all(d, d, INITIAL)
         assert all(r.severity != Severity.MAJOR for r in results)
+        assert entry_allowed(results) is True
+
+
+# ══════════════════════════════════════════════════════════════
+# 자기 검토에서 발견한 결함 (2026-09-12)
+# "읽지 못함"을 "비어 있음"으로 처리하면 감시가 조용히 통과한다.
+# 감사 V-R01이 지적한 구조적 취약성과 동일하다.
+# ══════════════════════════════════════════════════════════════
+class TestUnreadableIsNotEmpty:
+    def test_B_빈파일을_통과로_보고하지_않는다(self, tmp_path):
+        """0바이트 파일 = 실제 NAS short_position_state.json의 상태."""
+        d = str(tmp_path)
+        _write(os.path.join(d, "long_position_state.json"), {"positions": []})
+        _write(os.path.join(d, "long_positions.json"), {"positions": []})
+        open(os.path.join(d, "short_position_state.json"), "w").close()  # 0바이트
+        _write(os.path.join(d, "short_positions.json"), {"positions": []})
+        r = check_position_consistency(d)
+        assert r.severity == Severity.MINOR, "빈 파일을 OK로 보고하면 감시가 무의미하다"
+        assert "빈 파일" in r.message
+
+    def test_B_파일없음도_검증불가로_보고(self, tmp_path):
+        r = check_position_consistency(str(tmp_path))
+        assert r.severity == Severity.MINOR
+        assert "파일 없음" in r.message
+
+    def test_B_파손된JSON도_검증불가로_보고(self, tmp_path):
+        d = str(tmp_path)
+        with open(os.path.join(d, "long_position_state.json"), "w") as f:
+            f.write("{깨진 json")
+        r = check_position_consistency(d)
+        assert r.severity == Severity.MINOR
+        assert "JSON 파손" in r.message
+
+    def test_B_불일치가_있으면_MAJOR가_우선한다(self, tmp_path):
+        """검증 불가가 섞여 있어도 확인된 불일치는 MAJOR로 보고해야 한다."""
+        d = str(tmp_path)
+        _write(os.path.join(d, "long_position_state.json"),
+               {"symbol": "KRW-BTC", "quantity": 0.001, "status": "OPEN"})
+        _write(os.path.join(d, "long_positions.json"), {"positions": []})
+        r = check_position_consistency(d)
+        assert r.severity == Severity.MAJOR
+        assert "검증 불가" in r.message  # 함께 보고돼야 한다
+
+    def test_A_빈장부를_통과로_보고하지_않는다(self, tmp_path):
+        p = str(tmp_path / "trading_stats.json")
+        open(p, "w").close()
+        r = check_cash_conservation(p, INITIAL)
+        assert r.severity == Severity.MINOR
+        assert "검증 불가" in r.message
+
+    def test_C_한쪽만_읽혀도_검증불가(self, tmp_path):
+        d = str(tmp_path)
+        _write(os.path.join(d, "trading_stats.json"), _stats(INITIAL))
+        r = check_record_consistency(
+            os.path.join(d, "trading_stats.json"),
+            os.path.join(d, "position_history.json"),  # 없음
+        )
+        assert r.severity == Severity.MINOR
+        assert "position_history" in r.message
+
+    def test_MINOR는_진입을_막지_않는다(self, tmp_path):
+        """파일 하나 유실로 거래가 멈추면 안 된다. 보고만 한다."""
+        d = str(tmp_path)
+        _write(os.path.join(d, "trading_stats.json"), _stats(INITIAL))
+        _write(os.path.join(d, "position_history.json"), {"records": []})
+        results = check_all(d, d, INITIAL)
+        assert any(r.severity == Severity.MINOR for r in results)
         assert entry_allowed(results) is True

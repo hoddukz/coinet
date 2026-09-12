@@ -239,12 +239,44 @@ class TestLedgerGolden:
         assert_golden("S4b_reconcile후_실매도_이중복원", snap)
 
     def test_S5_매수실패는_장부를_건드리지_않는다(self, stats):
-        """시나리오 5 — 주문 실패. 실패가 장부에 흔적을 남기면 안 된다."""
+        """시나리오 5 — 주문 실패. 실패가 장부에 흔적을 남기면 안 된다.
+
+        `order_executor.execute_buy()`는 체결 실패 시 L128-135에서 조기 return하여
+        `record_buy()`(L144)에 도달하지 않는다. 그 제어 흐름을 재현한다.
+        """
+        trader = FakeTrader({"KRW-BTC": 100_000_000}, fail_symbols=["KRW-BTC"])
         before = _ledger_snapshot(stats)
-        # 실패 시 record_buy 자체가 호출되지 않는 것이 현행 동작
+
+        result = trader.execute_buy("KRW-BTC", self.COST)
+        if result.success:                      # 현행 order_executor의 분기
+            stats.record_buy("KRW-BTC", result.amount)
+        # else: 조기 return → 장부 미접촉
+
         after = _ledger_snapshot(stats)
-        assert before == after
+        assert result.success is False
+        assert trader.calls == [("BUY", "KRW-BTC", self.COST)], "주문 시도는 있어야 한다"
+        assert after == before, "실패한 주문이 장부를 바꾸면 안 된다"
+        assert after["ending_balance"] == INITIAL
         assert_golden("S5_매수실패", after)
+
+    def test_S5b_성공경로와_대조(self, stats):
+        """S5가 '아무것도 안 해서 통과'하는 게 아님을 보장한다.
+
+        같은 제어 흐름에 성공 결과를 넣으면 장부가 **반드시** 변해야 한다.
+        이 테스트가 없으면 S5는 공허한 단언이 된다.
+        """
+        trader = FakeTrader({"KRW-BTC": 100_000_000})
+        before = _ledger_snapshot(stats)
+
+        result = trader.execute_buy("KRW-BTC", self.COST)
+        if result.success:
+            stats.record_buy("KRW-BTC", result.amount)
+
+        after = _ledger_snapshot(stats)
+        assert result.success is True
+        assert after != before, "성공 주문은 장부를 바꿔야 한다"
+        assert after["ending_balance"] == INITIAL - self.COST
+        assert after["open_buy_costs"] == {"KRW-BTC": self.COST}
 
     def test_S6_일자경계_보유(self, stats):
         """시나리오 6 — 재시작/일자경계. R-08 관련.

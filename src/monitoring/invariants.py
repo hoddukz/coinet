@@ -57,17 +57,37 @@ class InvariantResult:
         return f"{icon} [{self.name}] {self.message}"
 
 
-def _load(path: str) -> Optional[dict]:
+class _Unreadable:
+    """파일이 없거나 깨져서 읽지 못한 상태.
+
+    '내용이 비어 있음'과 반드시 구분해야 한다. 둘을 같게 취급하면
+    파일이 유실돼도 감시가 조용히 '통과'를 보고한다 (감사 V-R01과 동일한 함정).
+    """
+    __slots__ = ("reason",)
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+def _load(path: str):
+    """성공 시 dict/list, 실패 시 _Unreadable을 돌려준다. None을 쓰지 않는다."""
+    if not os.path.exists(path):
+        return _Unreadable("파일 없음")
     try:
         with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return None
+            text = f.read()
+        if not text.strip():
+            return _Unreadable("빈 파일(0바이트)")
+        return json.loads(text)
+    except OSError as e:
+        return _Unreadable(f"읽기 실패: {e}")
+    except json.JSONDecodeError as e:
+        return _Unreadable(f"JSON 파손: {e}")
 
 
 def _positions_of(data) -> list:
     """다양한 상태 파일 형태에서 포지션 리스트를 꺼낸다."""
-    if data is None:
+    if data is None or isinstance(data, _Unreadable):
         return []
     if isinstance(data, list):
         return [x for x in data if isinstance(x, dict)]
@@ -97,8 +117,9 @@ def check_cash_conservation(stats_path: str, initial_balance: float) -> Invarian
     매도는 양변을 pnl만큼 늘린다. 따라서 복원 누락·과잉 복원이 즉시 드러난다.
     """
     data = _load(stats_path)
-    if data is None:
-        return InvariantResult("A:현금보존", Severity.MINOR, f"장부를 읽을 수 없다: {stats_path}")
+    if isinstance(data, _Unreadable):
+        return InvariantResult("A:현금보존", Severity.MINOR,
+                               f"장부 검증 불가 — {data.reason} ({stats_path})")
 
     daily = data.get("daily_stats", {})
     trades = data.get("all_trades", [])
@@ -144,19 +165,22 @@ def check_position_consistency(state_dir: str) -> InvariantResult:
         ("SHORT", "short_position_state.json", "short_positions.json"),
     ]
     problems = []
+    unreadable = []
     detail = {}
 
     for track, single_f, multi_f in pairs:
-        single = {}
-        for p in _positions_of(_load(os.path.join(state_dir, single_f))):
-            if _is_open(p) and p.get("symbol"):
-                single[p["symbol"]] = single.get(p["symbol"], 0) + p.get("quantity", 0)
+        sides = {}
+        for side, fname in (("single", single_f), ("multi", multi_f)):
+            raw = _load(os.path.join(state_dir, fname))
+            if isinstance(raw, _Unreadable):
+                unreadable.append(f"{track}/{side}({fname}): {raw.reason}")
+            agg = {}
+            for p in _positions_of(raw):
+                if _is_open(p) and p.get("symbol"):
+                    agg[p["symbol"]] = agg.get(p["symbol"], 0) + p.get("quantity", 0)
+            sides[side] = agg
 
-        multi = {}
-        for p in _positions_of(_load(os.path.join(state_dir, multi_f))):
-            if _is_open(p) and p.get("symbol"):
-                multi[p["symbol"]] = multi.get(p["symbol"], 0) + p.get("quantity", 0)
-
+        single, multi = sides["single"], sides["multi"]
         detail[track] = {"single": single, "multi": multi}
 
         for sym in set(single) | set(multi):
@@ -164,14 +188,24 @@ def check_position_consistency(state_dir: str) -> InvariantResult:
             if abs(a - b) > TOL_QTY:
                 problems.append(f"{track}/{sym}: 단일={a:.8f} 멀티={b:.8f}")
 
-    if not problems:
-        return InvariantResult("B:포지션일치", Severity.OK, "통과 (계통 간 수량 일치)", detail)
+    detail["unreadable"] = unreadable
 
-    return InvariantResult(
-        "B:포지션일치", Severity.MAJOR,
-        f"{len(problems)}건 불일치 — " + " / ".join(problems[:4]),
-        detail,
-    )
+    if problems:
+        msg = f"{len(problems)}건 불일치 — " + " / ".join(problems[:4])
+        if unreadable:
+            msg += f" | ⚠️ 검증 불가 {len(unreadable)}건"
+        return InvariantResult("B:포지션일치", Severity.MAJOR, msg, detail)
+
+    if unreadable:
+        # 🔴 "읽지 못함"을 "포지션 없음"으로 처리하면 파일 유실 시 조용히 통과한다.
+        #    감사 V-R01이 지적한 구조적 취약성과 동일하므로 명시적으로 보고한다.
+        return InvariantResult(
+            "B:포지션일치", Severity.MINOR,
+            f"검증 불가 {len(unreadable)}건 — " + " / ".join(unreadable[:3]),
+            detail,
+        )
+
+    return InvariantResult("B:포지션일치", Severity.OK, "통과 (계통 간 수량 일치)", detail)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -185,8 +219,10 @@ def check_record_consistency(stats_path: str, history_path: str) -> InvariantRes
     """
     stats = _load(stats_path)
     hist = _load(history_path)
-    if stats is None or hist is None:
-        return InvariantResult("C:기록대조", Severity.MINOR, "기록 파일을 읽을 수 없다")
+    for name, obj in (("trading_stats", stats), ("position_history", hist)):
+        if isinstance(obj, _Unreadable):
+            return InvariantResult("C:기록대조", Severity.MINOR,
+                                   f"검증 불가 — {name}: {obj.reason}")
 
     trades = stats.get("all_trades", [])
     records = hist.get("records", hist) if isinstance(hist, dict) else hist
