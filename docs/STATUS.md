@@ -43,18 +43,26 @@
 > **9/12~ CLEANUP-R02 시스템 재건 착수.** 정본: [CLEANUP-R02-MASTER](work_order/CLEANUP-R02-MASTER.md) (FROZEN)
 > 브랜치 `refactor/cleanup-r02-phase0`. **9/19 이전 운영 배포 금지**
 
-1. **🔴 Phase 0 마무리 — 골든마스터 6종** (Gate 0의 마지막 항목)
-   고정 입력 주입 방식. 시나리오: 정상진입 / 부분익절 / 손절 / reconcile / 주문실패 / 재시작복구
-   → 마스터 §3-1. ※ 완료 시 Gate 0 판정
-2. **Phase 1 — reconcile 조사** (조사 항목은 마스터 §4-1-2에 기록 완료)
+1. **🔴 Phase 1 — reconcile 조사** (조사 항목은 마스터 §4-1-2에 기록 완료)
    본체: **reconcile이 왜 매일 LONG을 지우는가**. 이중 복원은 증상이므로 이후에
-3. **9/19 A/B 정리** — A(규칙 진입) 채택, B 삭제 → 컨테이너 1개. 사전 규칙 조건 이미 충족
-4. 대시보드 드리프트 — Phase 1의 장부 정정과 함께 처리
+   ⚠️ 7/17이 "증상만 급히 고쳐서 반대 버그를 만든" 사례 — 순서를 지킬 것
+2. **9/19 A/B 정리** — A(규칙 진입) 채택, B 삭제 → 컨테이너 1개. 사전 규칙 조건 이미 충족
+3. 대시보드 드리프트 — Phase 1의 장부 정정과 함께 처리
 
-### Phase 0 완료분 (2026-09-12)
-- `scripts/replay_ledger.py` — Replay/Shadow Ledger (읽기 전용)
-- `src/monitoring/invariants.py` — 불변식 A/B/C. 실데이터에서 알려진 문제 3건 전부 검출
-- `tests/test_invariants.py` — 회귀 20건 통과 (과거 사고 4건 재현)
+### ✅ Phase 0 완료 — Gate 0 통과 (2026-09-12, 태그 `r02-gate0`)
+
+| 산출물 | 내용 |
+|---|---|
+| `scripts/replay_ledger.py` | Replay/Shadow Ledger (읽기 전용) |
+| `src/monitoring/invariants.py` | 불변식 A/B/C. 위반 시 **진입만 차단, 청산은 항상 허용** |
+| `tests/test_invariants.py` | 20건 — 과거 사고 4건 재현 |
+| `tests/test_golden_master.py` + `tests/golden/` | 9건 — 고정 입력 주입 |
+
+**실데이터 검출 결과** (NAS `coinet-phase3`):
+- 🚨 A: -196,940원 불일치 / 🚨 B: LONG BTC 단일0.00070762 vs 멀티0 / 🚨 C: 건수+2 손익+3,826원
+
+**이중 복원 버그 확정**: S1 정상청산 504,947.5원 vs S4b reconcile→매도 604,997.5원
+→ 차이 **+100,050원**(매수원금+수수료)이 통째로 생성됨. 재현 가능
 
 
 ## 운영 메모 (자주 쓰는 것)
