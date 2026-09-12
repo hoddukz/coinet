@@ -403,11 +403,62 @@ Phase 0은 **추가만 한다.** 기존 코드 수정 없음 → 롤백 = 추가
 Replay 실행 → 차이 지점 특정 → 원인 규명 → 독립 검산 → Adjustment Record
 ```
 
-**반드시 규명할 것:**
-1. 7/31 LONG 매수가 왜 차감되지 않았나 — **이 버그가 지금도 살아있나**
-2. 5/19는 정상인데 7/31은 아닌 이유 (그 사이 무엇이 바뀌었나)
-3. 4~5월 누수의 정확한 경로 (`restore_open_cost` 도입 전 reconcile 추정 — 미검증)
-4. 6월 정상화가 코드 수정 없이 일어난 이유
+### 4-1-1. Phase 0 Replay에서 이미 밝혀진 것 (2026-09-12)
+
+`scripts/replay_ledger.py` 실행 결과. **Phase 1 착수 시 입력 자료로 사용한다.**
+
+| 질문 | 답 |
+|---|---|
+| 4~5월 누수 경로 | ✅ **확정** — `reconcile_cleared` 3건에서 매수원금 미복원. 4/29 ETH 147,345 + 5/18 BTC 51,255 + 5/18 ETH 24,867 = **223,467원**. 7/17 커밋 "-223K"와 금액 일치 |
+| 6월 정상화 이유 | ✅ **확정** — 코드 변경 없음. **reconcile 이벤트가 5/19~7/30 미발생**했을 뿐. 버그는 살아 있었고 트리거만 없었다 |
+| `all_trades` 완전성 | ❌ **부정** — 214건 전부 SELL, **BUY 0건**. `record_buy`는 흔적을 남기지 않는다. 추가로 `position_history` 실거래 212건과 2건 차이, pnl 합계 3,826원 차이 |
+
+### 4-1-2. 🔴 Phase 1에서 조사할 것 (2026-09-12 신규 발견)
+
+**증상: LONG 포지션이 매일 `reconcile_cleared`로 지워져 LONG 트랙이 거래를 못 한다.**
+
+```
+9/9  BTC 74,395원 → reconcile_cleared     long_state.json: BTC buy_count=3, ETH buy_count=2
+9/10 ETH·BTC      → reconcile_cleared     (실제 매수는 일어나고 있다)
+9/11 ETH·BTC      → reconcile_cleared
+```
+
+**현재 상태에서 두 계통이 어긋나 있다 (불변식 B가 잡을 상황):**
+
+| 파일 | 상태 |
+|---|---|
+| `long_position_state.json` | KRW-BTC **OPEN**, 74,395원, 9/11 진입 |
+| `long_positions.json` | `positions: []` |
+
+**부작용 — 7/17 수정이 누수를 "돈 생성"으로 바꿔놓았다 (현재 진행형):**
+
+```
+① 매수        ledger −X,  open_buy_costs={sym: X}
+② reconcile   ledger +X,  open_buy_costs={}      ← restore_open_cost (7/17 추가)
+                                                    포지션은 다른 계통에 생존
+③ 실제 매도   buy_cost = open_costs.pop(sym, restore)   ← 키가 없어 fallback 재계산
+              ledger += buy_cost + pnl                   ← 같은 원금을 두 번 복원
+```
+
+ETH 검산: 7/31 매수 −26,440 → reconcile +26,440(순 0) → 8/19·20·22 매도 시 **+26,453 생성**
+
+| 시기 | reconcile 동작 | 결과 |
+|---|---|---|
+| ~7/17 | 복원 안 함 | 돈 증발 **−223,467원** |
+| 7/17~ | 복원하나 포지션 생존 | 돈 생성 **+26,453원** |
+
+**조사 순서 (Phase 1)**
+1. reconcile이 매일 LONG을 지우는 근본 원인 — **아직 모름. 이것이 본체**
+2. `long_position_state` ↔ `long_positions` 가 어긋나는 지점 특정 (불변식 B 활용)
+3. 이중 복원 수정 — **증상이므로 1번 이후에**
+
+> ⚠️ **7/17이 "급하게 고쳐서 반대 버그를 만든" 사례다.** 같은 실수를 반복하지 않는다.
+
+### 4-1-3. 남은 규명 대상
+
+1. 5/19는 정상인데 7/31은 아닌 이유 (그 사이 무엇이 바뀌었나)
+2. 열린 포지션 재확인 — `long_position_state.json`에 74,395원 BTC가 OPEN.
+   **§1-3의 "열린 포지션 0개" 전제가 틀렸다.** 정정액 196,941원 재계산 필요
 
 **규명 결과가 "버그가 아직 살아있다"면 Phase 2로 먼저 가서 고친 뒤 정정한다.**
 
