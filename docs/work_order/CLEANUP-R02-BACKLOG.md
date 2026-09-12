@@ -152,3 +152,20 @@ position_manager(레거시) + short/long_position_state(단일) + multi_position
 ### 인프라 메모 (2026-08-29)
 - **NAS git 인증 만료**: `git pull` 시 "Invalid username or token". NAS에 `git_auth.sh` 존재. 소스가 이미 최신이면 pull 생략하고 배포 가능하나, **다음 코드 배포 전 재인증 필요**
 - 배포는 이제 `ssh vpn_hodduk 'bash -s' < scripts/deploy_nas.sh [a|b|all]`로 표준화
+
+---
+
+## 2026-09-12 추가 (CLEANUP-R02 Phase 1 전수 조사 중 발견)
+
+### 🟡 잠복 위험 — `short_track.reconcile_position()`이 DRY_RUN에서 포지션을 지운다
+
+`src/strategies/short_track.py:305-311` — `if dry_run:` 분기가 "자동 정정"으로
+`self._position = None` + `clear_position(reason="reconcile_cleared")`를 실행한다.
+
+현재는 `short_cycle.py:131`이 DRY_RUN에서 `reconcile_position()`을 **호출하지 않아** 도달하지 않는다.
+**호출 경로가 하나만 늘어도 SHORT가 LONG과 같은 증상**(포지션 매일 소멸)을 겪는다.
+
+깨진 가정: *"holdings가 비어 있으면 포지션이 청산된 것"* — DRY_RUN에서 `get_holdings()`는 항상 `{}`.
+
+→ Phase 2에서 `multi_positions.reconcile_all()` 수정 시 **함께 검토**. 지금 고치지 않는다.
+→ 상세: `CLEANUP-R02-MASTER.md` §4-1-2 전수 조사표
