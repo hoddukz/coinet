@@ -478,10 +478,55 @@ DRY_RUN에서 `trader.get_holdings()`는 **항상 `{}`를 반환**한다 (`trade
 > **수정은 좁다** (DRY_RUN 가드 추가). 다만 §5의 Phase 2 규칙대로
 > **1건 = 1커밋 = 1테스트**로 처리하고, 골든마스터로 회귀를 막는다.
 
-**남은 조사**
-1. SHORT도 같은 증상인가 (`short_cycle.py:161`) — SHORT는 거래가 되고 있어 다를 수 있음
-2. 이중 복원 수정 — **증상이므로 위 수정 이후에**
-3. 5/19·7/31은 왜 살아남아 실거래까지 갔는가
+### 조사 완결 — SHORT와의 차이는 **들여쓰기 한 단계**
+
+```
+SHORT (short_cycle.py)              LONG (long_cycle.py)
+────────────────────────            ────────────────────────
+131  if ctx.dry_run:                105  if ctx.dry_run:
+136  else:                          110  else:
+160      if get_open_positions():   159  # 멀티포지션 reconcile   ← if/else 밖!
+161          reconcile_all(...)     162  if get_open_positions():
+         └ else 안 → DRY_RUN 미실행 163      reconcile_all(...)
+                              ✅              └ 무조건 실행 🔴
+```
+
+**SHORT는 `else:` 안에 있어 DRY_RUN에서 실행되지 않는다. LONG만 블록 밖에 있다.**
+추가로 `short_cycle.py:133`이 DRY_RUN에서 `ctx.holdings = {}`로 세팅하므로,
+LONG이 그 빈 dict를 "잔고 0"으로 해석한다. **두 트랙이 `ctx.holdings`를 공유하는 구조**가 증폭시킨다.
+
+### 실제 피해 — "거래 불가"가 아니라 "중복 매수 + 포지션 유실"
+
+단일 계통(`long_position_state`)은 DRY_RUN 가드로 보호되므로 **살아남는다.**
+그래서 5/19 BTC·7/31 ETH는 실거래(손절·익절)까지 갔다. **멀티 계통만 매일 지워진다.**
+
+```
+매수 → 단일 OK / 멀티 등록 → 다음 사이클 멀티만 CLEARED
+     → 멀티가 비어 current_exposure=0 → available_budget 과대 → 또 매수
+```
+
+**증거**: `long_state.json` = BTC `buy_count:3`, ETH `buy_count:2` (5회 매수)
+반면 `long_position_state.json`은 **단일 포지션 파일**이라 최신 1건만 남는다
+→ **이전 매수분이 추적에서 유실된다.**
+
+장부는 매수 −X / reconcile 복원 +X로 상쇄되어 불변식 A는 통과한다.
+**A만으로는 이 사고를 못 잡는다 — B가 필요한 이유가 실증됐다.**
+
+### 정정 — 앞서 기록한 것 중 틀린 것
+
+| 기록 | 정정 |
+|---|---|
+| "LONG 트랙이 거래를 못 한다" | 거래는 된다. **중복 매수 + 멀티 계통 유실**이 실제 피해 |
+| "111일 2거래가 이 버그 때문" | **미확정.** 단일 계통은 살아있었으므로 별개 원인일 수 있다 |
+
+### 수정 방향 (Phase 2에서 `1건=1커밋=1테스트`)
+
+1. **LONG 멀티 reconcile을 `else:` 블록 안으로** — SHORT와 동일하게. 들여쓰기 수정 수준
+2. `multi_positions.reconcile_all()`에 **`dry_run` 파라미터 추가** — 호출부 실수에 의존하지 않도록 (근본 방어)
+3. 이중 복원 — 위 수정 후 재현되는지 확인 뒤 판단
+
+> ⚠️ 1번만 하면 **같은 실수가 다시 가능하다**(호출부 들여쓰기에 의존).
+> 2번이 진짜 수정이다. 단 `reconcile_all`은 SHORT도 쓰므로 함께 회귀 검증한다.
 
 > ⚠️ **7/17이 "급하게 고쳐서 반대 버그를 만든" 사례다.** 같은 실수를 반복하지 않는다.
 
