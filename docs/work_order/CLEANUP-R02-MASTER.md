@@ -447,10 +447,41 @@ ETH 검산: 7/31 매수 −26,440 → reconcile +26,440(순 0) → 8/19·20·22 
 | ~7/17 | 복원 안 함 | 돈 증발 **−223,467원** |
 | 7/17~ | 복원하나 포지션 생존 | 돈 생성 **+26,453원** |
 
-**조사 순서 (Phase 1)**
-1. reconcile이 매일 LONG을 지우는 근본 원인 — **아직 모름. 이것이 본체**
-2. `long_position_state` ↔ `long_positions` 가 어긋나는 지점 특정 (불변식 B 활용)
-3. 이중 복원 수정 — **증상이므로 1번 이후에**
+### 🎯 근본 원인 확정 (2026-09-12, Phase 1)
+
+**`src/cycle/long_cycle.py` 한 함수 안에서 두 reconcile 경로의 DRY_RUN 처리가 비대칭이다.**
+
+```python
+# L105  단일 계통 — DRY_RUN 가드 있음 ✅
+if ctx.dry_run:
+    reconcile_result = ReconcileResult.KEEP        # "실제 거래소 잔고가 없으므로 스킵"
+else:
+    long_position_state.reconcile_position(...)
+
+# L163  멀티 계통 — DRY_RUN 가드 없음 🔴
+long_multi_manager.reconcile_all(holdings=ctx.holdings, ...)
+```
+
+DRY_RUN에서 `trader.get_holdings()`는 **항상 `{}`를 반환**한다 (`trader.py:1019-1020`).
+→ `multi_positions.reconcile_all()`의 `actual_qty = 0` → **Case 2: CLEARED**
+→ **LONG이 멀티 계통에 등록되는 순간, 다음 사이클에 무조건 지워진다.**
+
+`multi_positions.reconcile_all()`에는 `dry_run` 파라미터 자체가 없다 (`multi_positions.py:385`).
+`short_cycle.py:161`도 같은 방식으로 호출한다 — **SHORT도 동일 구조** (확인 필요).
+
+**이것이 관측된 모든 증상을 설명한다:**
+1. LONG 포지션이 매일 `reconcile_cleared`로 소멸 → LONG 트랙이 거래 불가
+2. `long_position_state`=OPEN vs `long_positions`=[] (불변식 B 위반, 현재 상태)
+3. `restore_open_cost`가 `open_buy_costs`를 비움 → 이후 단일 계통에서 실제 매도가 나면 **이중 복원**
+4. 111일 2거래 — 전략 특성이 아니라 **이 버그 때문일 가능성**
+
+> **수정은 좁다** (DRY_RUN 가드 추가). 다만 §5의 Phase 2 규칙대로
+> **1건 = 1커밋 = 1테스트**로 처리하고, 골든마스터로 회귀를 막는다.
+
+**남은 조사**
+1. SHORT도 같은 증상인가 (`short_cycle.py:161`) — SHORT는 거래가 되고 있어 다를 수 있음
+2. 이중 복원 수정 — **증상이므로 위 수정 이후에**
+3. 5/19·7/31은 왜 살아남아 실거래까지 갔는가
 
 > ⚠️ **7/17이 "급하게 고쳐서 반대 버그를 만든" 사례다.** 같은 실수를 반복하지 않는다.
 
