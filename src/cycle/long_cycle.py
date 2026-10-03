@@ -402,6 +402,14 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
         print(f"\n[LONG_ENTRY] decision={long_decision_action.value}")
         print(f"[LONG_ENTRY] reason={long_decision_reason}")
 
+        # CLEANUP-R02 Phase 2: 불변식 MAJOR면 신규 진입만 막는다.
+        # 청산 로직은 이 위에서 이미 실행됐다 — 출구는 막지 않는다.
+        if long_decision_action == LongAction.BUY and ctx.entry_blocked:
+            print(f"[LONG_ENTRY] 🚫 차단 — 정합성 불변식 위반")
+            print(f"[LONG_ENTRY]    {ctx.entry_block_reason}")
+            ctx.cycle_summary["entry"] = "BLOCKED_INVARIANT"
+            long_decision_action = LongAction.HOLD
+
         if long_decision_action == LongAction.BUY:
             print(f"\n[LONG_ENTRY] 🟢 매수 트리거 충족!")
             if long_decision_rsi > 0:

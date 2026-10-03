@@ -44,6 +44,12 @@ class CycleContext:
     # SHORT engine (main.py 싱글톤 전달)
     short_engine: Any = None  # ShortEngine
 
+    # CLEANUP-R02 Phase 2: 정합성 불변식 위반 시 **신규 진입만** 차단한다.
+    # 🔴 청산·손절은 절대 막지 않는다 — 출구를 막으면 손실 포지션이 갇혀
+    #    계좌가 녹는다(북극성 1순위 위반).
+    entry_blocked: bool = False
+    entry_block_reason: str = ""
+
     # Inter-track data (SHORT → GENERAL)
     market_context: Any = None  # MarketContext (SHORT에서 설정)
     decision: Any = None  # TradingDecision (SHORT AI에서 설정)

@@ -404,6 +404,13 @@ def _run_short_ai(ctx: CycleContext, context, indicators: dict, symbol: str):
 def _check_short_entry(ctx: CycleContext, short_engine, decision, indicators: dict, context, symbol: str) -> TrackResult:
     """SHORT 엔진 독립 진입 체크"""
     can_open_short, short_slot_reason = can_open_new_position("SHORT", symbol)
+    # CLEANUP-R02 Phase 2: 불변식 MAJOR면 신규 진입만 막는다 (청산은 위에서 이미 처리됨)
+    if can_open_short and ctx.entry_blocked:
+        print(f"[SHORT_ENTRY] 🚫 차단 — 정합성 불변식 위반")
+        print(f"[SHORT_ENTRY]    {ctx.entry_block_reason}")
+        ctx.cycle_summary["entry"] = "BLOCKED_INVARIANT"
+        can_open_short, short_slot_reason = False, "invariant_major"
+
     if not can_open_short:
         print(f"[SHORT_MULTI] 진입 불가: {short_slot_reason}")
 

@@ -582,6 +582,42 @@ def run_trading_cycle(
     print_header(symbol, dry_run, ai.name)
     logger.log_cycle_start(symbol, mode)
 
+    # ========================================
+    # CLEANUP-R02 Phase 2: 정합성 불변식 검사 (매 사이클)
+    #
+    # 같은 뿌리에서 4회 재발했고 매번 사후에 발견했다 (7/04, 7/17, 8/23, 9/12).
+    # 2026-04-29에 시작된 장부 손상을 2026-09-12에 찾았다 — 136일.
+    # 이 검사가 있으면 다음엔 한 사이클 만에 잡힌다.
+    #
+    # 🔴 MAJOR여도 **신규 진입만** 차단한다. 청산·손절은 항상 허용한다.
+    #    출구를 막으면 손실 포지션이 갇혀 계좌가 녹는다 (북극성 1순위).
+    # 🔴 검사 자체가 실패해도 사이클을 죽이지 않는다 (감시가 거래를 막으면 안 됨).
+    # ========================================
+    _inv_blocked, _inv_reason = False, ""
+    try:
+        from src.monitoring.invariants import check_all, entry_allowed, format_report
+        from src.paths.paths import DB_DIR, STATE_DIR
+        _inv_results = check_all(DB_DIR, STATE_DIR,
+                                 float(os.getenv("INITIAL_BALANCE", 500000)))
+        print("[INVARIANT]")
+        for _line in format_report(_inv_results).split("\n"):
+            print(f"  {_line}")
+        if not entry_allowed(_inv_results):
+            _inv_blocked = True
+            _inv_reason = " / ".join(
+                r.message for r in _inv_results if r.severity == "MAJOR")
+            if notifier:
+                try:
+                    notifier.send_error_alert(
+                        f"정합성 불변식 위반 — 신규 진입 차단\n{_inv_reason}\n"
+                        f"(청산·손절은 계속 허용됩니다)",
+                        "INVARIANT_MAJOR",
+                    )
+                except Exception as _e:
+                    print(f"[INVARIANT][WARN] 알림 실패: {_e}")
+    except Exception as _e:
+        print(f"[INVARIANT][WARN] 검사 실패 (사이클은 계속): {_e}")
+
     # P0-102: 포지션 정합성 검사 (매 사이클 시작 시)
     global _trading_halted, _halt_reason
 
@@ -829,6 +865,8 @@ def run_trading_cycle(
         logger=logger,
         analyzer=analyzer,
         cycle_summary=_cycle_summary,
+        entry_blocked=_inv_blocked,          # CLEANUP-R02: 불변식 MAJOR 시 진입만 차단
+        entry_block_reason=_inv_reason,
         short_candidates=short_candidates or [],
         short_engine=short_engine,
         entry_guard_fn=can_enter_trade,
