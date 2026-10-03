@@ -48,15 +48,16 @@ class TestRestoreOpenCost:
         stats.record_buy("KRW-BTC", 100000)
         stats_dict = stats._get_today_stats()
         assert stats_dict["ending_balance"] == 400000
-        assert stats_dict["open_buy_costs"]["KRW-BTC"] == 100000
+        assert stats.open_buy_costs["KRW-BTC"] == 100000
 
         restored = stats.restore_open_cost("KRW-BTC")
 
         assert restored == 100000
         stats_dict = stats._get_today_stats()
         assert stats_dict["ending_balance"] == 500000
-        # open_buy_costs에서 심볼이 pop 되어 사라져야 함
-        assert "KRW-BTC" not in stats_dict["open_buy_costs"]
+        # CLEANUP-R02 A2 (2026-10-03): 키를 지우는 대신 **톰스톤(0)** 을 남긴다.
+        # 지우면 이후 record_trade가 "미추적"으로 보고 원금을 재계산해 이중 복원된다.
+        assert stats.open_buy_costs.get("KRW-BTC") == 0.0
         # 거래 카운트/승패는 건드리지 않아야 함
         assert stats_dict["trade_count"] == 0
         assert stats_dict["wins"] == 0
@@ -135,21 +136,21 @@ class TestRecordTradePartial:
         stats.record_buy(symbol, 10000)  # entry_price=1000 * qty=10
         stats_dict = stats._get_today_stats()
         assert stats_dict["ending_balance"] == 490000
-        assert stats_dict["open_buy_costs"][symbol] == 10000
+        assert stats.open_buy_costs[symbol] == 10000
 
         # 부분 매도 1: qty=3 (원금 3000 상당), pnl = (1100-1000)*3 = 300
         stats.record_trade(symbol, entry_price=1000, exit_price=1100, quantity=3,
                             exit_reason="partial_tp1", partial=True)
         stats_dict = stats._get_today_stats()
         assert stats_dict["ending_balance"] == 490000 + 3000 + 300
-        assert stats_dict["open_buy_costs"][symbol] == 7000
+        assert stats.open_buy_costs[symbol] == 7000
 
         # 부분 매도 2: qty=3 (원금 3000 상당), pnl = 300
         stats.record_trade(symbol, entry_price=1000, exit_price=1100, quantity=3,
                             exit_reason="partial_tp2", partial=True)
         stats_dict = stats._get_today_stats()
         assert stats_dict["ending_balance"] == 490000 + 3000 + 300 + 3000 + 300
-        assert stats_dict["open_buy_costs"][symbol] == 4000
+        assert stats.open_buy_costs[symbol] == 4000
 
         # 전량 매도(마지막 잔량): qty=4 (원금 4000 상당), pnl = 400, partial=False
         stats.record_trade(symbol, entry_price=1000, exit_price=1100, quantity=4,
@@ -158,8 +159,8 @@ class TestRecordTradePartial:
 
         expected_ending_balance = 500000 + 1000  # 초기잔고 + 총pnl(300+300+400)
         assert stats_dict["ending_balance"] == expected_ending_balance
-        # open_buy_costs에서 심볼이 완전히 소진되어 사라져야 함 (이중 복원 방지)
-        assert symbol not in stats_dict["open_buy_costs"]
+        # CLEANUP-R02 A2: 소진 시 톰스톤(0)을 남긴다 (키 삭제 → 이중 복원 위험)
+        assert stats.open_buy_costs.get(symbol) == 0.0
         assert stats_dict["trade_count"] == 3
         assert stats_dict["wins"] == 3
         assert stats_dict["losses"] == 0

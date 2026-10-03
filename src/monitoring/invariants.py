@@ -128,7 +128,12 @@ def check_cash_conservation(stats_path: str, initial_balance: float) -> Invarian
 
     today = daily[sorted(daily.keys())[-1]]
     ending = today.get("ending_balance", 0)
-    open_costs = sum(today.get("open_buy_costs", {}).values())
+    # CLEANUP-R02 A2/R-08: open_buy_costs가 최상위로 이동했다.
+    # 구버전 파일 호환을 위해 양쪽을 본다. 값 0은 톰스톤(정산됨)이므로 합산에서 제외된다.
+    _oc = data.get("open_buy_costs")
+    if _oc is None:
+        _oc = today.get("open_buy_costs", {})
+    open_costs = sum(v for v in _oc.values() if v > 0)
     realized = sum(t.get("pnl", 0) for t in trades)
 
     lhs = ending + open_costs

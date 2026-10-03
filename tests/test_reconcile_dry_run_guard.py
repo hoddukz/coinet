@@ -147,13 +147,15 @@ class TestDoubleRestoreStillReachable:
         return TradingStats(initial_balance=500_000,
                             data_file=str(tmp_path / "trading_stats.json"))
 
-    def test_A2_기전은_여전히_살아있다(self, tmp_path, monkeypatch):
-        """🔴 A1 수정과 **무관하게** trading_stats 층에서 여전히 재현된다.
+    def test_A2_이중복원이_닫혔다(self, tmp_path, monkeypatch):
+        """✅ A2 수정 확인 (2026-10-03).
 
-        A1은 "reconcile이 호출되는 것"을 막았을 뿐,
-        "reconcile 후 실매도가 오면 이중 복원된다"는 기전 자체는 그대로다.
-        LIVE에서 reconcile이 정당하게 발생한 뒤 경합이 생기면 재현 가능하다.
-        → A2는 별도 수정이 필요하다.
+        이전에는 이 경로가 +100,050원(매수원금+수수료)을 만들어냈다.
+        A1 수정으로는 닫히지 않았고(테스트로 확인), `open_buy_costs`를 날짜 독립으로
+        옮기고 **톰스톤(0)** 을 도입해서야 닫혔다.
+
+        기전: reconcile이 키를 **삭제**하면 record_trade가 "미추적"으로 보고
+             원금을 재계산해 또 복원했다. 이제 0을 남겨 "이미 정산됨"을 알린다.
         """
         stats = self._stats(tmp_path, monkeypatch)
         ENTRY, QTY = 100_000_000, 0.001
@@ -162,14 +164,34 @@ class TestDoubleRestoreStillReachable:
         stats.record_buy("KRW-BTC", COST)
         stats.restore_open_cost("KRW-BTC", fallback_amount=COST)   # reconcile 복원
         stats.record_trade("KRW-BTC", ENTRY, 105_000_000, QTY,
-                           "take_profit", sell_fee=52.5)            # 실매도 → 또 복원
+                           "take_profit", sell_fee=52.5)            # 실매도
 
         ending = stats._get_today_stats()["ending_balance"]
-        normal = 500_000 + 4_947.5   # 정상 청산 시 (골든마스터 S1)
+        normal = 500_000 + 4_947.5   # 정상 청산 (골든마스터 S1)
 
-        assert ending > normal, "A2가 닫혔다면 이 테스트를 갱신해야 한다"
-        assert abs((ending - normal) - 100_050) < 1, \
-            f"이중 복원액이 매수원금+수수료와 달라졌다: {ending - normal:+,.1f}"
+        assert abs(ending - normal) < 1, \
+            f"이중 복원이 재발했다: {ending:,.1f} (정상 {normal:,.1f}, 차이 {ending-normal:+,.1f})"
+        assert stats.open_buy_costs.get("KRW-BTC") == 0.0, "톰스톤이 남아야 한다"
+
+    def test_A2_reconcile_두번불러도_한번만_복원(self, tmp_path, monkeypatch):
+        """reconcile이 중복 호출돼도 멱등해야 한다."""
+        stats = self._stats(tmp_path, monkeypatch)
+        COST = 100_000
+        stats.record_buy("KRW-BTC", COST)
+        first = stats.restore_open_cost("KRW-BTC", fallback_amount=COST)
+        second = stats.restore_open_cost("KRW-BTC", fallback_amount=COST)
+        assert first == COST
+        assert second == 0, "두 번째 복원은 0이어야 한다 (톰스톤)"
+        assert abs(stats._get_today_stats()["ending_balance"] - 500_000) < 1
+
+    def test_A2_톰스톤_위에_재매수_가능(self, tmp_path, monkeypatch):
+        """정산된 심볼을 다시 사면 정상 추적돼야 한다."""
+        stats = self._stats(tmp_path, monkeypatch)
+        stats.record_buy("KRW-BTC", 100_000)
+        stats.restore_open_cost("KRW-BTC", fallback_amount=100_000)
+        stats.record_buy("KRW-BTC", 70_000)          # 톰스톤 위에 재매수
+        assert stats.open_buy_costs["KRW-BTC"] == 70_000, "톰스톤이 누적을 오염시켰다"
+        assert abs(stats._get_today_stats()["ending_balance"] - 430_000) < 1
 
     def test_A2_정상경로는_영향없음(self, tmp_path, monkeypatch):
         """reconcile 없이 바로 매도하면 정상이다 (대조군)."""
@@ -179,3 +201,73 @@ class TestDoubleRestoreStillReachable:
         stats.record_trade("KRW-BTC", ENTRY, 105_000_000, QTY,
                            "take_profit", sell_fee=52.5)
         assert abs(stats._get_today_stats()["ending_balance"] - 504_947.5) < 1
+
+
+# ══════════════════════════════════════════════════════════════
+# A2 마이그레이션 — 구버전 파일에서 과거 잔재를 되살리면 안 된다
+# ══════════════════════════════════════════════════════════════
+class TestMigration:
+    """구버전은 open_buy_costs가 daily_stats[날짜] 안에 있었다.
+
+    자정을 넘기면 소실되고 그 날짜 dict에 화석처럼 남았다.
+    실측(2026-10-03 NAS): 과거분 13건 약 902,864원이 남아 있었고 **전부 이미 청산된** 것.
+    값을 그대로 살리면 다음 매도 때 재복원되어 없는 돈이 생긴다.
+    """
+
+    def _legacy_file(self, tmp_path, legacy_by_date):
+        import json
+        from datetime import date
+        daily = {}
+        for d, costs in legacy_by_date.items():
+            daily[d] = {
+                "date": d, "starting_balance": 500_000, "ending_balance": 500_000,
+                "total_pnl": 0, "total_pnl_pct": 0, "trade_count": 0,
+                "wins": 0, "losses": 0, "trades": [], "trading_halted": False,
+                "open_buy_costs": costs,
+            }
+        p = tmp_path / "trading_stats.json"
+        p.write_text(json.dumps({"daily_stats": daily, "all_trades": []}),
+                     encoding="utf-8")
+        return str(p)
+
+    def _load(self, path, monkeypatch):
+        monkeypatch.setenv("FEE_RATE", "0.0005")
+        from src.trading_stats import TradingStats
+        return TradingStats(initial_balance=500_000, data_file=path)
+
+    def test_과거날짜_잔재는_톰스톤으로_가져온다(self, tmp_path, monkeypatch):
+        """🔴 값을 살리면 재복원되어 돈이 생긴다. 0으로 가져와야 한다."""
+        p = self._legacy_file(tmp_path, {
+            "2026-05-01": {"KRW-SOL": 250_348.81},
+            "2026-06-15": {"KRW-WLD": 230_583.88},
+        })
+        stats = self._load(p, monkeypatch)
+        assert stats.open_buy_costs == {"KRW-SOL": 0.0, "KRW-WLD": 0.0}, \
+            "과거 잔재를 값 그대로 살렸다 — 다음 매도 때 돈이 생긴다"
+
+    def test_톰스톤이면_매도시_복원하지_않는다(self, tmp_path, monkeypatch):
+        """마이그레이션의 목적 자체를 검증한다."""
+        p = self._legacy_file(tmp_path, {"2026-05-01": {"KRW-SOL": 250_348.81}})
+        stats = self._load(p, monkeypatch)
+        before = stats._get_today_stats()["ending_balance"]
+        stats.record_trade("KRW-SOL", 200_000, 210_000, 1.0,
+                           "take_profit", sell_fee=105)
+        after = stats._get_today_stats()["ending_balance"]
+        pnl = (210_000 - 200_000) * 1.0 - 105
+        assert abs((after - before) - pnl) < 1, \
+            f"원금이 재복원됐다: 변화 {after-before:+,.0f} (pnl만이면 {pnl:+,.0f})"
+
+    def test_당일분은_값을_보존한다(self, tmp_path, monkeypatch):
+        """오늘 산 것은 실제 미청산일 수 있으므로 유지해야 한다."""
+        from datetime import date
+        today = date.today().isoformat()
+        p = self._legacy_file(tmp_path, {today: {"KRW-BTC": 74_395.0}})
+        stats = self._load(p, monkeypatch)
+        assert stats.open_buy_costs == {"KRW-BTC": 74_395.0}, \
+            "당일 미청산 원금을 날렸다 — 매도 시 돈이 증발한다"
+
+    def test_daily_stats에서_제거된다(self, tmp_path, monkeypatch):
+        p = self._legacy_file(tmp_path, {"2026-05-01": {"KRW-SOL": 1000}})
+        stats = self._load(p, monkeypatch)
+        assert all("open_buy_costs" not in d for d in stats.daily_stats.values()), \
+            "구버전 위치가 남아 있으면 두 곳이 진실을 다투게 된다"

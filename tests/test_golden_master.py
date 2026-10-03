@@ -164,7 +164,8 @@ def _ledger_snapshot(stats):
     s = stats._get_today_stats()
     return {
         "ending_balance": s.get("ending_balance", 0),
-        "open_buy_costs": s.get("open_buy_costs", {}),
+        # CLEANUP-R02 A2/R-08: open_buy_costs가 daily_stats → 인스턴스 최상위로 이동
+        "open_buy_costs": dict(stats.open_buy_costs),
         "trade_count": s.get("trade_count", 0),
         "total_pnl": s.get("total_pnl", 0),
         "wins": s.get("wins", 0),
