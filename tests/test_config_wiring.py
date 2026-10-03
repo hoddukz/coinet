@@ -1,0 +1,89 @@
+# Tag: testfile (CLEANUP-R02 — 설정·코드 배선 회귀 방지)
+# Path: /Users/hodduk/Documents/git/coinet/tests/test_config_wiring.py
+
+r"""
+설정·코드 배선 기계 대조 — 회귀 방지
+
+## 배경
+사람이 읽는 감사 4파트(위험 46건 발견)를 했는데도 2026-10-03에 세 종류가 또 터졌다:
+  - `LONG_TRAIL_*`가 읽히기만 하고 안 쓰임     (설정은 있는데 코드가 없음)
+  - `reconcile_all`의 DRY_RUN 가드 비대칭      (두 경로가 다름)
+  - pnl을 여섯 가지 수식으로 계산               (같은 값인데 규칙이 다름)
+
+**셋 다 한 파일을 깊게 읽어선 안 보인다. 나란히 놓고 대조해야 보인다.**
+사람 감사는 깊이가 있었고 넓이가 없었다. 이 테스트가 넓이를 담당한다.
+
+## 기준선 방식
+현재 알려진 결함 수를 기준선으로 두고 **늘어나는 것만** 실패시킨다.
+전부 0으로 요구하면 테스트가 항상 빨간불이 되고, 항상 빨간 신호는 무시된다.
+결함을 고치면 기준선을 내리고 사유를 남긴다.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "scripts"))
+
+from audit_config_wiring import (  # noqa: E402
+    c1_unreferenced, c2_read_but_unused, c3_dry_run_asymmetry,
+    c4_formula_divergence,
+)
+
+# ── 기준선 (2026-10-03 측정) ──────────────────────────────────
+# 내릴 때는 반드시 커밋 메시지에 "무엇을 고쳐서 내렸는지" 남길 것.
+BASE_C1 = 21   # 미참조 설정 (DCA_*/LIMIT_ORDER_*/OPS_WD_*/VOLATILITY_*/SHORT_AI_TP_* 등)
+BASE_C2 = 2    # LONG_TRAIL_ON_PCT, LONG_TRAIL_OFF_PCT
+BASE_C3 = 0    # A1 수정으로 해소됨 — 늘어나면 즉시 실패
+BASE_C4 = 6    # pnl 수식 변종 (X-08)
+
+
+class TestNoNewDeadConfig:
+    def test_C1_미참조_설정이_늘지_않았다(self):
+        found = c1_unreferenced()
+        assert len(found) <= BASE_C1, (
+            f"코드에서 참조되지 않는 설정이 늘었다 ({len(found)} > {BASE_C1}).\n"
+            f"새 설정을 .env에 넣고 코드에 배선하지 않았는지 확인하라.\n{found}"
+        )
+
+    def test_C2_읽고_안쓰는_설정이_늘지_않았다(self):
+        """🔴 LONG_TRAIL 유형 — 설정이 있어 '작동한다'고 오해하게 만든다."""
+        found = c2_read_but_unused()
+        assert len(found) <= BASE_C2, (
+            f"getenv로 읽고 쓰지 않는 설정이 늘었다 ({len(found)} > {BASE_C2}).\n{found}"
+        )
+
+    def test_C2가_실제로_LONG_TRAIL을_잡는다(self):
+        """탐지기 자체의 검증 — 알려진 결함을 못 잡으면 검사가 무의미하다.
+
+        2026-10-03: 간접 참조(지역변수 경유) 때문에 처음엔 못 잡았다.
+        탐지기는 반드시 실제 사례로 시험해야 한다.
+        """
+        envs = {d["env"] for d in c2_read_but_unused()}
+        assert "LONG_TRAIL_ON_PCT" in envs, "검사가 알려진 죽은 배선을 놓친다"
+        assert "LONG_TRAIL_OFF_PCT" in envs
+
+
+class TestNoNewAsymmetry:
+    def test_C3_DRY_RUN_비대칭이_없다(self):
+        """A1 재발 방지 — long/short이 같은 함수에 dry_run을 다르게 넘기면 실패."""
+        found = c3_dry_run_asymmetry()
+        assert len(found) <= BASE_C3, (
+            f"LONG/SHORT의 DRY_RUN 처리가 어긋났다 — A1 유형 재발.\n{found}"
+        )
+
+
+class TestNoNewFormulaVariant:
+    def test_C4_pnl_수식_변종이_늘지_않았다(self):
+        """X-08 — 같은 값을 다른 수식으로 계산하면 화면마다 숫자가 달라진다."""
+        v = c4_formula_divergence()
+        assert len(v) <= BASE_C4, (
+            f"pnl 계산 수식 변종이 늘었다 ({len(v)} > {BASE_C4}).\n"
+            f"pnl은 한 곳에서만 계산해야 한다.\n{list(v)}"
+        )
+
+    def test_C4가_수수료_미반영_수식을_드러낸다(self):
+        """현재 3종은 수수료를 아예 빼지 않는다 — 사실로 고정한다."""
+        v = c4_formula_divergence()
+        no_fee = [e for e in v if "fee" not in e.lower()]
+        assert len(no_fee) >= 1, "수수료 미반영 수식이 사라졌다면 기준선을 갱신하라"
