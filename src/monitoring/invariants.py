@@ -249,14 +249,43 @@ def check_record_consistency(stats_path: str, history_path: str) -> InvariantRes
         "gap_count": gap_cnt, "gap_pnl": gap_pnl,
     }
 
+    # ── 알려진 역사적 괴리(기준선) 보정 ──────────────────────────
+    # 2026-10-03 조사 결과: 두 파일이 **서로 다른 수수료 기준**으로 pnl을 계산한다.
+    #   position_history ← order_executor:327  fees=(entry+exit)*qty*rate (계산값)
+    #   all_trades       ← record_trade(sell_fee=result.fee) (거래소 실제 수수료)
+    # 221/223건에서 매도금액의 정확히 0.050%(=FEE_RATE)만큼 차이가 난다 → 감사 X-08.
+    #
+    # 이 괴리는 **데이터 정정으로 없앨 수 없다** — 코드를 고쳐야 멈춘다(Phase 2 과제).
+    # 그래서 C는 "이미 아는 괴리"를 매번 MAJOR로 재보고하지 않는다.
+    # 대신 **기준선을 넘어 더 벌어지는 것**을 잡는다. 그것이 새 사고의 신호다.
+    #
+    # ⚠️ X-08을 수정하면 이 기준선을 0으로 되돌리고 사유를 남길 것.
+    base_cnt = int(os.getenv("INVARIANT_C_BASELINE_COUNT", "2"))
+    base_pnl = float(os.getenv("INVARIANT_C_BASELINE_PNL", "4250"))
+    drift_cnt = gap_cnt - base_cnt
+    drift_pnl = gap_pnl - base_pnl
+    detail.update({"baseline_count": base_cnt, "baseline_pnl": base_pnl,
+                   "drift_count": drift_cnt, "drift_pnl": drift_pnl})
+
+    summary = (f"all_trades {len(trades)}건 {pnl_ts:+,.0f} vs "
+               f"history {len(real)}건 {pnl_ph:+,.0f}")
+
     if gap_cnt == 0 and abs(gap_pnl) <= TOL_KRW:
         return InvariantResult("C:기록대조", Severity.OK, "통과 (건수·손익 일치)", detail)
 
-    sev = Severity.MAJOR if abs(gap_pnl) > TOL_KRW else Severity.MINOR
+    # 기준선 범위 안이면 알려진 X-08 괴리 → 경고만
+    if drift_cnt == 0 and abs(drift_pnl) <= max(TOL_KRW, abs(base_pnl) * 0.02):
+        return InvariantResult(
+            "C:기록대조", Severity.MINOR,
+            f"알려진 괴리 유지 (X-08 수수료 기준 불일치) "
+            f"건수 {gap_cnt:+d} / 손익 {gap_pnl:+,.0f}원 — 기준선 대비 변동 없음 | {summary}",
+            detail,
+        )
+
     return InvariantResult(
-        "C:기록대조", sev,
-        f"건수 {gap_cnt:+d}건 / 손익 {gap_pnl:+,.0f}원 불일치 "
-        f"(all_trades {len(trades)}건 {pnl_ts:+,.0f} vs history {len(real)}건 {pnl_ph:+,.0f})",
+        "C:기록대조", Severity.MAJOR,
+        f"🚨 기준선을 벗어났다 — 건수 {drift_cnt:+d}건 / 손익 {drift_pnl:+,.0f}원 추가 괴리 "
+        f"(현재 {gap_cnt:+d}건 {gap_pnl:+,.0f}원, 기준선 {base_cnt}건 {base_pnl:,.0f}원) | {summary}",
         detail,
     )
 

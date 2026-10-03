@@ -214,7 +214,10 @@ class TestRecordConsistency:
         assert r.detail["gap_count"] == 2
         assert abs(r.detail["gap_pnl"] - 2_195) < 1
 
-    def test_건수만_다르면_MINOR(self, tmp_path):
+    def test_건수만_다르면_MINOR(self, tmp_path, monkeypatch):
+        """손익은 같고 건수만 다른 경우. 기준선 영향을 배제하고 본다."""
+        monkeypatch.setenv("INVARIANT_C_BASELINE_COUNT", "1")
+        monkeypatch.setenv("INVARIANT_C_BASELINE_PNL", "0")
         trades = [_trade(1_000), _trade(0)]
         records = [self._rec(1_000)]
         r = self._run(str(tmp_path), trades, records)
@@ -240,8 +243,10 @@ class TestEntryPolicy:
         results = check_all(d, d, INITIAL)
         assert entry_allowed(results) is False
 
-    def test_MINOR만으로는_차단하지_않는다(self, tmp_path):
+    def test_MINOR만으로는_차단하지_않는다(self, tmp_path, monkeypatch):
         """파일 부재 같은 경미한 문제로 거래를 멈추면 안 된다."""
+        monkeypatch.setenv("INVARIANT_C_BASELINE_COUNT", "1")
+        monkeypatch.setenv("INVARIANT_C_BASELINE_PNL", "0")
         d = str(tmp_path)
         _write(os.path.join(d, "trading_stats.json"), _stats(INITIAL, {}, [_trade(0)]))
         _write(os.path.join(d, "position_history.json"), {"records": []})
@@ -314,4 +319,68 @@ class TestUnreadableIsNotEmpty:
         _write(os.path.join(d, "position_history.json"), {"records": []})
         results = check_all(d, d, INITIAL)
         assert any(r.severity == Severity.MINOR for r in results)
+        assert entry_allowed(results) is True
+
+
+# ══════════════════════════════════════════════════════════════
+# C 기준선 — 알려진 X-08 괴리는 재보고하지 않고, 더 벌어질 때만 잡는다
+# ══════════════════════════════════════════════════════════════
+class TestRecordBaseline:
+    """2026-10-03: 두 파일이 서로 다른 수수료 기준으로 pnl을 계산한다(X-08).
+
+    221/223건에서 매도금액의 0.050%(=FEE_RATE)만큼 차이. 데이터 정정으로는
+    없앨 수 없고 코드를 고쳐야 멈춘다. 그래서 C는 "이미 아는 괴리"를 매번
+    MAJOR로 울리지 않고 **기준선을 넘는 증가**를 잡는다.
+    항상 켜져 있는 경고는 결국 무시되기 때문이다.
+    """
+
+    def _run(self, tmp, trades, records, monkeypatch, base_cnt=2, base_pnl=4250):
+        monkeypatch.setenv("INVARIANT_C_BASELINE_COUNT", str(base_cnt))
+        monkeypatch.setenv("INVARIANT_C_BASELINE_PNL", str(base_pnl))
+        sp = os.path.join(tmp, "trading_stats.json")
+        hp = os.path.join(tmp, "position_history.json")
+        _write(sp, _stats(INITIAL, {}, trades))
+        _write(hp, {"records": records})
+        return check_record_consistency(sp, hp)
+
+    def _rec(self, pnl):
+        return {"track": "LONG", "symbol": "KRW-BTC", "pnl": pnl,
+                "exit_reason": "take_profit", "quantity": 0.001,
+                "entry_price": 100_000_000, "exit_price": 101_000_000}
+
+    def test_기준선과_같으면_MINOR(self, tmp_path, monkeypatch):
+        """알려진 괴리는 경고까지. 진입을 막지 않는다."""
+        trades = [_trade(1_000), _trade(2_000), _trade(4_250)]
+        records = [self._rec(1_000)]
+        r = self._run(str(tmp_path), trades, records, monkeypatch,
+                      base_cnt=2, base_pnl=6_250)
+        assert r.severity == Severity.MINOR
+        assert "알려진 괴리" in r.message
+        assert r.detail["drift_count"] == 0
+
+    def test_기준선을_넘으면_MAJOR(self, tmp_path, monkeypatch):
+        """🔴 괴리가 더 벌어지면 새 사고다 — 반드시 잡아야 한다."""
+        trades = [_trade(1_000), _trade(2_000), _trade(4_250), _trade(50_000)]
+        records = [self._rec(1_000)]
+        r = self._run(str(tmp_path), trades, records, monkeypatch,
+                      base_cnt=2, base_pnl=6_250)
+        assert r.severity == Severity.MAJOR
+        assert "기준선을 벗어났다" in r.message
+        assert r.detail["drift_count"] == 1
+
+    def test_완전일치면_기준선과_무관하게_OK(self, tmp_path, monkeypatch):
+        r = self._run(str(tmp_path), [_trade(1_000)], [self._rec(1_000)], monkeypatch)
+        assert r.severity == Severity.OK
+
+    def test_기준선_MINOR는_진입을_막지_않는다(self, tmp_path, monkeypatch):
+        d = str(tmp_path)
+        monkeypatch.setenv("INVARIANT_C_BASELINE_COUNT", "2")
+        monkeypatch.setenv("INVARIANT_C_BASELINE_PNL", "6250")
+        _write(os.path.join(d, "trading_stats.json"),
+               _stats(INITIAL + 7_250, {}, [_trade(1_000), _trade(2_000), _trade(4_250)]))
+        _write(os.path.join(d, "position_history.json"), {"records": [self._rec(1_000)]})
+        for f in ("long_position_state.json", "long_positions.json",
+                  "short_position_state.json", "short_positions.json"):
+            _write(os.path.join(d, f), {"positions": []})
+        results = check_all(d, d, INITIAL)
         assert entry_allowed(results) is True
