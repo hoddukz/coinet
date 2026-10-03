@@ -169,3 +169,26 @@ position_manager(레거시) + short/long_position_state(단일) + multi_position
 
 → Phase 2에서 `multi_positions.reconcile_all()` 수정 시 **함께 검토**. 지금 고치지 않는다.
 → 상세: `CLEANUP-R02-MASTER.md` §4-1-2 전수 조사표
+
+## 2026-10-03 추가 (Phase 2 수행 중)
+
+### ✅ 기재 정정 — 가드레일 fail-open은 이미 수정됨
+백로그 §4가 `short_track.py:634` 가드레일 fail-open을 미수정으로 기재했으나,
+**2026-07-17 `f240fd2`에서 이미 fail-closed로 수정됐다.**
+```python
+except Exception as e:
+    # 북극성 1순위(하방 방어): 안전장치 상태를 모르면 진입하지 않는다 (fail-closed)
+    return False, 0, f"guardrail_error_failclosed: {e}"
+```
+추세필터(L624-627)도 동일하게 fail-closed. → 해당 항목 종료.
+
+### 🟡 신규 — LONG 쪽 `except: pass` 2건 (저위험, 현재 미발현)
+전수 조사에서 발견. 둘 다 시간 파싱 실패 시 조용히 넘어간다.
+
+| 위치 | 내용 | 영향 | 발현 조건 |
+|---|---|---|---|
+| `long_track.py:708` | DCA 중단 조건(7일 내 +3% 반등 실패) 판정을 건너뜀 → **DCA가 계속된다** | 하방방어 우회 | `LONG_DCA_ENABLED=true` (현재 false) |
+| `long_track.py:819` | `hold_minutes=0`으로 처리 → **시간 기반 청산 판정이 안 걸린다** | 타임아웃 미발동 | `entry_time` 파싱 실패 (ISO 포맷이라 드묾) |
+
+둘 다 **fail-open 성격**이다(실패 시 보수적으로 막지 않고 통과). 가드레일과 반대 방향.
+→ DCA 활성화 전에 708은 반드시 처리. 819는 Phase 3에서 시간 계산 단일화 시 함께.
