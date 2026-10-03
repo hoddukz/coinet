@@ -141,6 +141,12 @@ class LongTrackStrategy:
         self.tp1_sell_ratio = self._parse_float(os.getenv("LONG_TP1_SELL_RATIO", "0.3"), 0.3)
         self.tp2_sell_ratio = self._parse_float(os.getenv("LONG_TP2_SELL_RATIO", "0.3"), 0.3)
         self.tp3_trail_off_pct = self._parse_float(os.getenv("LONG_TP3_TRAIL_OFF_PCT", "0.05"), 0.05)
+        # 2026-10-03: TP3 트레일링 활성화를 **수익률 기반**으로 추가.
+        # 기존에는 RSI>=70일 때만 활성화돼, RSI가 70에 닿지 않으면 보호가 없었다.
+        # 실제 사고: ETH가 고점 +12.72% → +8.98%로 흘러내렸는데 TP3 미활성.
+        # (TP1 +10%는 발동해 30% 확정, 나머지 70%가 무방비)
+        # RSI 조건은 OR로 유지해 기존 동작을 깨지 않는다.
+        self.tp3_arm_pct = self._parse_float(os.getenv("LONG_TP3_ARM_PCT", "0.10"), 0.10)
         self.tp3_max_wait_days = int(self._parse_float(os.getenv("LONG_TP3_MAX_WAIT_DAYS", "7"), 7))
 
         # P1-535 호환: LONG_TAKE_PROFIT_RATE → LONG_TP_PCT 로 통합
@@ -904,8 +910,20 @@ class LongTrackStrategy:
                 partial_sell_pct=self.tp2_sell_ratio,
             )
 
-        # 5. TP3 (RSI ≥ 70 → trailing arm → 고점 -5% → 잔여 전량)
-        if tp_stage >= 2:
+        # 5. TP3 트레일링 (고점 -5% → 잔여 전량)
+        #
+        # 2026-10-03 변경: 진입 조건을 `tp_stage >= 2` → `>= 1`로 완화.
+        #
+        # 기존에는 TP2(+20%)가 발동한 뒤에만 트레일링이 작동했다.
+        # 그래서 **TP1(+10%)과 TP2(+20%) 사이 구간에 보호가 전혀 없었다** —
+        # SL(-5%)까지 떨어져야 나오므로 고점에서 최대 17.7%p를 반납할 수 있다.
+        #
+        # 실제 사고: KRW-ETH가 tp_stage=1 상태로 고점 +12.72% → +8.98%로 흘러내렸다.
+        # TP2 미발동이라 TP3 블록에 진입조차 하지 못했다.
+        #
+        # 완화해도 TP2를 건너뛰지 않는다 — TP2 판정(위 4번)이 이 블록보다 먼저다.
+        # tp_stage=1이면 tp_history에 stage2 항목이 없어 TP2-타임아웃 분기는 자연히 스킵된다.
+        if tp_stage >= 1:
             if not tp3_trailing_armed:
                 tp_history = state.get("tp_history", [])
                 tp2_entry = next((h for h in tp_history if h.get("stage") == 2), None)
@@ -938,13 +956,26 @@ class LongTrackStrategy:
                 print(f"[LONG_EXIT][WARN] TP3 RSI fetch failed — trailing arm deferred")
 
             # TP3 trailing 활성화
-            if not tp3_trailing_armed and rsi_1d is not None and rsi_1d >= 70:
+            # 두 경로 중 하나라도 충족하면 활성화한다 (OR):
+            #   (a) RSI >= 70            — 기존 조건. 과열 구간에서 고점 추적 시작
+            #   (b) 고점 수익률 >= 10%   — 2026-10-03 추가. RSI와 무관하게 수익을 지킨다
+            # (b)가 없으면 RSI가 70에 닿지 않는 동안 보호가 전혀 없다 (ETH 사고).
+            # 고점 수익률 — 스코프에 있는 highest_price로 계산한다.
+            # (state의 max_profit_pct는 이 함수 스코프에 없다. 가져오면 NameError)
+            _peak_pct = profit_pct
+            if effective_price > 0 and highest_price > 0:
+                _peak_pct = max(profit_pct, (highest_price - effective_price) / effective_price)
+            _arm_by_rsi = rsi_1d is not None and rsi_1d >= 70
+            _arm_by_profit = self.tp3_arm_pct > 0 and _peak_pct >= self.tp3_arm_pct
+            if not tp3_trailing_armed and (_arm_by_rsi or _arm_by_profit):
                 initial_tp3_high = max(current_price, highest_price)
                 long_position_state.set_tp3_trailing_armed(True)
                 long_position_state.update_tp3_highest(initial_tp3_high)
                 tp3_trailing_armed = True
                 tp3_highest = initial_tp3_high
-                print(f"[LONG_EXIT] TP3 trailing ARMED: RSI={rsi_1d:.1f}≥70, high={initial_tp3_high:,.0f}")
+                _why = (f"RSI={rsi_1d:.1f}≥70" if _arm_by_rsi
+                        else f"peak={_peak_pct*100:+.2f}%≥{self.tp3_arm_pct*100:.0f}%")
+                print(f"[LONG_EXIT] TP3 trailing ARMED: {_why}, high={initial_tp3_high:,.0f}")
 
             # TP3 고점 추적 + 이탈 체크
             if tp3_trailing_armed:
