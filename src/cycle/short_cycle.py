@@ -162,6 +162,7 @@ def run(ctx: CycleContext) -> TrackResult:
                     holdings=holdings,
                     get_recent_sell_price_func=ctx.trader.get_recent_sell_price,
                     trading_stats=ctx.trading_stats,
+                    dry_run=ctx.dry_run,  # CLEANUP-R02 A1 (현재는 else 안이라 무해하나 명시)
                 )
                 for pos_id, result in multi_results.items():
                     if result == "CLEARED":
