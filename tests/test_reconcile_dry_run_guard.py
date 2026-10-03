@@ -128,3 +128,54 @@ class TestCallSites:
         assert "dry_run" in block, \
             "short_cycle이 dry_run을 전달하지 않는다 (현재는 else 안이라 무해하나, " \
             "들여쓰기가 바뀌면 같은 버그가 된다)"
+
+
+# ══════════════════════════════════════════════════════════════
+# A2 — 이중 복원이 A1 수정으로 닫혔는가
+# ══════════════════════════════════════════════════════════════
+class TestDoubleRestoreStillReachable:
+    """A1을 고쳤으니 A2도 사라졌는가? **추측하지 말고 확인한다.**
+
+    A2 기전: reconcile이 open_buy_costs를 비운 뒤, 포지션이 다른 계통에 살아남아
+             실제 매도까지 가면 record_trade가 fallback으로 원금을 재계산해
+             같은 돈을 두 번 복원한다.
+    """
+
+    def _stats(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("FEE_RATE", "0.0005")
+        from src.trading_stats import TradingStats
+        return TradingStats(initial_balance=500_000,
+                            data_file=str(tmp_path / "trading_stats.json"))
+
+    def test_A2_기전은_여전히_살아있다(self, tmp_path, monkeypatch):
+        """🔴 A1 수정과 **무관하게** trading_stats 층에서 여전히 재현된다.
+
+        A1은 "reconcile이 호출되는 것"을 막았을 뿐,
+        "reconcile 후 실매도가 오면 이중 복원된다"는 기전 자체는 그대로다.
+        LIVE에서 reconcile이 정당하게 발생한 뒤 경합이 생기면 재현 가능하다.
+        → A2는 별도 수정이 필요하다.
+        """
+        stats = self._stats(tmp_path, monkeypatch)
+        ENTRY, QTY = 100_000_000, 0.001
+        COST = ENTRY * QTY
+
+        stats.record_buy("KRW-BTC", COST)
+        stats.restore_open_cost("KRW-BTC", fallback_amount=COST)   # reconcile 복원
+        stats.record_trade("KRW-BTC", ENTRY, 105_000_000, QTY,
+                           "take_profit", sell_fee=52.5)            # 실매도 → 또 복원
+
+        ending = stats._get_today_stats()["ending_balance"]
+        normal = 500_000 + 4_947.5   # 정상 청산 시 (골든마스터 S1)
+
+        assert ending > normal, "A2가 닫혔다면 이 테스트를 갱신해야 한다"
+        assert abs((ending - normal) - 100_050) < 1, \
+            f"이중 복원액이 매수원금+수수료와 달라졌다: {ending - normal:+,.1f}"
+
+    def test_A2_정상경로는_영향없음(self, tmp_path, monkeypatch):
+        """reconcile 없이 바로 매도하면 정상이다 (대조군)."""
+        stats = self._stats(tmp_path, monkeypatch)
+        ENTRY, QTY = 100_000_000, 0.001
+        stats.record_buy("KRW-BTC", ENTRY * QTY)
+        stats.record_trade("KRW-BTC", ENTRY, 105_000_000, QTY,
+                           "take_profit", sell_fee=52.5)
+        assert abs(stats._get_today_stats()["ending_balance"] - 504_947.5) < 1
