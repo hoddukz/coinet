@@ -388,6 +388,7 @@ class MultiPositionManager:
         get_recent_sell_price_func=None,
         tolerance_pct: float = 0.01,
         trading_stats=None,
+        dry_run: bool = False,
     ) -> Dict[str, str]:
         """
         P1-619: 모든 포지션에 대해 잔고 정합성 체크
@@ -398,15 +399,32 @@ class MultiPositionManager:
             tolerance_pct: 수량 오차 허용 범위
             trading_stats: fix/ledger-reconcile - 제공 시 CLEARED 처리에서
                             매수 원금(open_buy_costs)을 ending_balance로 복원
+            dry_run: CLEANUP-R02 A1 — True면 정합성 체크를 건너뛴다.
+                     DRY_RUN에는 대조할 실제 거래소 잔고가 없다.
 
         Returns:
-            dict: {position_id: result} - KEEP, CLEARED, FIXED
+            dict: {position_id: result} - KEEP, CLEARED, FIXED, SKIPPED
         """
         results = {}
         positions = self.get_open_positions()
 
         if not positions:
             return results
+
+        # CLEANUP-R02 A1 (2026-10-03): DRY_RUN 가드.
+        #
+        # DRY_RUN에서 trader.get_holdings()는 **항상 {}** 를 반환한다(trader.py:1019-1020).
+        # 그 빈 dict를 "외부에서 매도됨"으로 해석하면 포지션이 매 사이클 CLEARED 된다.
+        # 실제로 long_cycle.py의 호출이 `if ctx.dry_run/else` 블록 밖에 있어
+        # 2026-04~10 내내 LONG 멀티 포지션이 매일 소멸했고, reconcile 복원 + 단일 계통의
+        # 실제 매도가 겹쳐 장부에 돈이 생성됐다(21일간 +22,287원).
+        #
+        # 가드를 호출부가 아니라 **이 함수 안에** 둔다. 호출부 들여쓰기에 의존하면
+        # 같은 실수가 반복된다. (short_cycle은 우연히 else 안에 있어 무사했다)
+        if dry_run:
+            print(f"{self.log_prefix} reconcile SKIPPED reason=dry_run "
+                  f"(거래소 잔고 없음, {len(positions)}건 보존)")
+            return {pos.id: "SKIPPED" for pos in positions}
 
         for pos in positions:
             symbol = pos.symbol

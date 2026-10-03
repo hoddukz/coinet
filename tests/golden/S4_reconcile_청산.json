@@ -1,0 +1,12 @@
+{
+  "all_trades_count": 0,
+  "ending_balance": 500000.0,
+  "losses": 0,
+  "open_buy_costs": {
+    "KRW-BTC": 0.0
+  },
+  "restored_amount": 100000.0,
+  "total_pnl": 0,
+  "trade_count": 0,
+  "wins": 0
+}

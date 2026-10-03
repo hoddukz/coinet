@@ -85,6 +85,11 @@ class TradingStats:
         self.all_trades: List[TradeRecord] = []
         # P1-575: SHORT 일일 통계
         self.short_daily_stats: dict = {}  # date_str -> ShortStats
+        # CLEANUP-R02 A2/R-08: 미청산 매수원금 추적. **날짜 독립**이어야 한다.
+        # 과거에는 daily_stats[날짜] 안에 있어서 자정을 넘기면 소실됐고,
+        # record_trade가 fallback으로 원금을 재계산해 돈을 만들었다(+100,050원 재현).
+        # 값 0은 **톰스톤** = "이미 정산됨, 더 복원하지 말 것".
+        self.open_buy_costs: dict = {}  # symbol -> 미청산 원금(수수료 포함)
         self._load_data()
 
     def _load_data(self):
@@ -103,6 +108,36 @@ class TradingStats:
                         TradeRecord(**t) for t in data.get("all_trades", [])
                     ]
 
+                    # CLEANUP-R02 A2/R-08: open_buy_costs 로드 + 구버전 마이그레이션
+                    #
+                    # 🔴 주의: 과거 날짜의 잔재를 **값 그대로 살리면 안 된다.**
+                    # 구버전은 open_buy_costs가 daily_stats[날짜] 안에 있어 자정을 넘기면
+                    # 소실됐고, 그 날짜 dict에 화석처럼 남았다. 실측 결과 과거분 13건
+                    # 약 902,864원이 남아 있었는데 전부 **이미 청산된** 포지션이다.
+                    # 값을 살리면 다음 매도 때 재복원되어 없는 돈이 생긴다.
+                    #   → 과거 날짜분은 **톰스톤(0)** 으로 가져온다 ("정산됨, 복원 금지")
+                    #   → 오늘 날짜분만 값을 유지한다 (실제 미청산일 수 있음)
+                    self.open_buy_costs = dict(data.get("open_buy_costs", {}))
+                    _today = self._get_today()
+                    _kept, _tombstoned = 0, 0
+                    for _date, _ds in self.daily_stats.items():
+                        _legacy = _ds.pop("open_buy_costs", None)
+                        if not _legacy:
+                            continue
+                        for _sym, _amt in _legacy.items():
+                            if _amt <= 0:
+                                continue
+                            if _date == _today:
+                                self.open_buy_costs[_sym] = \
+                                    max(0, self.open_buy_costs.get(_sym, 0)) + _amt
+                                _kept += 1
+                            else:
+                                self.open_buy_costs.setdefault(_sym, 0.0)
+                                _tombstoned += 1
+                    if _kept or _tombstoned:
+                        print(f"[TradingStats] open_buy_costs 마이그레이션 — "
+                              f"당일분 {_kept}건 보존 / 과거분 {_tombstoned}건 톰스톤 처리")
+
                 print(f"[TradingStats] {len(self.all_trades)}개 거래 기록 로드됨")
             except Exception as e:
                 print(f"[TradingStats] 데이터 로드 실패: {e}")
@@ -114,6 +149,8 @@ class TradingStats:
             data = {
                 "daily_stats": self.daily_stats,
                 "all_trades": [asdict(t) for t in self.all_trades],
+                # CLEANUP-R02 A2/R-08: 날짜 독립 추적
+                "open_buy_costs": self.open_buy_costs,
             }
             with open(self.data_file, 'w') as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
@@ -233,22 +270,44 @@ class TradingStats:
         stats["total_pnl"] += pnl
         stats["total_pnl_pct"] = stats["total_pnl"] / stats["starting_balance"]
         # 매수 시 차감했던 원금(수수료 포함) 복원 + PnL 반영
-        open_costs = stats.get("open_buy_costs", {})
+        #
+        # CLEANUP-R02 A2 (2026-10-03): 추적된 금액만 복원한다.
+        # 과거에는 키가 없으면 `open_costs.pop(symbol, restore)`로 **원금을 재계산**해
+        # 복원했다. reconcile이 이미 복원한 뒤라면 같은 돈을 두 번 복원하게 되어
+        # 장부에 돈이 생겼다(실측 21일간 +22,287원 / 재현 +100,050원).
+        #
+        # 이제 open_buy_costs는 날짜 독립이고, 값 0은 "이미 정산됨"(톰스톤)이다.
+        # 키가 아예 없는 경우만 레거시 포지션으로 보고 재계산을 허용한다.
+        open_costs = self.open_buy_costs
         fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
         restore = entry_price * quantity * (1 + fee_rate)  # 이번에 판 수량만큼의 원금(수수료 포함)
 
+        tracked = open_costs.get(symbol)  # None=미추적(레거시) / 0=정산됨 / >0=추적중
+
         if partial:
-            # fix/partial-tp-and-rule-gate: 부분 청산은 판 수량 비례분만 복원하고
-            # 나머지 미청산 원금은 open_buy_costs에 남겨둔다 (이중/과대 복원 방지)
-            if symbol in open_costs:
-                remaining = open_costs[symbol] - restore
-                if remaining > 1e-6:
-                    open_costs[symbol] = remaining
-                else:
-                    open_costs.pop(symbol, None)
-            stats["ending_balance"] += restore + pnl
+            # 부분 청산: 판 수량 비례분만 복원하고 나머지는 남겨둔다
+            if tracked is None:
+                restored = restore  # 레거시 폴백
+                print(f"[TradingStats][WARN] open_buy_costs 미추적 partial: {symbol} "
+                      f"재계산 {restored:,.0f}원 복원 (마이그레이션 이전 포지션)")
+            elif tracked <= 0:
+                restored = 0.0      # 톰스톤 — 이미 정산됨
+                print(f"[TradingStats] {symbol} 이미 정산됨(톰스톤) → 원금 복원 생략")
+            else:
+                restored = min(restore, tracked)
+                remaining = tracked - restored
+                open_costs[symbol] = remaining if remaining > 1e-6 else 0.0
+            stats["ending_balance"] += restored + pnl
         else:
-            buy_cost = open_costs.pop(symbol, restore)
+            if tracked is None:
+                buy_cost = restore  # 레거시 폴백
+                print(f"[TradingStats][WARN] open_buy_costs 미추적: {symbol} "
+                      f"재계산 {buy_cost:,.0f}원 복원 (마이그레이션 이전 포지션)")
+            else:
+                buy_cost = max(0.0, tracked)   # 톰스톤(0)이면 0
+                if tracked <= 0:
+                    print(f"[TradingStats] {symbol} 이미 정산됨(톰스톤) → 원금 복원 생략")
+            open_costs[symbol] = 0.0  # 전량 청산 → 톰스톤
             stats["ending_balance"] += buy_cost + pnl
 
         stats["trades"].append(asdict(trade))
@@ -280,18 +339,24 @@ class TradingStats:
             float: 실제로 복원된 금액 (복원 없으면 0)
         """
         stats = self._get_today_stats()
-        open_costs = stats.get("open_buy_costs", {})
-        restore_amount = open_costs.pop(symbol, 0)
+        open_costs = self.open_buy_costs
+        tracked = open_costs.get(symbol)  # None=미추적 / 0=이미 정산 / >0=추적중
 
-        if restore_amount <= 0:
-            restore_amount = fallback_amount
+        # CLEANUP-R02 A2: 이미 정산된(톰스톤) 심볼을 다시 복원하지 않는다.
+        if tracked is not None and tracked <= 0:
+            print(f"[TradingStats] reconcile 복원 생략: {symbol} 이미 정산됨(톰스톤)")
+            return 0
 
+        restore_amount = tracked if tracked else fallback_amount
         if restore_amount <= 0:
             return 0
 
+        # 🔴 키를 지우지 않고 **톰스톤(0)** 을 남긴다.
+        #    지우면 이후 record_trade가 "미추적"으로 보고 원금을 재계산해 이중 복원된다.
+        open_costs[symbol] = 0.0
         stats["ending_balance"] += restore_amount
         self._save_data()
-        print(f"[TradingStats] reconcile 복원: {symbol} +{restore_amount:,.0f}원")
+        print(f"[TradingStats] reconcile 복원: {symbol} +{restore_amount:,.0f}원 (톰스톤 기록)")
         return restore_amount
 
     def record_buy(self, symbol: str, amount: float):
@@ -303,13 +368,11 @@ class TradingStats:
         """
         stats = self._get_today_stats()
         stats["ending_balance"] -= amount
-        # 미청산 매수 원금 추적 (매도 시 복원용)
-        if "open_buy_costs" not in stats:
-            stats["open_buy_costs"] = {}
-        existing = stats["open_buy_costs"].get(symbol, 0)
+        # 미청산 매수 원금 추적 (매도 시 복원용) — CLEANUP-R02: 날짜 독립
+        existing = self.open_buy_costs.get(symbol, 0)
         if existing > 0:
             print(f"[TradingStats][WARN] open_buy_costs 누적: {symbol} 기존={existing:,.0f} +{amount:,.0f} (DCA 정상 또는 크로스트랙 주의)")
-        stats["open_buy_costs"][symbol] = existing + amount
+        self.open_buy_costs[symbol] = max(0, existing) + amount  # 톰스톤(0) 위에 새로 쌓기
         self._save_data()
         print(f"[TradingStats] 매수 기록: {symbol} -{amount:,.0f}원 (잔고: {stats['ending_balance']:,.0f}원)")
 
