@@ -61,13 +61,31 @@
 | 사유 | 상태 |
 |---|---|
 | 🔴 **`take_profit_2`** | **5개월간 0건.** TP2(+20%)에 도달한 적 없음 |
-| 🔴 `breakeven_stop` | `tp_stage>=2` 안에 있어 **TP2 없이는 도달 불가** (TP3와 동일 문제, 미수정) |
+| ⚪ `breakeven_stop` | **조사 완료 — 수정 불필요.** TP3의 백업이었고 TP3 수정으로 역할이 소멸했다 (아래) |
 | 🟡 `max_hold_timeout` | 오늘 활성화(이전 OFF) — 앞으로 발동 예상 |
 | 🟡 `signal` / `symbol_switch` / `none` (SHORT) | **미확인 — 조사 필요** |
 | ⚪ `force_exit_test` / `test_force_exit` / `manual` | 테스트·수동용. 0건 정상 |
 
 **LONG 보호의 절반이 "TP2 도달"을 전제하는데 TP2가 발동한 적이 없다.**
 오늘 TP3는 `tp_stage>=1`로 완화했으나 `breakeven_stop`은 그대로다.
+
+### `breakeven_stop` 조사 결과 (2026-10-05, 수정 불필요)
+
+```python
+if tp_stage >= 2 and not tp3_trailing_armed and profit_pct <= 0:
+```
+- **과거 0건 이유**: TP2(+20%)에 도달한 적이 없어 1번 조건 미충족
+- **오늘 수정 후**: TP2가 발동하면 고점 ≥20%이므로 **TP3가 즉시 활성화** →
+  2번 조건(`not armed`)이 False → **영구 불가**
+- **그런데 문제가 아니다**: 이 규칙의 목적이 "TP3가 활성화되지 못했을 때의 안전망"
+  (RSI가 70에 안 닿는 경우)이었고, TP3를 고점 기준으로 바꿔 그 공백이 사라졌다
+- **보호 수준 비교**: `breakeven_stop` 0% 이하 청산 vs TP3 고점−5% 청산 → **TP3가 더 타이트**
+
+⚠️ 혼동 주의: 이력의 `breakeven` 12건은 **SHORT 것**이다 (`short_track` BREAKEVEN="breakeven").
+LONG은 `"breakeven_stop"` — 다른 값이다.
+
+> **C5의 "0건"이 버그가 아닌 첫 사례.** 코드 주석에 적은 *"0건은 검증 안 됨이지
+> 버그가 아니다"* 가 실제로 맞았다. 0건을 보고 바로 고치려 들면 안 된다.
 
 ### ⚠️ 감사 46건은 "위험"이 아니라 "가설"이다
 확인한 6건 중 **2건이 오탐/낡음**이었다 (V-R01 오탐, 가드레일 fail-open은 7/17 수정됨).
