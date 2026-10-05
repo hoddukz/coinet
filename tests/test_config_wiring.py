@@ -149,3 +149,42 @@ class TestNeverExecuted:
     def test_이력파일이_없으면_에러를_보고한다(self, tmp_path):
         r = c5_never_executed(str(tmp_path / "없음.json"))
         assert "error" in r, "파일 부재를 조용히 넘기면 '전부 0건'으로 오판한다"
+
+    def test_기록_누락을_실행안됨으로_오판하지_않는다(self, tmp_path):
+        """🔴 C5의 실제 결함이었다 (2026-10-05).
+
+        처음엔 position_history만 봐서 `take_profit_2`를 0건으로 보고했고,
+        "5개월간 TP2 미도달"이라 결론냈다. 그런데 all_trades에는 2026-08-20에
+        발동 기록이 있었다 — 부분익절 히스토리 누락 버그(8/23 수정) 때문에
+        history에만 안 남았던 것이다.
+        → 두 기록을 모두 봐야 한다.
+        """
+        import json
+        h = tmp_path / "h.json"
+        t = tmp_path / "t.json"
+        h.write_text(json.dumps({"records": [{"exit_reason": "take_profit_3"}]}),
+                     encoding="utf-8")
+        t.write_text(json.dumps({"all_trades": [
+            {"exit_reason": "take_profit_1"},
+            {"exit_reason": "take_profit_2"},   # history엔 없다
+            {"exit_reason": "take_profit_3"},
+        ]}), encoding="utf-8")
+        r = c5_never_executed(str(h), str(t))
+        assert "take_profit_2" not in r["never"], \
+            "all_trades에 있는데 '실행 안 됨'으로 오판했다"
+
+    def test_한쪽에만_기록된_것을_드러낸다(self, tmp_path):
+        """sources 필드가 기록 누락을 직접 가리킨다 — 불변식 C를 사유별로 분해한 것."""
+        import json
+        h = tmp_path / "h.json"
+        t = tmp_path / "t.json"
+        h.write_text(json.dumps({"records": [{"exit_reason": "stop_loss"}]}),
+                     encoding="utf-8")
+        t.write_text(json.dumps({"all_trades": [
+            {"exit_reason": "stop_loss"},
+            {"exit_reason": "take_profit_2"},
+        ]}), encoding="utf-8")
+        r = c5_never_executed(str(h), str(t))
+        assert r["sources"]["take_profit_2"] == ["all_trades"], \
+            "한쪽에만 있는 것을 구분하지 못한다"
+        assert sorted(r["sources"]["stop_loss"]) == ["all_trades", "history"]

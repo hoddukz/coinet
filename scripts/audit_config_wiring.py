@@ -279,10 +279,18 @@ def _exit_reason_catalog():
     return out
 
 
-def c5_never_executed(history_path=None):
-    """정의된 청산 사유 중 이력에 한 번도 없는 것을 보고한다.
+def c5_never_executed(history_path=None, stats_path=None):
+    """정의된 청산 사유 중 **어느 기록에도** 한 번도 없는 것을 보고한다.
 
-    Returns: {"catalog": N, "observed": {...}, "never": [...]}
+    🔴 2026-10-05 수정: 처음엔 `position_history`만 봤는데, **기록 누락을
+       "실행 안 됨"으로 오판**했다.
+       실제: `take_profit_2`가 0건으로 나와 "TP2 미도달"이라 보고했으나,
+             `all_trades`에는 2026-08-20에 발동 기록이 있었다.
+             부분익절 히스토리 누락 버그(2026-08-23 `a9eabba`에서 수정)로
+             `position_history`에만 안 남았던 것이다.
+    → **두 기록을 모두 본다.** 한쪽에라도 있으면 "실행됨"이다.
+
+    Returns: {"catalog": N, "observed": {...}, "never": [...], "sources": {...}}
     """
     catalog = _exit_reason_catalog()
     paths = [history_path] if history_path else [
@@ -302,21 +310,35 @@ def c5_never_executed(history_path=None):
         return {"catalog": len(catalog), "observed": {}, "never": [],
                 "error": "position_history.json을 찾을 수 없다 — NAS 데이터로 돌릴 것"}
 
-    observed = {}
-    for r in records:
-        if not isinstance(r, dict):
-            continue
-        reason = str(r.get("exit_reason", ""))
-        for prefix in ("closed_", "reconcile_", "recovered_closing_"):
-            if reason.startswith(prefix):
-                reason = reason[len(prefix):]
-        base = reason.split(" ")[0]  # "take_profit (10.45% >= ...)" 같은 꼬리 제거
-        if base:
-            observed[base] = observed.get(base, 0) + 1
+    def _tally(rows, into, label):
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            reason = str(r.get("exit_reason", ""))
+            for prefix in ("closed_", "reconcile_", "recovered_closing_"):
+                if reason.startswith(prefix):
+                    reason = reason[len(prefix):]
+            base = reason.split(" ")[0]  # "take_profit (10.45% >= ...)" 꼬리 제거
+            if base:
+                into[base] = into.get(base, 0) + 1
+                sources.setdefault(base, set()).add(label)
+
+    observed, sources = {}, {}
+    _tally(records, observed, "history")
+
+    # all_trades도 함께 — history 기록 누락을 "실행 안 됨"으로 오판하지 않기 위해
+    sp = stats_path or os.path.join(ROOT, "archive", "db", "trading_stats.json")
+    if os.path.exists(sp):
+        try:
+            _tally(json.load(open(sp, encoding="utf-8")).get("all_trades", []),
+                   observed, "all_trades")
+        except (OSError, json.JSONDecodeError):
+            pass
 
     never = sorted(k for k in catalog if observed.get(k, 0) == 0)
-    return {"catalog": len(catalog), "observed": observed,
-            "never": never, "defs": catalog}
+    return {"catalog": len(catalog), "observed": observed, "never": never,
+            "defs": catalog,
+            "sources": {k: sorted(v) for k, v in sources.items()}}
 
 
 def main():
