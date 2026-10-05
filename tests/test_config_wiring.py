@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
 
 from audit_config_wiring import (  # noqa: E402
     c1_unreferenced, c2_read_but_unused, c3_dry_run_asymmetry,
-    c4_formula_divergence,
+    c4_formula_divergence, c5_never_executed,
 )
 
 # ── 기준선 (2026-10-03 측정) ──────────────────────────────────
@@ -96,3 +96,56 @@ class TestNoNewFormulaVariant:
         v = c4_formula_divergence()
         assert len(v) == 1 and "compute_pnl" in next(iter(v)), \
             f"pnl 계산이 한 곳으로 모이지 않았다: {list(v)}"
+
+
+# ══════════════════════════════════════════════════════════════
+# C5 — 실행 흔적 0건 ("있지만 안 도는 코드")
+# ══════════════════════════════════════════════════════════════
+class TestNeverExecuted:
+    """C1~C4는 코드·설정만 본다. C5는 **실행 흔적**을 본다.
+
+    2026-10-05에 터진 세 문제(LONG_TRAIL / TP3 tp_stage>=2 / X-02 HALT)는
+    문법적으로 멀쩡하지만 실행되지 않는 코드였다. 읽어서는 안 보인다.
+
+    실측(NAS, 2026-10-05): 정의된 청산 사유 18종 중 **9종이 0건**.
+    특히 `take_profit_2`가 5개월간 0건 — LONG 보호의 절반(breakeven_stop, TP3)이
+    TP2 도달을 전제하는데 TP2가 발동한 적이 없다. 집계가 1초에 찾았다.
+    """
+
+    def test_청산사유_카탈로그를_수집한다(self):
+        r = c5_never_executed()
+        assert r["catalog"] >= 15, f"enum 수집이 너무 적다: {r['catalog']}종"
+
+    def test_0건_판정은_버그판정이_아니다(self):
+        """🔴 '0건'은 '검증 안 됨'이다. 발생 조건이 아직 안 온 것과
+        도달 불가를 집계만으로 구분할 수 없으므로 판정하지 않고 보고만 한다."""
+        src = open("scripts/audit_config_wiring.py", encoding="utf-8").read()
+        assert "검증 안 됨" in src, "0건의 의미를 코드에 명시해야 한다"
+
+    def test_유령_접두사를_제외한다(self, tmp_path):
+        """closed_ / reconcile_ / recovered_closing_ 접두사를 벗겨서 집계한다."""
+        import json
+        p = tmp_path / "h.json"
+        p.write_text(json.dumps({"records": [
+            {"exit_reason": "closed_stop_loss"},
+            {"exit_reason": "reconcile_cleared"},
+            {"exit_reason": "stop_loss"},
+        ]}), encoding="utf-8")
+        r = c5_never_executed(str(p))
+        assert r["observed"].get("stop_loss") == 2, \
+            f"접두사를 벗기지 못했다: {r['observed']}"
+
+    def test_꼬리설명을_제외한다(self, tmp_path):
+        """'take_profit (10.45% >= +10.0%)' 형태를 take_profit으로 집계한다."""
+        import json
+        p = tmp_path / "h.json"
+        p.write_text(json.dumps({"records": [
+            {"exit_reason": "take_profit (10.45% >= +10.0%)"},
+            {"exit_reason": "take_profit"},
+        ]}), encoding="utf-8")
+        r = c5_never_executed(str(p))
+        assert r["observed"].get("take_profit") == 2
+
+    def test_이력파일이_없으면_에러를_보고한다(self, tmp_path):
+        r = c5_never_executed(str(tmp_path / "없음.json"))
+        assert "error" in r, "파일 부재를 조용히 넘기면 '전부 0건'으로 오판한다"

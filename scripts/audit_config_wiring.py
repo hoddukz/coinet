@@ -24,6 +24,7 @@ r"""
   C2  `os.getenv()`로 **읽었는데 그 값을 쓰지 않는** 설정  ← LONG_TRAIL을 잡는다
   C3  LONG/SHORT 같은 기능의 **DRY_RUN 분기 비대칭**       ← A1을 잡는다
   C4  같은 값을 계산하는 지점의 **수식 불일치**            ← X-08을 잡는다
+  C5  코드에 있으나 **한 번도 실행된 적 없는 분기**        ← X-02 / LONG_TRAIL을 잡는다
 
 사용:
   venv/bin/python scripts/audit_config_wiring.py          # 전체 보고
@@ -232,6 +233,92 @@ def c4_formula_divergence():
     return variants
 
 
+
+# ──────────────────────────────────────────────────────────────
+# C5: 실행 흔적 0건 — "있지만 안 도는 코드"  ← X-02 / LONG_TRAIL 유형
+# ──────────────────────────────────────────────────────────────
+#
+# 왜 필요한가
+#   C1~C4는 "코드와 설정"만 본다. 그런데 2026-10-05에 터진 세 문제는
+#   **문법적으로 멀쩡하지만 실행되지 않는 코드**였다:
+#     - LONG_TRAIL_*  : 설정을 읽지만 쓰지 않음
+#     - TP3 트레일링  : `if tp_stage >= 2` 안에 있어 TP2 미발동 시 도달 불가
+#     - HALT(X-02)    : `if position > 0` 안에 있고 DRY_RUN은 항상 0
+#   읽으면 안 보인다. **실행 흔적(이력 집계)** 을 봐야 보인다.
+#
+#   실측: 청산 사유 분포에서 HALT 0건 / LONG trailing 0건이 즉시 드러났다.
+#   코드 1,000줄 읽기보다 이 10줄 집계가 많이 찾았다.
+#
+# 🔴 중요 — "0건"은 "버그"가 아니라 "검증 안 됨"이다
+#   발생 조건이 아직 오지 않은 것(HALT는 LIVE에서만)과
+#   도달 불가한 것을 집계만으로는 구분할 수 없다. 그래서 판정하지 않고 **보고만** 한다.
+
+
+def _exit_reason_catalog():
+    """코드에 정의된 청산 사유 문자열을 전수 수집한다 (enum 값)."""
+    out = {}
+    pat = re.compile(r'^\s*([A-Z_][A-Z0-9_]*)\s*=\s*"([a-z0-9_]+)"')
+    for f in _py_files():
+        try:
+            lines = open(f, encoding="utf-8").read().split("\n")
+        except OSError:
+            continue
+        in_enum = False
+        for ln in lines:
+            if re.match(r"^\s*class \w*(ExitReason|Reason)\w*", ln):
+                in_enum = True
+                continue
+            if in_enum:
+                if ln.strip() and not ln.startswith((" ", "\t")):
+                    in_enum = False
+                    continue
+                m = pat.match(ln)
+                if m:
+                    out.setdefault(m.group(2), []).append(
+                        f"{os.path.relpath(f, ROOT)}:{m.group(1)}")
+    return out
+
+
+def c5_never_executed(history_path=None):
+    """정의된 청산 사유 중 이력에 한 번도 없는 것을 보고한다.
+
+    Returns: {"catalog": N, "observed": {...}, "never": [...]}
+    """
+    catalog = _exit_reason_catalog()
+    paths = [history_path] if history_path else [
+        os.path.join(ROOT, "archive", "db", "position_history.json"),
+        os.path.join(ROOT, "archive", "position_history", "position_history.json"),
+    ]
+    records = None
+    for p in paths:
+        if p and os.path.exists(p):
+            try:
+                d = json.load(open(p, encoding="utf-8"))
+                records = d["records"] if isinstance(d, dict) and "records" in d else d
+                break
+            except (OSError, json.JSONDecodeError, KeyError):
+                continue
+    if records is None:
+        return {"catalog": len(catalog), "observed": {}, "never": [],
+                "error": "position_history.json을 찾을 수 없다 — NAS 데이터로 돌릴 것"}
+
+    observed = {}
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        reason = str(r.get("exit_reason", ""))
+        for prefix in ("closed_", "reconcile_", "recovered_closing_"):
+            if reason.startswith(prefix):
+                reason = reason[len(prefix):]
+        base = reason.split(" ")[0]  # "take_profit (10.45% >= ...)" 같은 꼬리 제거
+        if base:
+            observed[base] = observed.get(base, 0) + 1
+
+    never = sorted(k for k in catalog if observed.get(k, 0) == 0)
+    return {"catalog": len(catalog), "observed": observed,
+            "never": never, "defs": catalog}
+
+
 def main():
     as_json = "--json" in sys.argv
     r = {
@@ -239,6 +326,7 @@ def main():
         "C2_read_but_unused": c2_read_but_unused(),
         "C3_dry_run_asymmetry": c3_dry_run_asymmetry(),
         "C4_formula_variants": c4_formula_divergence(),
+        "C5_never_executed": c5_never_executed(),
     }
     if as_json:
         print(json.dumps(r, ensure_ascii=False, indent=2))
@@ -269,6 +357,20 @@ def main():
         print(f"     {expr}")
         for l in locs:
             print(f"        └ {l}")
+
+    c5 = c5_never_executed()
+    print(f"\n[C5] 코드에 있으나 실행 흔적 0건 — {len(c5.get('never', []))}건 "
+          f"(정의 {c5.get('catalog', 0)}종)")
+    if c5.get("error"):
+        print(f"     ⚠️ {c5['error']}")
+    else:
+        print("     🔴 '0건'은 버그가 아니라 **검증 안 됨**이다 "
+              "(발생 조건이 아직 안 온 것과 도달 불가를 구분할 수 없다)")
+        for k in c5["never"]:
+            print(f"     {k:24s} ← {', '.join(c5['defs'][k][:2])}")
+        print("     ── 실행된 것 ──")
+        for k, v in sorted(c5["observed"].items(), key=lambda x: -x[1])[:8]:
+            print(f"     {k:24s} {v}건")
 
     print("\n" + "=" * 76)
     return 0
