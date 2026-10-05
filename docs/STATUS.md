@@ -63,7 +63,9 @@
 | 🔴 **`take_profit_2`** | **5개월간 0건.** TP2(+20%)에 도달한 적 없음 |
 | ⚪ `breakeven_stop` | **조사 완료 — 수정 불필요.** TP3의 백업이었고 TP3 수정으로 역할이 소멸했다 (아래) |
 | 🟡 `max_hold_timeout` | 오늘 활성화(이전 OFF) — 앞으로 발동 예상 |
-| 🟡 `signal` / `symbol_switch` / `none` (SHORT) | **미확인 — 조사 필요** |
+| ⚪ `none` (SHORT) | **조사 완료.** 청산 사유가 아님 — `no_position`/`hold`를 뜻하는 값. 0건 정상 |
+| ⚪ `signal` (SHORT) | **조사 완료.** `entry_mode=="ai"` 전용(`short_track:961`). A는 `rule`이고 B를 삭제했으므로 **영구 0건** |
+| 🟡 `symbol_switch` (SHORT) | **조사 완료 — 미구현 기능.** 아래 참조 |
 | ⚪ `force_exit_test` / `test_force_exit` / `manual` | 테스트·수동용. 0건 정상 |
 
 **LONG 보호의 절반이 "TP2 도달"을 전제하는데 TP2가 발동한 적이 없다.**
@@ -86,6 +88,27 @@ LONG은 `"breakeven_stop"` — 다른 값이다.
 
 > **C5의 "0건"이 버그가 아닌 첫 사례.** 코드 주석에 적은 *"0건은 검증 안 됨이지
 > 버그가 아니다"* 가 실제로 맞았다. 0건을 보고 바로 고치려 들면 안 된다.
+
+### `symbol_switch` — 미구현 기능이 "작동하는 것처럼" 보인다 (2026-10-05)
+
+```
+선언       ExitReason.SYMBOL_SWITCH = "symbol_switch"   short_track:54
+우선순위   Priority 6 등록                               short_track:67
+주석       "6. SYMBOL_SWITCH - 심볼 전환 (스캐너 주도)"  short_track:43
+─────────────────────────────────────────────────────
+실제 발동 코드   없음  ← 선언·주석·우선순위만 있다
+```
+
+짝이 되는 설정도 죽어 있다:
+```
+SHORT_SWITCH_POLICY   env 존재
+self.switch_policy    읽어서 **로그에만 출력** (short_track:546)
+                      ↑ C2 검사가 "로그에서만 사용"으로 이미 잡았다
+```
+
+**`LONG_TRAIL`과 같은 함정** — 코드를 읽으면 "Priority 6 심볼 전환이 있다"로 보이지만
+로직이 없다. 한 묶음으로 처리할 것: **기능을 구현하거나, 선언·설정·주석을 전부 제거**한다.
+(지금은 §0-1 "새 기능 추가 금지"이므로 **제거 쪽**이 맞다)
 
 ### ⚠️ 감사 46건은 "위험"이 아니라 "가설"이다
 확인한 6건 중 **2건이 오탐/낡음**이었다 (V-R01 오탐, 가드레일 fail-open은 7/17 수정됨).
