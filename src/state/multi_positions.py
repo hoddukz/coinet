@@ -22,6 +22,7 @@ from typing import Optional, List, Dict
 from dataclasses import dataclass, asdict, field
 
 from src.paths import get_state_path
+from src.trading.pnl import compute_pnl  # X-08: 손익 계산 단일 진입점
 
 
 # ============================================
@@ -304,6 +305,7 @@ class MultiPositionManager:
         exit_quantity: float = 0,
         reason: str = "closed",
         record_history: bool = True,
+        pnl: float = None,  # X-08: 호출부 1회 계산값. None이면 여기서 계산(하위호환)
     ) -> bool:
         """
         P1-608: 포지션 청산 + 히스토리 기록
@@ -329,7 +331,9 @@ class MultiPositionManager:
         # pnl 절대금액 계산 (원화) — 매수+매도 수수료 차감
         fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
         fees = (entry_price + exit_price) * quantity * fee_rate
-        pnl = (exit_price - entry_price) * quantity - fees if entry_price > 0 and exit_price > 0 else 0
+        # X-08: 호출부가 넘긴 값을 우선 사용한다. 없으면 계산(하위호환)
+        if pnl is None:
+            pnl = compute_pnl(entry_price, exit_price, quantity)
         pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
         if record_history:

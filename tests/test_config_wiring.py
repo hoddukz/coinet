@@ -35,7 +35,7 @@ from audit_config_wiring import (  # noqa: E402
 BASE_C1 = 21   # 미참조 설정 (DCA_*/LIMIT_ORDER_*/OPS_WD_*/VOLATILITY_*/SHORT_AI_TP_* 등)
 BASE_C2 = 2    # LONG_TRAIL_ON_PCT, LONG_TRAIL_OFF_PCT
 BASE_C3 = 0    # A1 수정으로 해소됨 — 늘어나면 즉시 실패
-BASE_C4 = 6    # pnl 수식 변종 (X-08)
+BASE_C4 = 1    # ✅ 2026-10-05 X-08 수정 — 6종 → 1종 (src/trading/pnl.py 단일 진입점)
 
 
 class TestNoNewDeadConfig:
@@ -82,8 +82,17 @@ class TestNoNewFormulaVariant:
             f"pnl은 한 곳에서만 계산해야 한다.\n{list(v)}"
         )
 
-    def test_C4가_수수료_미반영_수식을_드러낸다(self):
-        """현재 3종은 수수료를 아예 빼지 않는다 — 사실로 고정한다."""
+    def test_C4_수수료_미반영_수식이_사라졌다(self):
+        """✅ 2026-10-05: 수수료를 빼지 않던 3곳(order_executor 332/500/519)을 제거했다.
+
+        이전에는 `(exit-entry)*qty` 형태로 수수료를 아예 무시하는 수식이 3종 있었다.
+        전부 compute_pnl()로 교체했다. 다시 생기면 실패한다.
+        """
         v = c4_formula_divergence()
-        no_fee = [e for e in v if "fee" not in e.lower()]
-        assert len(no_fee) >= 1, "수수료 미반영 수식이 사라졌다면 기준선을 갱신하라"
+        raw = [e for e in v if "compute_pnl" not in e]
+        assert not raw, f"pnl을 직접 계산하는 수식이 다시 생겼다: {raw}"
+
+    def test_C4_단일_진입점을_모두_쓴다(self):
+        v = c4_formula_divergence()
+        assert len(v) == 1 and "compute_pnl" in next(iter(v)), \
+            f"pnl 계산이 한 곳으로 모이지 않았다: {list(v)}"

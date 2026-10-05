@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Optional
 
 from src.utils.logger import get_logger
+from src.trading.pnl import compute_pnl, compute_pnl_pct  # X-08: 손익 계산 단일 진입점
 
 
 @dataclass
@@ -42,6 +43,10 @@ class BuyResult:
     fee: float = 0
     message: str = ""
     uuid: Optional[str] = None
+    # 2026-10-05: 체결은 성공했으나 일부 계통 기록이 실패한 경우.
+    # 비어있지 않으면 **장부·상태가 어긋난 상태**이므로 호출부가 신규 진입을 멈춰야 한다.
+    # (체결 롤백은 불가능하므로 success=False로 만들지 않는다 — 포지션은 실재한다)
+    write_failures: list = field(default_factory=list)
 
 
 @dataclass
@@ -140,16 +145,44 @@ class OrderExecutor:
         order_id = getattr(result, 'order_id', 'N/A') or 'N/A'
         print(f"[OrderExecutor][{track}] BUY OK symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} krw={amount_krw:,.0f} fee={fee:.0f}")
 
-        # 2. trading_stats.record_buy()
-        self.trading_stats.record_buy(symbol, result.amount)
+        # ════════════════════════════════════════════════════════
+        # 매수 기록 — 전부 반영 보장 + 실패 시 즉시 중단
+        #
+        # 2026-10-05: 체결은 이미 거래소에서 끝났으므로 **롤백이 불가능하다.**
+        # 따라서 "원자성"이 아니라 **"전 계통 반영 보장 + 실패를 숨기지 않기"**가 해법이다.
+        #
+        # 기존 문제:
+        #   - 장부·단일계통은 try 없음 → 실패 시 예외가 위로 터져 BuyResult 미반환
+        #   - position_manager·멀티계통은 `except: 계속` → **조용히 어긋난 채 진행**
+        #     (A1 버그가 정확히 이 형태였다)
+        #   - 불일치를 다음 사이클(최대 30분)에야 발견
+        #
+        # 수정:
+        #   - 각 쓰기의 성공/실패를 수집한다 (중간에 끊지 않는다 — 포지션은 실재하므로
+        #     최대한 많은 계통에 반영하는 것이 안전하다)
+        #   - 끝에서 **즉시 검증**하고, 실패가 있으면 경고 + BuyResult에 표시
+        #   - 조용히 넘어가지 않는다
+        # ════════════════════════════════════════════════════════
+        _write_failures = []
 
-        # 3. 트랙별 상태 저장
-        if track == "LONG":
-            self._record_long_buy(symbol, result, entry_reason, long_strategy)
-        elif track == "SHORT":
-            self._record_short_buy(symbol, result, entry_reason, short_engine, entry_meta)
-        elif track == "GENERAL":
-            self._record_general_buy(symbol, result, short_engine)
+        # 2. trading_stats.record_buy() — 장부
+        try:
+            self.trading_stats.record_buy(symbol, result.amount)
+        except Exception as e:
+            _write_failures.append(f"ledger: {e}")
+            print(f"[OrderExecutor][{track}][ERROR] 장부 기록 실패: {e}")
+
+        # 3. 트랙별 상태 저장 (단일 계통)
+        try:
+            if track == "LONG":
+                self._record_long_buy(symbol, result, entry_reason, long_strategy)
+            elif track == "SHORT":
+                self._record_short_buy(symbol, result, entry_reason, short_engine, entry_meta)
+            elif track == "GENERAL":
+                self._record_general_buy(symbol, result, short_engine)
+        except Exception as e:
+            _write_failures.append(f"single_state: {e}")
+            print(f"[OrderExecutor][{track}][ERROR] 단일 계통 기록 실패: {e}")
 
         # 4. position_manager 등록 (LONG, GENERAL만 — SHORT는 short_engine SSOT)
         if track in ("LONG", "GENERAL"):
@@ -162,7 +195,8 @@ class OrderExecutor:
                     position_type=pos_type,
                 )
             except Exception as e:
-                print(f"[OrderExecutor][{track}][WARN] PositionManager register failed: {e}")
+                _write_failures.append(f"position_manager: {e}")
+                print(f"[OrderExecutor][{track}][ERROR] PositionManager 등록 실패: {e}")
 
         # 5. multi_position 기록 (모든 트랙)
         try:
@@ -178,7 +212,22 @@ class OrderExecutor:
                 reserve_pct=reserve_pct,
             )
         except Exception as e:
-            print(f"[OrderExecutor][{track}][WARN] multi_position record failed: {e}")
+            _write_failures.append(f"multi_position: {e}")
+            print(f"[OrderExecutor][{track}][ERROR] 멀티 계통 기록 실패: {e}")
+
+        # 5-1. 🔴 즉시 검증 — 다음 사이클(최대 30분)을 기다리지 않는다
+        if _write_failures:
+            _msg = (f"매수 기록 {len(_write_failures)}건 실패 — "
+                    f"{symbol} {result.quantity:.8f} @ {result.price:,.0f}\n"
+                    + "\n".join(f"  · {f}" for f in _write_failures)
+                    + "\n⚠️ 체결은 완료됐으나 일부 계통에 반영되지 않았습니다. "
+                      "수동 확인이 필요합니다.")
+            print(f"[OrderExecutor][{track}][🔴 INCONSISTENT]\n{_msg}")
+            if self.notifier:
+                try:
+                    self.notifier.send_error_alert(_msg, f"{track} 매수 기록 불일치")
+                except Exception as _e:
+                    print(f"[OrderExecutor][WARN] 알림 실패: {_e}")
 
         # 7. SHORT 통계 기록
         if track == "SHORT":
@@ -212,6 +261,7 @@ class OrderExecutor:
             amount=result.amount,
             fee=fee,
             uuid=result.uuid,
+            write_failures=_write_failures,  # 2026-10-05: 기록 불일치를 호출부에 전달
         )
 
     def _record_long_buy(self, symbol, result, entry_reason, long_strategy):
@@ -322,14 +372,20 @@ class OrderExecutor:
         pnl = 0
         pnl_pct = 0
         if entry_price > 0:
-            fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
-            fees = (entry_price + result.price) * result.quantity * fee_rate
-            pnl = (result.price - entry_price) * result.quantity - fees
-            pnl_pct = pnl / (entry_price * result.quantity) * 100 if result.quantity > 0 else 0
+            # X-08 (2026-10-05): 손익은 **여기서 딱 한 번** 계산한다.
+            # 아래 record_trade / _cleanup_* 로 이 값을 넘겨 재계산을 막는다.
+            # `sell_fee`에 거래소가 준 실제 수수료를 쓴다 — LIVE에서 추정과
+            # 실제가 어긋나면 장부와 히스토리가 달라지기 때문이다.
+            _sell_fee = getattr(result, 'fee', 0) or 0
+            pnl = compute_pnl(entry_price, result.price, result.quantity,
+                              sell_fee=_sell_fee)
+            _cost = entry_price * result.quantity
+            pnl_pct = (pnl / _cost * 100) if _cost > 0 else 0
         elif exit_decision and hasattr(exit_decision, 'profit_pct'):
             pnl_pct = exit_decision.profit_pct * 100
             if hasattr(exit_decision, 'entry_price') and exit_decision.entry_price > 0:
-                pnl = (result.price - exit_decision.entry_price) * result.quantity
+                # X-08: 수수료 미반영이었음 → 단일 진입점으로 교체
+                pnl = compute_pnl(exit_decision.entry_price, result.price, result.quantity)
 
         fee = getattr(result, 'fee', 0) or 0
         print(f"[OrderExecutor][{track}] SELL OK symbol={symbol} qty={result.quantity:.8f} price={result.price:,.0f} pnl_pct={pnl_pct:+.2f}% pnl_krw={pnl:+,.0f} fee={fee:.0f}")
@@ -347,6 +403,7 @@ class OrderExecutor:
                 exit_reason=exit_reason,
                 sell_fee=fee,
                 partial=partial,
+                pnl=pnl,  # X-08: 위에서 1회 계산한 값. 장부가 재계산하지 않는다
             )
 
         # 3. 트랙별 상태 정리
@@ -448,6 +505,7 @@ class OrderExecutor:
             reason=exit_reason,
             exit_price=result.price,
             exit_quantity=result.quantity,
+            pnl=pnl,  # X-08: execute_sell에서 1회 계산한 값 — state가 재계산하지 않는다
         )
 
         # PositionManager 정리
@@ -497,34 +555,36 @@ class OrderExecutor:
         if self.position_manager.has_position(symbol):
             pos = self.position_manager.close_position(symbol, ExitReason.AI_SIGNAL)
             if pos and pnl == 0:
-                pnl = (result.price - pos.entry_price) * result.quantity
-                pnl_pct = (result.price - pos.entry_price) / pos.entry_price * 100
+                # X-08: 수수료 미반영이었음 → 단일 진입점으로 교체
+                pnl = compute_pnl(pos.entry_price, result.price, result.quantity)
+                pnl_pct = compute_pnl_pct(pos.entry_price, result.price, result.quantity) * 100
 
         # LONG position_state 닫기
         long_state = long_position_state.load_position()
         if long_state and long_state.get("status") == "OPEN" and long_state.get("symbol") == symbol:
-            long_position_state.close_position(reason="ai_sell", exit_price=result.price)
+            long_position_state.close_position(reason="ai_sell", exit_price=result.price, pnl=pnl)  # X-08
             print(f"[OrderExecutor][GENERAL] LONG state 닫힘")
             # LONG 멀티포지션도 닫기
             long_mgr = get_long_manager()
             long_pos_data = long_mgr.get_position_by_symbol(symbol)
             if long_pos_data:
-                long_mgr.close_position(long_pos_data.get("id"), "ai_sell", result.price, record_history=False)
+                long_mgr.close_position(long_pos_data.get("id"), "ai_sell", result.price, record_history=False, pnl=pnl)  # X-08
 
         # SHORT position_state 닫기
         short_state = short_position_state.load_position()
         if short_state and short_state.get("status") == "OPEN" and short_state.get("symbol") == symbol:
             s_entry_price = short_state.get("entry_price", 0)
             if s_entry_price > 0 and pnl == 0:
-                pnl = (result.price - s_entry_price) * result.quantity
-                pnl_pct = (result.price - s_entry_price) / s_entry_price * 100
-            short_position_state.close_position(reason="ai_sell", exit_price=result.price)
+                # X-08: 수수료 미반영이었음 → 단일 진입점으로 교체
+                pnl = compute_pnl(s_entry_price, result.price, result.quantity)
+                pnl_pct = compute_pnl_pct(s_entry_price, result.price, result.quantity) * 100
+            short_position_state.close_position(reason="ai_sell", exit_price=result.price, pnl=pnl)  # X-08
             print(f"[OrderExecutor][GENERAL] SHORT state 닫힘")
             # SHORT 멀티포지션도 닫기
             short_mgr = get_short_manager()
             pos_data = short_mgr.get_position_by_symbol(symbol)
             if pos_data:
-                short_mgr.close_position(pos_data.get("id"), "ai_sell", result.price, record_history=False)
+                short_mgr.close_position(pos_data.get("id"), "ai_sell", result.price, record_history=False, pnl=pnl)  # X-08
 
     def _cleanup_halt_sell(self, symbol, result, exit_reason):
         """HALT(긴급 손절) 매도 후 상태 정리"""
@@ -548,7 +608,7 @@ class OrderExecutor:
 
         short_state = short_position_state.load_position()
         if short_state and short_state.get("symbol") == symbol:
-            short_position_state.close_position(reason=exit_reason, exit_price=result.price)
+            short_position_state.close_position(reason=exit_reason, exit_price=result.price, pnl=pnl)  # X-08
             halt_track = "SHORT"
 
         # 멀티 포지션 매니저 정리

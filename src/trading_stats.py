@@ -16,6 +16,7 @@ from dataclasses import dataclass, asdict, field
 from typing import List, Optional
 
 from src.paths import get_db_path
+from src.trading.pnl import compute_pnl, compute_pnl_pct  # X-08: 손익 계산 단일 진입점
 
 
 @dataclass
@@ -231,6 +232,7 @@ class TradingStats:
         exit_reason: str,
         sell_fee: float = 0,
         partial: bool = False,
+        pnl: float = None,  # X-08: 호출부에서 1회 계산한 값. None이면 여기서 계산(하위호환)
     ):
         """
         거래 기록
@@ -246,8 +248,16 @@ class TradingStats:
                      True면 판매 수량 비례분만 open_buy_costs에서 복원하고
                      나머지 원금은 남겨둔다 (장부 과대 복원 방지).
         """
-        pnl = (exit_price - entry_price) * quantity - sell_fee
-        pnl_pct = pnl / (entry_price * quantity) if entry_price > 0 and quantity > 0 else 0
+        # X-08 (2026-10-05): 손익은 **호출부에서 1회 계산해 넘긴다.**
+        #
+        # 왜: 같은 거래의 pnl을 장부·히스토리·state가 각자 계산하면 입력이 조금만
+        #     달라도(특히 LIVE의 실제 수수료 vs 추정) 값이 어긋난다.
+        #     계산 지점을 줄이는 것이 "여러 번 반영/누락"을 막는 근본 방법이다.
+        # 하위호환: pnl이 없으면 여기서 계산한다. 단 실제 매도 수수료를 쓴다.
+        if pnl is None:
+            pnl = compute_pnl(entry_price, exit_price, quantity, sell_fee=sell_fee)
+        cost = entry_price * quantity
+        pnl_pct = (pnl / cost) if cost > 0 else 0
 
         # 거래 기록 생성
         trade = TradeRecord(

@@ -224,6 +224,10 @@ def c4_formula_divergence():
             expr = re.sub(r"\s+", "", m.group(1)).split("if")[0]
             if "exit" not in expr and "result.price" not in expr:
                 continue
+            # 2026-10-05: 단일 진입점(compute_pnl) 호출은 **인자 이름이 달라도 한 변종**이다.
+            # 그렇지 않으면 X-08을 고친 뒤에도 호출 지점 수만큼 변종으로 집계된다.
+            if "compute_pnl" in expr:
+                expr = "compute_pnl(...)  ← 단일 진입점"
             variants.setdefault(expr, []).append(f"{os.path.relpath(f, ROOT)}:{i}")
     return variants
 

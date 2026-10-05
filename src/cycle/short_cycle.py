@@ -502,6 +502,19 @@ def _check_short_entry(ctx: CycleContext, short_engine, decision, indicators: di
                 expected_gain_pct=decision.expected_gain_pct,
             )
 
+            # 2026-10-05: 체결은 됐으나 일부 계통 기록이 실패하면 장부·상태가 어긋난다.
+
+            # 롤백은 불가능하므로(이미 체결) **다음 진입을 멈추고 사람에게 알린다.**
+
+            if getattr(short_buy_result, 'write_failures', None):
+
+                print(f"[ENTRY] 🔴 기록 불일치 {len(short_buy_result.write_failures)}건 — 신규 진입 중단")
+
+                ctx.entry_blocked = True
+
+                ctx.entry_block_reason = "매수 기록 불일치: " + "; ".join(short_buy_result.write_failures)
+
+
             if short_buy_result.success:
                 if ctx.entry_record_fn and candle_key:
                     ctx.entry_record_fn(symbol, candle_key, success=True)

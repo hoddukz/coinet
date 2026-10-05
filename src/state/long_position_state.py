@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Optional
 
 from src.paths import get_state_path
+from src.trading.pnl import compute_pnl  # X-08: 손익 계산 단일 진입점
 
 # 상태 파일 경로 (archive/state/long_position_state.json)
 STATE_FILE = get_state_path("long_position_state.json")
@@ -255,6 +256,7 @@ def close_position(
     reason: str = "closed",
     exit_price: float = 0,
     exit_quantity: float = 0,
+    pnl: float = None,  # X-08: 호출부 1회 계산값. None이면 여기서 계산(하위호환)
 ) -> bool:
     """
     P1-608: 매도 체결 확인 후 호출 — CLOSED 처리 + 히스토리 기록
@@ -284,7 +286,9 @@ def close_position(
             # P1-619: pnl 절대금액 계산 (원화) — 매수+매도 수수료 차감
             fee_rate = float(os.getenv("FEE_RATE", "0.0005"))
             fees = (entry_price + exit_price) * quantity * fee_rate
-            pnl = (exit_price - entry_price) * quantity - fees if entry_price > 0 and exit_price > 0 else 0
+            # X-08: 호출부가 넘긴 값을 우선 사용한다. 없으면 계산(하위호환)
+            if pnl is None:
+                pnl = compute_pnl(entry_price, exit_price, quantity)
             pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
             history_record = {

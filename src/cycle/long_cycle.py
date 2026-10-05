@@ -358,6 +358,19 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
                 long_strategy=long_strategy,
             )
 
+            # 2026-10-05: 체결은 됐으나 일부 계통 기록이 실패하면 장부·상태가 어긋난다.
+
+            # 롤백은 불가능하므로(이미 체결) **다음 진입을 멈추고 사람에게 알린다.**
+
+            if getattr(dca_buy_result, 'write_failures', None):
+
+                print(f"[ENTRY] 🔴 기록 불일치 {len(dca_buy_result.write_failures)}건 — 신규 진입 중단")
+
+                ctx.entry_blocked = True
+
+                ctx.entry_block_reason = "매수 기록 불일치: " + "; ".join(dca_buy_result.write_failures)
+
+
             if dca_buy_result.success:
                 long_position_state.record_dca_fill(
                     tranche=next_tranche,
@@ -473,6 +486,13 @@ def _run_long_symbol(ctx: CycleContext, long_strategy, long_symbol: str) -> Trac
                 used_reserve=use_rsv,
                 reserve_pct=rsv_pct,
             )
+
+            # 2026-10-05: 체결은 됐으나 일부 계통 기록이 실패하면 장부·상태가 어긋난다.
+            # 롤백은 불가능하므로(이미 체결) **다음 진입을 멈추고 사람에게 알린다.**
+            if getattr(long_buy_result, 'write_failures', None):
+                print(f"[ENTRY] 🔴 기록 불일치 {len(long_buy_result.write_failures)}건 — 신규 진입 중단")
+                ctx.entry_blocked = True
+                ctx.entry_block_reason = "매수 기록 불일치: " + "; ".join(long_buy_result.write_failures)
 
             if long_buy_result.success:
                 # P2-REFACTOR: DCA 초기화 (DCA 활성 시 트랜치 1 기록)

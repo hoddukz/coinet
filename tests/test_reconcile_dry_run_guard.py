@@ -167,7 +167,10 @@ class TestDoubleRestoreStillReachable:
                            "take_profit", sell_fee=52.5)            # 실매도
 
         ending = stats._get_today_stats()["ending_balance"]
-        normal = 500_000 + 4_947.5   # 정상 청산 (골든마스터 S1)
+        # ⚠️ 기대값을 하드코딩하면 수수료 규칙이 바뀔 때마다 깨진다
+        #    (2026-10-05 X-08 수정으로 실제로 깨졌다). 모듈에서 계산한다.
+        from src.trading.pnl import compute_pnl
+        normal = 500_000 + compute_pnl(ENTRY, 105_000_000, QTY, sell_fee=52.5)
 
         assert abs(ending - normal) < 1, \
             f"이중 복원이 재발했다: {ending:,.1f} (정상 {normal:,.1f}, 차이 {ending-normal:+,.1f})"
@@ -200,7 +203,9 @@ class TestDoubleRestoreStillReachable:
         stats.record_buy("KRW-BTC", ENTRY * QTY)
         stats.record_trade("KRW-BTC", ENTRY, 105_000_000, QTY,
                            "take_profit", sell_fee=52.5)
-        assert abs(stats._get_today_stats()["ending_balance"] - 504_947.5) < 1
+        from src.trading.pnl import compute_pnl
+        expected = 500_000 + compute_pnl(ENTRY, 105_000_000, QTY, sell_fee=52.5)
+        assert abs(stats._get_today_stats()["ending_balance"] - expected) < 1
 
 
 # ══════════════════════════════════════════════════════════════
@@ -253,7 +258,8 @@ class TestMigration:
         stats.record_trade("KRW-SOL", 200_000, 210_000, 1.0,
                            "take_profit", sell_fee=105)
         after = stats._get_today_stats()["ending_balance"]
-        pnl = (210_000 - 200_000) * 1.0 - 105
+        from src.trading.pnl import compute_pnl
+        pnl = compute_pnl(200_000, 210_000, 1.0, sell_fee=105)
         assert abs((after - before) - pnl) < 1, \
             f"원금이 재복원됐다: 변화 {after-before:+,.0f} (pnl만이면 {pnl:+,.0f})"
 

@@ -34,9 +34,15 @@ class TestContextField:
 
 class TestEntryGates:
     def test_LONG_진입에_게이트가_있다(self):
+        """⚠️ `ctx.entry_blocked`는 파일에 여러 곳 있다(불변식 게이트 + 매수 기록 불일치
+        차단). "첫 번째"를 집으면 엉뚱한 곳을 본다 — 2026-10-05에 실제로 깨졌다.
+        **판정 줄 자체**로 특정한다.
+        """
         s = _src("src/cycle/long_cycle.py")
-        assert "ctx.entry_blocked" in s, "LONG 진입 게이트가 없다"
-        i = s.find("ctx.entry_blocked")
+        gate = next((l for l in s.split("\n")
+                     if "long_decision_action == LongAction.BUY and ctx.entry_blocked" in l), None)
+        assert gate is not None, "LONG 진입 게이트(BUY + entry_blocked)가 없다"
+        i = s.find(gate)
         assert "LongAction.HOLD" in s[i:i + 400], "차단 시 HOLD로 전환해야 한다"
 
     def test_SHORT_진입에_게이트가_있다(self):
@@ -75,10 +81,51 @@ class TestExitNeverBlocked:
                     )
 
     def test_게이트는_진입_분기_안에만_있다(self):
+        """불변식 게이트는 BUY 분기와 같은 줄에 있어야 한다 (청산 경로 보호)."""
         s = _src("src/cycle/long_cycle.py")
-        i = s.find("ctx.entry_blocked")
-        assert "LongAction.BUY" in s[max(0, i - 200):i + 200], \
-            "게이트가 BUY 분기 밖에 있다"
+        gate = next((l for l in s.split("\n")
+                     if "LongAction.BUY and ctx.entry_blocked" in l), None)
+        assert gate is not None, "게이트가 BUY 분기와 결합돼 있지 않다"
+
+
+class TestBuyWriteFailureBlocks:
+    """체결 후 기록이 일부 실패하면 다음 진입을 멈춘다.
+
+    체결 롤백은 불가능하므로(이미 거래소에서 완료) 할 수 있는 것은
+    **반영을 최대한 보장하고, 실패를 숨기지 않고, 다음 진입을 멈추는 것**이다.
+    """
+
+    def test_BuyResult가_실패목록을_담는다(self):
+        from src.order_executor import BuyResult
+        r = BuyResult(success=True)
+        assert hasattr(r, "write_failures")
+        assert r.write_failures == [], "기본값은 빈 리스트여야 한다"
+
+    def test_execute_buy가_실패를_수집한다(self):
+        s = _src("src/order_executor.py")
+        assert "_write_failures" in s, "기록 실패를 수집하지 않는다"
+        # 네 계통 전부 try로 감싸고 실패를 모으는가
+        assert s.count("_write_failures.append") >= 4, \
+            "일부 계통의 실패가 수집되지 않는다 (장부/단일/pm/멀티 4곳)"
+
+    def test_실패를_조용히_넘기지_않는다(self):
+        s = _src("src/order_executor.py")
+        assert "INCONSISTENT" in s, "불일치를 명시적으로 보고하지 않는다"
+        assert "send_error_alert" in s, "알림을 보내지 않는다"
+
+    def test_양_트랙_호출부가_진입을_멈춘다(self):
+        for path in ("src/cycle/long_cycle.py", "src/cycle/short_cycle.py"):
+            s = _src(path)
+            assert "write_failures" in s, f"{path}가 기록 실패를 확인하지 않는다"
+            i = s.find("write_failures")
+            assert "entry_blocked = True" in s[i:i + 500], \
+                f"{path}가 불일치 시 진입을 멈추지 않는다"
+
+    def test_LONG의_두_매수경로_모두_확인한다(self):
+        """주 매수와 DCA 매수 둘 다 검사해야 한다."""
+        s = _src("src/cycle/long_cycle.py")
+        assert "dca_buy_result, 'write_failures'" in s, "DCA 경로 누락"
+        assert "long_buy_result, 'write_failures'" in s, "주 매수 경로 누락"
 
 
 def _all_idx(s, token):
