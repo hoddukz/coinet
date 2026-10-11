@@ -374,9 +374,17 @@ live_monitor.py       → `scripts/.env`를 읽으려 해 .env가 **한 번도 �
 판정은 `scripts/data_source.py`(신규) 한 곳에 모았다 — C5의 낡음 판정도 여기서
 가져간다. 같은 판정을 여러 벌 두면 갈라진다(X-08 교훈).
 
-**`phase4_readiness.py`는 모듈 부재를 안 고쳤다.** import가 삭제된 모듈을 가리킨다
+**`phase4_readiness.py`는 삭제했다 (2026-10-11).** import가 삭제된 모듈을 가리켰다
 (`market_regime` ← `80c9f31`, `timeout_analyzer` ← `c51800d`). CLEANUP 때 호출처를
-안 지운 잔재다. **삭제할지 되살릴지는 사람이 결정할 일**이라 파일 상단에 표시만 남겼다.
+안 지운 잔재다.
+
+되살리지 않은 이유: CLEANUP이 **의도적으로** 지운 것들이다 — TIMEOUT 세분류
+(`c51800d`), DEFENSE/ATTACK 레짐 스위치(`80c9f31`, 1,694줄 삭제). 복원은
+§0-1 "새 기능 추가 금지"에 걸린다.
+
+잃은 기능 없음 — `live_monitor.py`에 독립적인 `phase4_analysis()`가 있고 정상 작동한다
+(실측: "총 SHORT 거래 1건, 30건 미만 - 분석 보류"). 코드 참조도 0건이었다
+(문서 언급만 있었다).
 
 ### 🟡 신규 — `coinet-kis`가 암호화폐 장부를 공유한다
 

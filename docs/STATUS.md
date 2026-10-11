@@ -32,8 +32,6 @@
 - **LIVE 게이트 신규**: X-02 HALT 트랙이 DRY_RUN에서 도달 불가 — LIVE 전 별도 검증 필수
 - ⚠️ **머지·배포 필요 (10/11)**: §7·§9 가드(출처 보고·테스트 격리)는 브랜치에만 있다.
   `main` 머지 + `deploy_nas.sh` 전까지 **NAS에는 적용되지 않는다**
-- **결정 필요 (10/11)**: `scripts/util/phase4_readiness.py`가 삭제된 모듈을 import해
-  **아예 돌지 않는다** — 삭제할지 되살릴지 → [백로그 §9](work_order/CLEANUP-R02-BACKLOG.md)
 - **KIS 실전 전환 전 필수 (10/11)**: `coinet-kis`가 암호화폐 장부를 공유한다
   (`position_history.json`에 `KIS_LONG`/`069500` 혼입). 설계 문서는 분리라고 적혀 있다 → 백로그 §9
 
