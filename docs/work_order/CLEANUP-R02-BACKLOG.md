@@ -195,7 +195,7 @@ except Exception as e:
 
 ## 2026-10-11 추가 (C5 감사 재검증 중 발견)
 
-### 🔴 7. 테스트가 **운영 이력 파일에 직접 쓴다** — 감사 데이터가 오염된다
+### ✅ 7. 테스트가 **운영 이력 파일에 직접 쓴다** — 해결 (2026-10-11)
 
 `archive/db/position_history.json` 149건 중 **148건이 테스트 합성 레코드**다.
 실거래는 1건(`reconcile_live_cleared`, 02-12)뿐인데 `take_profit` 46건으로 보였다.
@@ -218,9 +218,45 @@ except Exception as e:
 | `tests/test_reconcile_dry_run_guard.py:51` | `entry_reason="테스트 진입"` |
 | `tests/test_pnl.py` | `test`/`take_profit` 세트 |
 
-**영향**: 불변식·C5·대시보드가 모두 이 파일을 읽는다. "실행 흔적" 판단의 1차 근거다.
-**완화(2026-10-11 적용)**: C5가 합성 레코드를 제외하고 출처·건수·기간을 출력한다
-(`_synthetic_why()`). **원인은 안 고쳤다** — 테스트가 운영 경로에 쓰는 것 자체.
+**영향**: 위생 문제가 아니었다 — **거래가 멈출 수 있었다.**
+불변식 C는 테스트 레코드를 걸러내지 않는다(`invariants.py:234-239`는 `track`과
+ghost 접두사만 본다). 오염된 로컬 데이터로 돌리면:
+
+```
+C:기록대조 MAJOR 🚨 건수 -92건 / 손익 -115,207원 추가 괴리
+  → BLOCKED_INVARIANT  (long_cycle.py:418, short_cycle.py:407)
+  → LONG·SHORT 신규 진입 전면 차단 (청산은 허용)
+```
+
+C5도 같은 파일로 "18종 중 18종 0건"을 보고했다 (정본으로는 8종).
+⚠️ **NAS 정본은 깨끗하다**(제외 0건) — 리포 옆 아카이브에서만 터졌다. 운이 좋았다:
+`deploy_nas.sh`가 마운트하는 경로(`coinet-phase3/archive`)와 리포 경로가 **달라서**
+NAS에서 pytest를 돌려도 운영 마운트에 닿지 않았다 (§9가 그 경로 어긋남이다).
+**해결(2026-10-11)**
+
+| 무엇 | 어디 |
+|---|---|
+| 재발 차단 — 테스트 세션 전체를 임시 아카이브로 격리 | `conftest.py` (신규) |
+| 격리가 깨지면 즉시 실패하는 가드 | `tests/test_archive_isolation.py` (신규, 3건) |
+| 이미 생긴 오염 제거 (판별은 C5와 공유) | `scripts/ops/clean_test_records.py` (신규) |
+| 집계 쪽 완화 — 합성 제외 + 출처·기간·낡음 보고 | `audit_config_wiring.py` `_synthetic_why()` |
+
+**왜 테스트 안에서는 막을 수 없었나** — 경로가 **import 시점에** 굳는다:
+`paths.py:20` → `paths.py:24` → `position_history.py:20`이 전부 모듈 수준이다.
+그래서 `tests/test_reconcile_dry_run_guard.py:39`의
+`monkeypatch.setenv("ARCHIVE_DIR", ...)`는 **아무 일도 하지 않았다** (그 줄이 있는데도
+오염됐다). conftest는 테스트 모듈보다 먼저 로드되므로 거기서만 막을 수 있다.
+→ **운영 코드는 한 줄도 안 고쳤다.**
+
+**A/B 실증**: 워크트리에 운영 파일 사본(149건)을 놓고 전체 테스트를 돌렸다.
+```
+conftest 있음 → 147 passed,  파일 149건 그대로 ✅
+conftest 없음 →   3 failed,  파일 149 → 154건 (오염 5건) ← 가드가 정확히 잡았다
+```
+
+**정리 결과**: `position_history` 149 → **1건**(실거래만), `all_trades` 2 → 0건.
+백업 `*.bak_20261011_143950` 보존. **불변식 C: MAJOR 🚨 → OK (통과)** —
+경보 전체가 테스트 오염이었다.
 **방향**: `append_history`에 경로를 주입할 필요도 없다 — 테스트가
 **`ARCHIVE_DIR`를 `tmp_path`로 설정**하면 된다 (`src/paths/paths.py:20`). 단
 `ARCHIVE_DIR`는 import 시점에 읽히므로 `monkeypatch.setenv` + 모듈 리로드 또는

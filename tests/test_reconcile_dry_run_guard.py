@@ -36,6 +36,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
     """임시 디렉토리에 격리된 멀티 포지션 매니저."""
+    # ⚠️ 이 setenv는 **경로를 바꾸지 못한다** (2026-10-11 확인).
+    #    src/paths/paths.py:20과 src/state/position_history.py:20이 경로를
+    #    **import 시점**에 모듈 상수로 굳히기 때문이다. 이 줄이 있는데도
+    #    운영 장부가 오염됐다 (CLEANUP-R02-BACKLOG §7).
+    #    실제 격리는 루트 `conftest.py`가 한다. 이 줄은 의도 표시용으로만 남긴다.
     monkeypatch.setenv("ARCHIVE_DIR", str(tmp_path))
     import importlib
     from src.paths import paths
