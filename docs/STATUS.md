@@ -56,6 +56,36 @@
 | 매수 기록 보장 + 즉시 검증 | `6f982f7` | 테스트 5건 |
 | 설정·코드 기계 대조 4종 | `b9b4953` | C1=21 C2=2 C3=0 C4=1 |
 
+## 2026-10-11 완료분 (SHORT 정지 · 설정 재배치)
+
+| 작업 | 결과 |
+|---|---|
+| **SHORT 엔진 OFF** | NAS `.env` `SHORT_ENGINE_ENABLED=false` → 재생성. 로그 `[SHORT_CONFIG] enabled=False` 확인. **코드·설정 삭제 없음** (백업 `.env.bak_20261011_shortoff`) |
+| `.env` 재배치 (NAS·로컬) | 공통[1~6] / **LONG[7]** / **SHORT[8]** / 운영[9] / 미구현[10]. 트랙 스위치를 각 섹션 맨 위로. `키=값` md5 일치 검증 후 적용 — **값 무변경** |
+| 미구현 키 10개 격리 | `LIMIT_ORDER_*`·`DCA_*`·`SHORT_AI_TP_*` — 코드·쉘 어디서도 참조 0회. §10 섹션으로만 이동 |
+| MA 라벨 정정 | `"200MA"`→`f"MA{period}"`. 변수 `ma_200`→`ma_trend`, 지표가 `period`를 함께 반환. 테스트 4건으로 고정 |
+
+**라벨 규칙 신설**: **숫자를 손으로 적지 않는다. 라벨은 값에서 만든다.**
+이번에 같은 뿌리의 라벨 오류가 네 건 나왔다 — `"200MA"`(실제 50일),
+`"SL 기본 15%"`(실제 5%), `"ARCHIVE_DIR 분리"`(실제 공유), `"A는 rule"`(리포 `.env`는 `ai`).
+→ `tests/test_label_integrity.py`가 감시한다 (역검증 완료: 나쁜 라벨 넣으면 실패)
+
+### ⚠️ 컨테이너 분리 — 미구현 (2026-10-11 확인)
+`coinet-phase3`가 `main.py --loop` 한 프로세스로 LONG·SHORT를 같은 사이클에 돌린다.
+`deploy_nas.sh` 타깃은 `a`(.env)/`b`(.env.b)뿐으로 트랙별 분리 타깃이 없다.
+스위치(`LONG_TRACK_ENABLED`/`SHORT_ENGINE_ENABLED`)는 있으나 지금 나누면 깨진다:
+- `ARCHIVE_DIR`가 NAS `.env`에 **없다** → 두 컨테이너가 같은 `archive/` 공유 → 장부·상태 충돌
+  (이미 `coinet-kis`까지 3개가 한 디렉터리를 쓴다 — 백로그 §9)
+- `total_krw`를 배치에서 1회 계산해 두 트랙이 공유
+→ **분리는 `ARCHIVE_DIR` 분리 + 자금 배분 분리가 선행**돼야 한다
+
+### 🔴 정정 — `SHORT_RULE_REQUIRE_DOWNTREND`는 이미 `false`였다
+NAS `.env:345`에 명시돼 있다. *"추세필터(하락 차단) vs rule(하락 요구) 정면 충돌"*이라던
+설명은 **틀렸다** — 코드 기본값(`true`)만 보고 말했다. 과거 `rule_entry` 55건
+(04-19~05-27)은 `true`였던 시기의 기록이다.
+여전히 유효한 것: `SHORT_TRAIL_ON_PCT=0.012`의 이익 상한(+0.4%), 스캐너(변동성 30% 가중)
+vs 게이트(`vol≤6%`) 모순, `rsi_slope=None`, `SHORT_BLOCK_4H_RSI` 미설정.
+
 ## 계좌 (2026-10-11 실측, **DRY_RUN 모의**)
 
 | | 금액 | 비고 |

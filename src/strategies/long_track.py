@@ -14,7 +14,7 @@ LONG Track 전략 (P1-526 + P1-596 + POST-7)
 매수 조건 (POST-7):
 1. RSI(1D) <= LONG_BUY_RSI_THRESHOLD (기본 45)
 2. 현재가 BB 하단 ±2% 이내
-3. 현재가 > 200일 MA
+3. 현재가 > 추세 MA (기간 = LONG_MA_PERIOD, 기본 50)
 4. 마지막 매수 후 LONG_BUY_COOLDOWN_HOURS 경과
 5. LONG 예산 잔여 > LONG_ORDER_KRW
 6. LONG_TRACK_ENABLED=true
@@ -512,7 +512,7 @@ class LongTrackStrategy:
             )
 
         bb_data = indicators.get("bb")
-        ma_200_data = indicators.get("ma_200")
+        ma_trend_data = indicators.get("ma_trend")
         near_bb_lower = indicators.get("near_bb_lower", False)
         above_ma = indicators.get("above_ma")
 
@@ -522,16 +522,19 @@ class LongTrackStrategy:
         # 조건 2: BB 하단 ±2%
         bb_ok = near_bb_lower if bb_data else False
 
-        # 조건 3: 200일 MA 위
-        ma_ok = above_ma if ma_200_data else False
+        # 조건 3: 추세 MA 위 (기간은 설정이 정한다)
+        ma_ok = above_ma if ma_trend_data else False
+        # 🔴 라벨은 **값에서** 만든다. 숫자를 손으로 적으면 설정과 어긋난다
+        #    (2026-10-11: 로그가 "200MA"였는데 실제는 50일이었다)
+        _map = ma_trend_data.get("period", self.ma_period) if ma_trend_data else self.ma_period
 
         bb_lower_str = f"{bb_data['lower']:,.0f}" if bb_data else "N/A"
-        ma_200_str = f"{ma_200_data['ma_200']:,.0f}" if ma_200_data else "N/A"
+        ma_trend_str = f"{ma_trend_data['ma']:,.0f}" if ma_trend_data else "N/A"
         close_str = f"{indicators.get('close', 0):,.0f}"
         print(
             f"[Long][ENTRY_CHECK] RSI={ind_rsi:.1f}(≤{effective_rsi_threshold}:{rsi_ok}) "
             f"BB_lower={bb_lower_str}(near:{bb_ok}) "
-            f"200MA={ma_200_str}(above:{ma_ok}) "
+            f"MA{_map}={ma_trend_str}(above:{ma_ok}) "
             f"close={close_str}"
         )
 
@@ -556,10 +559,10 @@ class LongTrackStrategy:
             )
 
         if not ma_ok:
-            self._log_entry_block(symbol, f"below_200ma (close={close_str}, 200ma={ma_200_str})")
+            self._log_entry_block(symbol, f"below_ma{_map} (close={close_str}, ma{_map}={ma_trend_str})")
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"[200MA] 200일 MA 하회 (close={close_str}, 200MA={ma_200_str})",
+                reason=f"[TREND_MA] MA{_map}일 하회 (close={close_str}, MA{_map}={ma_trend_str})",
                 symbol=symbol,
                 rsi_1d=ind_rsi,
                 budget_available=available,
@@ -601,7 +604,7 @@ class LongTrackStrategy:
         buy_amount = self.get_initial_buy_amount()
         return LongDecision(
             action=LongAction.BUY,
-            reason=f"POST-7 confluence (RSI={ind_rsi:.1f}≤{effective_rsi_threshold}, BB±2%✓, 200MA↑{ai_info}) regime={current_regime}",
+            reason=f"POST-7 confluence (RSI={ind_rsi:.1f}≤{effective_rsi_threshold}, BB±2%✓, MA{_map}↑{ai_info}) regime={current_regime}",
             symbol=symbol,
             amount_krw=buy_amount,
             rsi_1d=ind_rsi,

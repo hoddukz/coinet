@@ -4,7 +4,8 @@
 """
 POST-7: 기술적 지표 모듈
 
-LONG 진입 판단용 볼린저밴드, 200일 MA 계산.
+LONG 진입 판단용 볼린저밴드, 추세 MA 계산.
+⚠️ MA 기간은 `LONG_MA_PERIOD`(기본 50)가 정한다 — 코드·로그에 숫자를 적지 않는다.
 ohlcv_cache를 활용하여 API 호출 최소화.
 """
 
@@ -58,16 +59,21 @@ def calculate_bollinger_bands(symbol: str, period: int = 20, std_dev: int = 2) -
         return None
 
 
-def calculate_200d_ma(symbol: str, period: int = 200) -> Optional[Dict]:
-    """
-    200일 이동평균 계산
+def calculate_trend_ma(symbol: str, period: int = 200) -> Optional[Dict]:
+    """추세 이동평균 계산.
+
+    ⚠️ **호출처 0건** (2026-10-11 확인). `get_long_entry_indicators`가 대신 쓰인다.
+       삭제 보류 상태로 남겨둔다.
 
     Args:
         symbol: 심볼
-        period: 이동평균 기간 (기본 200)
+        period: 이동평균 기간
 
     Returns:
-        dict: {ma_200, close, above_ma} 또는 None
+        dict: {ma, period, close, above_ma} 또는 None
+        ※ `period`를 함께 돌려준다 — 호출자가 라벨을 **값에서** 만들게 하기 위해.
+          라벨에 숫자를 손으로 적으면 설정과 어긋난다 (2026-10-11에 실제로 어긋났다:
+          로그는 "200MA"인데 실제는 50일이었다).
     """
     try:
         df = ohlcv_cache.get(symbol, "day", count=period)
@@ -76,13 +82,14 @@ def calculate_200d_ma(symbol: str, period: int = 200) -> Optional[Dict]:
             return None
 
         close = df['close']
-        ma_200 = float(close.rolling(window=period).mean().iloc[-1])
+        ma_value = float(close.rolling(window=period).mean().iloc[-1])
         latest_close = float(close.iloc[-1])
 
         return {
-            "ma_200": ma_200,
+            "ma": ma_value,
+            "period": period,
             "close": latest_close,
-            "above_ma": latest_close > ma_200,
+            "above_ma": latest_close > ma_value,
         }
     except Exception as e:
         print(f"[TECH_IND] {period}MA 계산 오류: {e}")
@@ -110,7 +117,8 @@ def get_long_entry_indicators(symbol: str, ma_period: int = 50) -> Optional[Dict
         ma_period: 이동평균 기간 (기본 50, 환경변수 LONG_MA_PERIOD)
 
     Returns:
-        dict: {rsi, bb, ma_200, confluence, change_24h} 또는 None
+        dict: {rsi, bb, ma_trend, confluence, change_24h} 또는 None
+             ma_trend = {ma, period, close, above_ma}
     """
     try:
         count = max(ma_period, 30)
@@ -152,14 +160,15 @@ def get_long_entry_indicators(symbol: str, ma_period: int = 50) -> Optional[Dict
                 "close": latest_close,
             }
 
-        # MA (ma_period일)
-        ma_200_data = None
+        # 추세 MA (기간 = ma_period, LONG_MA_PERIOD가 정한다)
+        ma_trend_data = None
         above_ma = None
         if len(df) >= ma_period:
-            ma_200 = float(close.rolling(window=ma_period).mean().iloc[-1])
-            above_ma = latest_close > ma_200
-            ma_200_data = {
-                "ma_200": ma_200,
+            ma_value = float(close.rolling(window=ma_period).mean().iloc[-1])
+            above_ma = latest_close > ma_value
+            ma_trend_data = {
+                "ma": ma_value,
+                "period": ma_period,   # ← 라벨을 값에서 만들기 위해 함께 돌려준다
                 "close": latest_close,
                 "above_ma": above_ma,
             }
@@ -174,7 +183,7 @@ def get_long_entry_indicators(symbol: str, ma_period: int = 50) -> Optional[Dict
 
         confluence = (
             bb_data is not None
-            and ma_200_data is not None
+            and ma_trend_data is not None
             and near_bb_lower
             and above_ma
         )
@@ -183,7 +192,7 @@ def get_long_entry_indicators(symbol: str, ma_period: int = 50) -> Optional[Dict
             "rsi": rsi_value,
             "rsi_prev": rsi_prev,
             "bb": bb_data,
-            "ma_200": ma_200_data,
+            "ma_trend": ma_trend_data,
             "near_bb_lower": near_bb_lower,
             "above_ma": above_ma,
             "confluence": confluence,
