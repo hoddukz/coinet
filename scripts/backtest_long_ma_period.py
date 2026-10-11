@@ -104,13 +104,13 @@ def entry_signal(d: pd.DataFrame, i: int):
             f"BB하단{bb_dist * 100:+.1f}% MA위{(px / m - 1) * 100:+.1f}%")
 
 
-def exit_signal(pos: dict, px: float, held: int):
+def exit_signal(pos: dict, px: float, held: int, sl_pct: float = SL_PCT):
     """청산 판정. (사유, 매도비중) 또는 None. long_track.should_exit 순서."""
     profit = px / pos["entry"] - 1.0
     peak_profit = pos["peak"] / pos["entry"] - 1.0
 
-    if profit <= -SL_PCT:
-        return f"stop_loss ({profit * 100:.2f}% ≤ -{SL_PCT * 100:.0f}%)", pos["qty_frac"]
+    if sl_pct > 0 and profit <= -sl_pct:
+        return f"stop_loss ({profit * 100:.2f}% ≤ -{sl_pct * 100:.0f}%)", pos["qty_frac"]
     if pos["tp_stage"] < 1 and profit >= TP1_PCT:
         return f"take_profit_1 ({profit * 100:+.2f}% ≥ +{TP1_PCT * 100:.0f}%)", TP1_RATIO
     if pos["tp_stage"] == 1 and profit >= TP2_PCT:
@@ -128,7 +128,8 @@ def exit_signal(pos: dict, px: float, held: int):
     return None
 
 
-def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float):
+def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float,
+                  sl_pct: float = SL_PCT):
     """시드를 넣고 실제 계좌처럼 돌린다. 동시 보유 1개(LONG_MAX_POSITIONS=1).
 
     order_krw <= 0 이면 **가용 현금 전액**을 투입한다 (전략 자체의 수익률).
@@ -143,6 +144,7 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float):
     last_bar = {s: (d.index[-1], d["close"].iat[-1]) for s, d in prep.items() if len(d)}
 
     cash = seed
+    in_market = [0]       # 포지션을 들고 있던 날 수 — 단순보유 대비 구조적 열위의 크기
     pos = None            # {sym, entry, krw, qty_frac, peak, tp_stage, armed, entry_date, entry_i}
     ledger, equity = [], []
     last_exit_date = None
@@ -157,7 +159,7 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float):
                 pos["peak"] = max(pos["peak"], px)
                 held = (dt - pos["entry_date"]).days
                 while True:
-                    sig = exit_signal(pos, px, held)
+                    sig = exit_signal(pos, px, held, sl_pct)
                     if sig is None:
                         break
                     reason, sell_frac = sig
@@ -221,6 +223,8 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float):
                     break
 
         # ── 3) 자산 평가 (현금 + 포지션 시가)
+        if pos is not None:
+            in_market[0] += 1
         val = cash
         if pos is not None and pos["sym"] in prep and dt in prep[pos["sym"]].index:
             px = prep[pos["sym"]]["close"].iat[prep[pos["sym"]].index.get_loc(dt)]
@@ -246,7 +250,8 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float):
     entries = led["진입일"].nunique() if len(led) else 0
     return dict(ma=ma_period, final=final, ret=(final / seed - 1) * 100, cagr=cagr,
                 mdd=mdd, entries=entries, closes=len(led), years=years,
-                bh_ret=bh_ret, ledger=led, equity=eq)
+                bh_ret=bh_ret, ledger=led, equity=eq, sl=sl_pct,
+                in_market=in_market[0] / max(len(dates), 1) * 100)
 
 
 def load(data_dir: str, min_bars: int) -> dict:
@@ -270,6 +275,8 @@ def main():
     ap.add_argument("--seed", type=float, default=5_000_000, help="시드 (기본 500만원)")
     ap.add_argument("--order-krw", type=float, default=0,
                     help="주문당 금액. 0이면 가용 현금 전액 (기본 0)")
+    ap.add_argument("--sl", default=str(SL_PCT),
+                    help="손절 비율. 쉼표구분 다중 가능. 0이면 OFF (기본 0.05)")
     ap.add_argument("--ledger", action="store_true", help="거래 원장 전체 출력")
     ap.add_argument("--ledger-max", type=int, default=40)
     a = ap.parse_args()
@@ -288,15 +295,18 @@ def main():
     print("⚠️ 수수료·슬리피지 미반영 · 체결가=당일 종가 · AI청산 제외")
     print("=" * 96)
 
-    rows = [run_portfolio(data, int(p), a.seed, a.order_krw) for p in a.ma.split(",")]
+    rows = [run_portfolio(data, int(p), a.seed, a.order_krw, float(sl))
+            for p in a.ma.split(",") for sl in a.sl.split(",")]
 
-    print(f"\n{'MA':>5} {'진입':>5} {'청산':>5} {'최종자본':>14} {'수익률':>10} "
-          f"{'연환산':>8} {'MDD':>8} {'기간':>7} {'단순보유':>10}")
+    print(f"\n{'MA':>5} {'손절':>6} {'진입':>5} {'최종자본':>14} {'수익률':>10} "
+          f"{'연환산':>8} {'MDD':>8} {'체류':>7} {'단순보유':>11} {'판정':>6}")
     print("-" * 96)
     for r in rows:
-        print(f"{r['ma']:>5} {r['entries']:>5} {r['closes']:>5} {r['final']:>13,.0f}원 "
+        sl = "OFF" if r["sl"] <= 0 else f"{r['sl'] * 100:.0f}%"
+        verdict = "✅우위" if r["ret"] > r["bh_ret"] else "열위"
+        print(f"{r['ma']:>5} {sl:>6} {r['entries']:>5} {r['final']:>13,.0f}원 "
               f"{r['ret']:>+9.1f}% {r['cagr']:>+7.1f}% {r['mdd']:>7.1f}% "
-              f"{r['years']:>6.1f}년 {r['bh_ret']:>+9.1f}%")
+              f"{r['in_market']:>6.1f}% {r['bh_ret']:>+10.1f}% {verdict:>6}")
 
     for r in rows:
         led = r["ledger"]
