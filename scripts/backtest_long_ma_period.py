@@ -238,19 +238,26 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float,
     years = max((eq.index[-1] - eq.index[0]).days / 365.25, 1e-9) if len(eq) else 1.0
     cagr = ((final / seed) ** (1 / years) - 1) * 100 if seed > 0 and final > 0 else 0.0
 
-    # 벤치마크: 전 종목 동일비중 단순보유
-    bh = []
+    # 벤치마크: 전 종목 동일비중 단순보유 — **MDD도 함께 잰다**
+    # (MDD를 비교하지 않으면 "수익률만" 보게 된다. 북극성은 낙폭이 기준이다)
+    bh, curves = [], []
     for s, df in data.items():
         c = df["Close"].astype(float).dropna()
         if len(c) > 1:
             bh.append(c.iloc[-1] / c.iloc[0])
+            curves.append(c / c.iloc[0])
     bh_ret = (float(np.mean(bh)) - 1) * 100 if bh else 0.0
+    bh_mdd = 0.0
+    if curves:
+        port = pd.concat(curves, axis=1).sort_index().ffill().mean(axis=1).dropna()
+        if len(port):
+            bh_mdd = float(((port / port.cummax()) - 1).min() * 100)
 
     led = pd.DataFrame(ledger)
     entries = led["진입일"].nunique() if len(led) else 0
     return dict(ma=ma_period, final=final, ret=(final / seed - 1) * 100, cagr=cagr,
                 mdd=mdd, entries=entries, closes=len(led), years=years,
-                bh_ret=bh_ret, ledger=led, equity=eq, sl=sl_pct,
+                bh_ret=bh_ret, bh_mdd=bh_mdd, ledger=led, equity=eq, sl=sl_pct,
                 in_market=in_market[0] / max(len(dates), 1) * 100)
 
 
@@ -299,14 +306,16 @@ def main():
             for p in a.ma.split(",") for sl in a.sl.split(",")]
 
     print(f"\n{'MA':>5} {'손절':>6} {'진입':>5} {'최종자본':>14} {'수익률':>10} "
-          f"{'연환산':>8} {'MDD':>8} {'체류':>7} {'단순보유':>11} {'판정':>6}")
-    print("-" * 96)
+          f"{'연환산':>8} {'MDD':>8} {'체류':>7} {'단순보유':>11} {'보유MDD':>9} {'MDD판정':>8}")
+    print("-" * 104)
     for r in rows:
         sl = "OFF" if r["sl"] <= 0 else f"{r['sl'] * 100:.0f}%"
-        verdict = "✅우위" if r["ret"] > r["bh_ret"] else "열위"
+        # 🔴 판정은 수익률이 아니라 **MDD 상한**이 먼저다 (사용자 지정: 30% 합격 / 20% 선호)
+        m = abs(r["mdd"])
+        verdict = "✅선호" if m <= 20 else ("✅합격" if m <= 30 else "❌초과")
         print(f"{r['ma']:>5} {sl:>6} {r['entries']:>5} {r['final']:>13,.0f}원 "
               f"{r['ret']:>+9.1f}% {r['cagr']:>+7.1f}% {r['mdd']:>7.1f}% "
-              f"{r['in_market']:>6.1f}% {r['bh_ret']:>+10.1f}% {verdict:>6}")
+              f"{r['in_market']:>6.1f}% {r['bh_ret']:>+10.1f}% {r['bh_mdd']:>8.1f}% {verdict:>8}")
 
     for r in rows:
         led = r["ledger"]
