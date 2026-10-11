@@ -404,7 +404,7 @@ track 분포   SHORT 377 / LONG 17 / **KIS_LONG 1**
 **방향**: KIS 실전 전환 **전에** `ARCHIVE_DIR`를 실제로 분리하고, 불변식 C가
 `KIS_LONG`을 어떻게 다룰지 정한다(별도 집계 or 명시적 제외). 설계 문서도 정정.
 
-### 남은 조치 — 잔재 디렉터리 이름 변경 (⏸ 사용자 승인 대기)
+### ✅ 잔재 디렉터리 이름 변경 — 완료 (2026-10-11, 사용자 실행)
 
 `/volume2/.../coinet/archive` (20M, db·logs·reports·state, `last_update 2026-03-04`)
 
@@ -413,10 +413,25 @@ track 분포   SHORT 377 / LONG 17 / **KIS_LONG 1**
 - coinet 관련 cron은 **전부 주석 처리**됨 (활성은 `coinet-phase3/dump_logs.sh` 하나, 무관)
 
 ```bash
-# 실행
 ssh vpn_hodduk 'cd /volume2/data1/my_project/coinet && mv archive _stale_archive_20260304'
 # 되돌리기
 ssh vpn_hodduk 'cd /volume2/data1/my_project/coinet && mv _stale_archive_20260304 archive'
 ```
-이름을 바꿔도 `ensure_archive_dirs()`가 빈 `archive/`를 다시 만든다 —
-그래서 **위의 출처 보고가 선행 조건이었다** ("파일이 없다 = 빈 아카이브다"라고 외친다).
+sudo는 불필요했다 — 부모가 `drwxrwxrwx`이고 대상 소유자가 접속 사용자(`ddongwonzz`)다.
+
+**변경 후 확인 (2026-10-11)**
+```
+coinet/archive                       없음  ✅
+coinet/_stale_archive_20260304       존재  (20M, Jan 30 생성)
+coinet-phase3/archive/db/..._history 196,965 bytes Oct 8  ← 정본 무변경
+컨테이너                              phase3 / kis / dashboard 3개 전부 Up
+불변식                                A 통과 / B 검증불가 1건 / C MINOR(drift 0)  ← 변동 없음
+archive 경로 관련 에러                없음
+빈 archive 재생성                     없음 (아직 아무도 리포에서 도구를 안 돌렸다)
+```
+
+⚠️ **이름 변경만으로는 끝이 아니다.** `ensure_archive_dirs()`가 디렉터리를
+**자동 생성**하므로, 누가 리포에서 도구를 돌리면 빈 `archive/`가 생기고 "0건"이
+보고된다. 그래서 **출처 보고가 선행 조건이었다** — "파일이 없다 = 빈 아카이브다"를
+외친다. 단 **그 가드는 아직 NAS에 없다**: 이 브랜치가 `main`에 머지되고
+`deploy_nas.sh`(= `git pull origin main`)가 돌아야 적용된다.

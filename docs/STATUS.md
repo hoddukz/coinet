@@ -30,8 +30,8 @@
 
 - **파트별 감사 진행 중** (R02 선행, 읽기 전용): [4] 기록 ✅ `docs/audit/PART4-RECORD.md` / [3] 실행 ✅ `docs/audit/PART3-EXECUTION.md` / [1] 오케스트레이션 ✅ `docs/audit/PART1-ORCHESTRATION.md` / 남은 [5] 관측 / [2] 판단은 9/19 판정 후
 - **LIVE 게이트 신규**: X-02 HALT 트랙이 DRY_RUN에서 도달 불가 — LIVE 전 별도 검증 필수
-- ⏸ **승인 대기 (10/11)**: NAS 잔재 `coinet/archive`(03-04 정지, 20M) 이름 변경.
-  마운트 0건·cron 전부 주석 처리로 안전 검증 완료 → [백로그 §9](work_order/CLEANUP-R02-BACKLOG.md)
+- ⚠️ **머지·배포 필요 (10/11)**: §7·§9 가드(출처 보고·테스트 격리)는 브랜치에만 있다.
+  `main` 머지 + `deploy_nas.sh` 전까지 **NAS에는 적용되지 않는다**
 - **결정 필요 (10/11)**: `scripts/util/phase4_readiness.py`가 삭제된 모듈을 import해
   **아예 돌지 않는다** — 삭제할지 되살릴지 → [백로그 §9](work_order/CLEANUP-R02-BACKLOG.md)
 - **KIS 실전 전환 전 필수 (10/11)**: `coinet-kis`가 암호화폐 장부를 공유한다
