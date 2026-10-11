@@ -10,6 +10,16 @@ Phase 4 준비 상태 점검 스크립트
     python scripts/phase4_readiness.py --check   # 체크리스트만
 
 이 스크립트로 확인되면 Claude 끊어도 됨.
+
+
+🔴 **이 도구는 현재 돌지 않는다 (2026-10-11 확인).**
+아래 import가 **삭제된 모듈**을 가리킨다:
+    src.analysis.market_regime    ← 80c9f31 (Task 2-B-5)에서 삭제
+    src.analysis.timeout_analyzer ← c51800d (Task 2-B-4)에서 삭제
+→ `ModuleNotFoundError`로 즉시 죽는다. CLEANUP 때 호출처를 안 지운 잔재다.
+
+경로 버그(`PROJECT_ROOT` 깊이)는 고쳤으나 **모듈 부재는 고치지 않았다** —
+삭제할지 되살릴지는 사람이 결정할 일이다. CLEANUP-R02-BACKLOG §9 참조.
 """
 
 import os
@@ -18,7 +28,11 @@ import json
 import argparse
 from datetime import datetime, timedelta, timezone
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 🔴 2026-10-11: dirname 2번이면 `scripts/`를 가리킨다 (이 파일은 scripts/<하위>/에 있다).
+# 그래서 `src` import가 깨지고 archive 경로가 `scripts/archive`를 가리켰다.
+# 파일이 하위 디렉터리로 옮겨질 때 깊이를 안 고친 탓이다. (CLEANUP-R02-BACKLOG §9)
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCRIPTS_DIR = os.path.join(PROJECT_ROOT, "scripts")
 sys.path.insert(0, PROJECT_ROOT)
 
 from src.analysis.market_regime import check_market_regime, load_trades_from_history
@@ -260,6 +274,13 @@ def main():
     parser.add_argument("--all", action="store_true", help="전체 실행 (기본)")
 
     args = parser.parse_args()
+
+    # 🔴 무엇을 읽고 있는지 먼저 밝힌다 — 빈/낡은 데이터로 "이상 없음"을 내면 안 된다
+    sys.path.insert(0, SCRIPTS_DIR)
+    from data_source import report_lines
+    print("\n── 데이터 출처 ──")
+    for _ln in report_lines(os.path.join(PROJECT_ROOT, ARCHIVE_DIR)):
+        print(_ln)
 
     # 아무 옵션도 없으면 전체 실행
     run_all = args.all or not (args.regime or args.timeout or args.check)

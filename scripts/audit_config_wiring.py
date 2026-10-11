@@ -41,6 +41,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from data_source import stale_warning as _stale_warning  # noqa: E402  낡음 판정 단일화
+
 # 동적으로 조립해 읽는 설정 — C1에서 오탐이므로 제외
 DYNAMIC_PREFIXES = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "UPBIT_")
 
@@ -52,8 +55,22 @@ def _py_files():
     return [f for f in out if "__pycache__" not in f]
 
 
+ENV_PATH = os.path.join(ROOT, ".env")
+
+
+def env_file_missing():
+    """`.env`가 없으면 C1은 **검사 불가**다 — "0건"과 구분해야 한다.
+
+    🔴 2026-10-11에 실제로 헷갈렸다. 워크트리(.env는 gitignore 대상이라 없다)에서
+       돌리니 C1이 "0건"으로 나왔는데, 직전 기록은 21건이었다. 문제가 사라진 게
+       아니라 **대조할 목록이 비어 있었던 것**이다.
+       C5가 앓던 "조용한 0건"과 똑같은 병이다 (CLEANUP-R02-BACKLOG §9).
+    """
+    return not os.path.exists(ENV_PATH)
+
+
 def _env_keys():
-    p = os.path.join(ROOT, ".env")
+    p = ENV_PATH
     if not os.path.exists(p):
         return []
     keys = []
@@ -457,15 +474,12 @@ def c5_never_executed(history_path=None, stats_path=None):
             f"({gross}건 중 {real}건만 운영). 운영 데이터가 맞는지 확인할 것")
     if real and real < 20:
         warnings.append(f"운영 레코드가 {real}건뿐이다 — 표본이 작아 '0건'의 의미가 약하다")
-    # 낡은 데이터 경고 — 이게 없어서 2026-03-04에 멈춘 파일을 7개월간 못 알아봤다
+    # 낡은 데이터 경고 — 이게 없어서 2026-03-04에 멈춘 파일을 7개월간 못 알아봤다.
+    # 판정은 `data_source`에 모아둔다 (같은 판정을 여러 벌 두면 갈라진다 — X-08 교훈).
     latest = max((f["range"][1] for f in files if f.get("range")), default=None)
-    if latest:
-        age = (_dt.date.today() - _dt.date.fromisoformat(latest)).days
-        if age > 14:
-            warnings.append(
-                f"집계 데이터의 최신 기록이 {latest} — **{age}일 낡았다.** "
-                "컨테이너가 쓰는 경로가 맞는지 확인할 것 "
-                "(`docker inspect <컨테이너> --format '{{range .Mounts}}{{.Source}}{{end}}'`)")
+    _w = _stale_warning(latest)
+    if _w:
+        warnings.append(_w)
     for f in files:
         if f.get("note"):
             warnings.append(f"{f['role']}: {f['note']} ({f['path']}) — "
@@ -496,6 +510,11 @@ def main():
     print("=" * 76)
 
     print(f"\n[C1] .env에 있으나 코드 참조 0회 — {len(r['C1_unreferenced'])}건")
+    if env_file_missing():
+        # 🔴 "0건"으로 읽히면 안 된다. 대조할 목록 자체가 없다.
+        print(f"     🔴 **검사 불가** — `.env`가 없다 ({os.path.relpath(ENV_PATH, ROOT)}). "
+              "0건은 '문제 없음'이 아니라 '확인 안 함'이다")
+        print("        .env는 gitignore 대상이다 — 워크트리/CI에서는 없는 게 정상이다")
     for k in r["C1_unreferenced"]:
         print(f"     {k}")
 

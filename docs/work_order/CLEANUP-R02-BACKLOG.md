@@ -312,7 +312,111 @@ A/B 결론 *"AI 게이트 영구 제거"*(`AB-TEST-ENTRY-GATE.md:110`)가 조용
 
 **원인은 안 고쳤다** — 리포 옆 잔재 자체. 불변식 검사·대시보드·정정 스크립트가
 같은 함정을 공유하는지 **전수 확인 필요** (읽기 전용이라 위험 0).
-**방향**: 새 설정을 만들 필요가 없다 — **`ARCHIVE_DIR` env가 이미 있다**
-(`src/paths/paths.py:20`, 기본값 `"archive"` = **cwd 상대 경로**). 즉 도구를 어디서
-돌리느냐가 데이터를 결정해왔다. ① 배포/감사 시 `ARCHIVE_DIR`를 정본으로 명시하고
-② 리포 옆 `coinet/archive/db`는 `_stale_20260304/`로 이름을 바꿔 오독을 물리적으로 차단.
+**뿌리**: 새 설정이 필요한 게 아니다 — **`ARCHIVE_DIR` env가 이미 있다**
+(`src/paths/paths.py:20`, 기본값 `"archive"` = **cwd 상대**). 즉 도구를 **어디서
+돌리느냐가** 어떤 데이터를 읽느냐를 결정해왔다.
+
+함정이 하나 더 있다: `ensure_archive_dirs()`가 디렉터리를 **자동 생성**한다.
+그래서 잔재를 지우면 도구가 빈 `archive/`를 만들고 "0건"을 멀쩡하게 보고한다.
+**없는 데이터와 0건인 데이터를 구분해야 한다.**
+
+---
+
+## 전수 조사 — 경로 해석 지점 (2026-10-11, 읽기 전용)
+
+깨뜨린 가정: **"도구가 읽는 데이터 = 운영 데이터"**
+
+### 운영 런타임은 정상이다
+세 컨테이너 모두 `/volume2/.../coinet-phase3/archive`를 마운트하고
+(`phase3`·`kis` → `/app/archive`, `dashboard` → `/data`), **전부 `ARCHIVE_DIR` 미설정**
+→ cwd(`/app`) 상대 `archive`가 마운트에 정확히 떨어진다. 운영 불변식 실측:
+`A:통과 / B:검증 불가 1건 / C:MINOR(기준선 대비 drift 0)`.
+> ⚠️ 조사 중 "C가 MAJOR일 수 있다"고 의심했으나 **아니었다.** 운영은 건강하다.
+
+### 도구별 판정
+
+| 지점 | 방식 | 판정 |
+|---|---|---|
+| `main.py:599` `DB_DIR/STATE_DIR` | `paths.py` (cwd 상대) | ✅ 컨테이너 cwd=/app → 마운트 |
+| `scripts/score_shadow.py` | 경로를 **필수 인자**로 받음 | ✅ 가장 안전한 설계 |
+| `scripts/apply_ledger_adjustment.py:79` | 기본 `/app/archive` | ✅ 호스트에선 없는 경로 → fail-loud |
+| `scripts/repair_multi_position.py:134` | 기본 `/app/archive/state` | ✅ fail-loud |
+| `dashboard/app.py:47` | `DATA_DIR` 기본 `/data` | ✅ 호스트엔 없음 → 빈 데이터+error (PART5 V22) |
+| `scripts/replay_ledger.py:212` | 기본 `"."` (cwd) | 🟡 조용히 cwd를 읽는다 |
+| `src/filters/trend_filter.py:47` | `Path("archive/state")` 하드코딩 | 🟡 `ARCHIVE_DIR` 무시. 지금은 마운트 격리라 무해 (PART4 §3 기지적) |
+| `scripts/ops/live_monitor.py` | `ARCHIVE_DIR` cwd 상대, 경고 없음 | 🔴 **수정함** (아래) |
+| `scripts/util/phase4_readiness.py` | `PROJECT_ROOT + ARCHIVE_DIR` | 🔴 **죽어 있었다** (아래) |
+
+### 🔴 조사가 찾은 실제 버그 2건 — `PROJECT_ROOT`가 한 단계 어긋났다
+
+두 파일 모두 `scripts/<하위>/`에 있는데 `dirname`을 **2번만** 한다
+→ `PROJECT_ROOT`가 `scripts/`를 가리킨다. 파일을 하위 디렉터리로 옮길 때
+깊이를 안 고친 탓이다.
+
+```
+phase4_readiness.py   → ModuleNotFoundError: No module named 'src'
+                         **아예 돌지 않는다.** archive 경로도 `scripts/archive`(없는 경로)
+live_monitor.py       → `scripts/.env`를 읽으려 해 .env가 **한 번도 로드되지 않았다**
+                         게다가 레코드 **1건**짜리 아카이브로 "✅ 위험 신호 없음" 보고
+                         ← 가장 나쁜 종류의 통과
+```
+
+**수정(2026-10-11)**: `dirname` 3번으로 교정 + 두 도구가 시작할 때 **데이터 출처를
+먼저 출력**하게 했다. `live_monitor` 실행 결과:
+```
+── 데이터 출처 ──
+  데이터 출처: /Users/.../coinet/archive
+  레코드 1건  2026-02-12~2026-02-12
+  🔴 최신 기록이 2026-02-12 — 241일 낡았다. 컨테이너가 쓰는 경로가 맞는지 확인할 것
+  ⚠️ 정본이 아니다. 정본은 /volume2/.../coinet-phase3/archive
+```
+
+판정은 `scripts/data_source.py`(신규) 한 곳에 모았다 — C5의 낡음 판정도 여기서
+가져간다. 같은 판정을 여러 벌 두면 갈라진다(X-08 교훈).
+
+**`phase4_readiness.py`는 모듈 부재를 안 고쳤다.** import가 삭제된 모듈을 가리킨다
+(`market_regime` ← `80c9f31`, `timeout_analyzer` ← `c51800d`). CLEANUP 때 호출처를
+안 지운 잔재다. **삭제할지 되살릴지는 사람이 결정할 일**이라 파일 상단에 표시만 남겼다.
+
+### 🟡 신규 — `coinet-kis`가 암호화폐 장부를 공유한다
+
+```
+coinet-phase3  /volume2/.../coinet-phase3/archive -> /app/archive   ARCHIVE_DIR 미설정
+coinet-kis     /volume2/.../coinet-phase3/archive -> /app/archive   ARCHIVE_DIR 미설정  ← 같은 곳
+```
+
+`KIS-AB-DESIGN.md:63`은 *"아카이브 `coinet-kis-a/archive` / `coinet-kis-b/archive`
+(ARCHIVE_DIR 분리)"*라 적었으나 **실제로는 분리돼 있지 않다.** 증거 — 운영
+`position_history.json`에 주식 거래가 섞여 있다:
+
+```
+track 분포   SHORT 377 / LONG 17 / **KIS_LONG 1**
+심볼         069500 (KODEX 200)   ← KRW- 아닌 유일한 심볼
+```
+
+**지금은 영향이 작다**: 불변식 C는 `track in ("LONG","SHORT")`만 세므로
+(`invariants.py:237`) `KIS_LONG`은 집계에서 빠진다. 1건이라 무해하다.
+**실전 전환 시 건수 대조가 조용히 어긋난다.** 장부 4층 분리 원칙
+(`project_ledger_principles`) 위반이기도 하다.
+또한 `trend_filter.py:47` 하드코딩이 여기서 의미를 갖는다 — KIS와 암호화폐가
+같은 `archive/state`를 쓰므로 `trend_filter_*.json`을 **공유**한다.
+
+**방향**: KIS 실전 전환 **전에** `ARCHIVE_DIR`를 실제로 분리하고, 불변식 C가
+`KIS_LONG`을 어떻게 다룰지 정한다(별도 집계 or 명시적 제외). 설계 문서도 정정.
+
+### 남은 조치 — 잔재 디렉터리 이름 변경 (⏸ 사용자 승인 대기)
+
+`/volume2/.../coinet/archive` (20M, db·logs·reports·state, `last_update 2026-03-04`)
+
+안전 검증 완료:
+- **어떤 컨테이너도 마운트하지 않는다** (`docker inspect` 전수 확인)
+- coinet 관련 cron은 **전부 주석 처리**됨 (활성은 `coinet-phase3/dump_logs.sh` 하나, 무관)
+
+```bash
+# 실행
+ssh vpn_hodduk 'cd /volume2/data1/my_project/coinet && mv archive _stale_archive_20260304'
+# 되돌리기
+ssh vpn_hodduk 'cd /volume2/data1/my_project/coinet && mv _stale_archive_20260304 archive'
+```
+이름을 바꿔도 `ensure_archive_dirs()`가 빈 `archive/`를 다시 만든다 —
+그래서 **위의 출처 보고가 선행 조건이었다** ("파일이 없다 = 빈 아카이브다"라고 외친다).

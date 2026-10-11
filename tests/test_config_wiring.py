@@ -341,3 +341,16 @@ class TestNeverExecuted:
         assert r["observed"].get("take_profit_2") == 1, \
             f"같은 디렉터리의 장부를 못 찾았다: {r['observed']}"
         assert r["sources"]["take_profit_2"] == ["all_trades"], r["sources"]
+
+    def test_env이_없으면_C1을_0건으로_읽지_않게_경고한다(self):
+        """🔴 2026-10-11에 실제로 헷갈렸다. 워크트리(.env 없음)에서 돌리니 C1이
+        "0건"으로 나왔는데 직전 기록은 21건이었다. 문제가 사라진 게 아니라
+        **대조할 목록이 비어 있었다.** C5가 앓던 '조용한 0건'과 같은 병이다.
+        """
+        from audit_config_wiring import env_file_missing, ENV_PATH
+        import os
+
+        assert env_file_missing() == (not os.path.exists(ENV_PATH)), \
+            "`.env` 부재 판정이 실제 파일 상태와 다르다"
+        src = open("scripts/audit_config_wiring.py", encoding="utf-8").read()
+        assert "검사 불가" in src, "C1이 '0건'과 '확인 안 함'을 구분해 출력해야 한다"
