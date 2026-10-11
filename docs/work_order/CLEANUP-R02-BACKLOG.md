@@ -192,3 +192,91 @@ except Exception as e:
 
 둘 다 **fail-open 성격**이다(실패 시 보수적으로 막지 않고 통과). 가드레일과 반대 방향.
 → DCA 활성화 전에 708은 반드시 처리. 819는 Phase 3에서 시간 계산 단일화 시 함께.
+
+## 2026-10-11 추가 (C5 감사 재검증 중 발견)
+
+### 🔴 7. 테스트가 **운영 이력 파일에 직접 쓴다** — 감사 데이터가 오염된다
+
+`archive/db/position_history.json` 149건 중 **148건이 테스트 합성 레코드**다.
+실거래는 1건(`reconcile_live_cleared`, 02-12)뿐인데 `take_profit` 46건으로 보였다.
+
+```
+4건 1세트가 테스트 실행마다 추가된다 (2026-10-05 하루에 11세트 = 44건):
+  take_profit      pnl 1404   entry_reason=test_buy
+  test             pnl  990   entry_reason=test_0
+  reconcile_cleared ×2        entry_reason=테스트 진입
+모두 entry_time ≈ exit_time (보유 1초 미만) ← 실거래 불가능한 서명
+```
+
+**원인**: `src/state/position_history.py:20` `HISTORY_FILE = get_db_path(...)`가
+모듈 수준 상수라서, 상태 파일 경로만 `tmp_path`로 바꾼 테스트가 히스토리는
+**운영 경로에 쓴다.**
+
+| 범인 | 비고 |
+|---|---|
+| `tests/test_p1_610_multi_position.py:54,79` | `entry_reason="test_buy"` |
+| `tests/test_reconcile_dry_run_guard.py:51` | `entry_reason="테스트 진입"` |
+| `tests/test_pnl.py` | `test`/`take_profit` 세트 |
+
+**영향**: 불변식·C5·대시보드가 모두 이 파일을 읽는다. "실행 흔적" 판단의 1차 근거다.
+**완화(2026-10-11 적용)**: C5가 합성 레코드를 제외하고 출처·건수·기간을 출력한다
+(`_synthetic_why()`). **원인은 안 고쳤다** — 테스트가 운영 경로에 쓰는 것 자체.
+**방향**: `append_history`에 경로를 주입할 필요도 없다 — 테스트가
+**`ARCHIVE_DIR`를 `tmp_path`로 설정**하면 된다 (`src/paths/paths.py:20`). 단
+`ARCHIVE_DIR`는 import 시점에 읽히므로 `monkeypatch.setenv` + 모듈 리로드 또는
+conftest에서 세션 단위로 지정해야 한다. 겸사겸사 오염된 148건 정리 필요
+(불변식 재계산 주의).
+
+✅ **실증(2026-10-11)**: `ARCHIVE_DIR=<tmp> pytest tests/`로 전체 144건을 돌렸더니
+오염 레코드 4건이 전부 tmp로 가고 **운영 파일은 149건 그대로**였다. 1줄로 막힌다.
+
+### 🟡 8. 로컬 리포 `.env`가 NAS와 어긋난다 — A/B 결론이 조용히 뒤집힐 수 있다
+
+```
+로컬 리포 .env:199   SHORT_ENTRY_MODE=ai     ← 낡았다 (mtime 10/3)
+NAS  .env            SHORT_ENTRY_MODE=rule   ← 운영 실제
+coinet-phase3 로그   entry_mode=rule         ← 확정
+```
+
+`.env`는 gitignore(`.gitignore:47`) 대상이라 두 파일이 독립이고, `deploy_nas.sh:37`은
+**NAS의** `.env`를 주입하므로 **지금은 안전하다.** 그러나 로컬 `.env`를 NAS로 복사하면
+A/B 결론 *"AI 게이트 영구 제거"*(`AB-TEST-ENTRY-GATE.md:110`)가 조용히 무효화된다.
+
+**이번 세션에서 실제로 오판을 유발했다**: `signal` 0건 조사가 "A는 rule"을 *문서*
+근거로 썼고, 리포 `.env`를 보면 반대로 보여 결론을 의심해야 했다. 운영 로그로 확인함.
+
+**방향**: ① 로컬 `.env`를 `rule`로 맞추거나 ② `.env.local-stale` 같은 이름으로
+혼동을 차단. 어느 쪽이든 **"설정의 정본이 어디인가"를 한 줄로 명시**할 것.
+(중간 완화: `deploy_nas.sh` 배포 후 `printenv SHORT_ENTRY_MODE` 자동 출력)
+
+### 🔴 9. NAS 리포 옆 `archive/db`가 **7개월 전에 멈춘 잔재**다 — 감사가 이걸 읽었다
+
+```
+/volume2/.../coinet-phase3/archive/db   ← 컨테이너 마운트 = 정본 (10-03까지, 395건)
+/volume2/.../coinet/archive/db          ← 🔴 last_update 2026-03-04 (215일 낡음, 227건)
+<로컬 리포>/archive/db                   ← 🔴 149건 중 148건 테스트 합성 (§7)
+```
+
+`deploy_nas.sh:22-29`가 마운트하는 경로는 `/volume2/data1/my_project/**$arch**/archive`
+이고 `$arch=coinet-phase3`이다. 그런데 **리포는 `/volume2/.../coinet`** 에 있다.
+따라서 리포 기준(`ROOT`)으로 데이터를 찾는 도구는 전부 **잔재를 읽는다.**
+
+**실측 — 같은 도구·같은 코드인데 데이터만 바꿔 결과가 갈렸다:**
+
+| 읽은 데이터 | C5 0건 | 기간 |
+|---|---|---|
+| 정본 `coinet-phase3/archive/db` | **8종** | 2026-04-19 ~ 10-03 (395건) |
+| NAS 리포 옆 `coinet/archive/db` | 12종 | 2026-01-30 ~ 03-04 |
+| 로컬 리포 `archive/db` | 18종 | 2026-02-12 (운영 1건) |
+
+**왜 7개월간 아무도 몰랐나**: 집계가 *멀쩡한 숫자*를 냈다. 에러도 경고도 없었다.
+**완화(2026-10-11 적용)**: C5가 ① 정본 경로를 1순위로 보고 ② 출처·건수·기간을 항상
+출력하고 ③ 최신 기록이 14일보다 낡으면 경고한다. 장부는 **히스토리와 같은 디렉터리**
+에서 찾는다(서로 다른 세대를 짝지으면 "한쪽에만 있다" 탐지가 통째로 거짓이 된다).
+
+**원인은 안 고쳤다** — 리포 옆 잔재 자체. 불변식 검사·대시보드·정정 스크립트가
+같은 함정을 공유하는지 **전수 확인 필요** (읽기 전용이라 위험 0).
+**방향**: 새 설정을 만들 필요가 없다 — **`ARCHIVE_DIR` env가 이미 있다**
+(`src/paths/paths.py:20`, 기본값 `"archive"` = **cwd 상대 경로**). 즉 도구를 어디서
+돌리느냐가 데이터를 결정해왔다. ① 배포/감사 시 `ARCHIVE_DIR`를 정본으로 명시하고
+② 리포 옆 `coinet/archive/db`는 `_stale_20260304/`로 이름을 바꿔 오독을 물리적으로 차단.

@@ -32,6 +32,7 @@ r"""
 """
 
 import ast
+import datetime as _dt
 import glob
 import json
 import os
@@ -252,6 +253,47 @@ def c4_formula_divergence():
 # 🔴 중요 — "0건"은 "버그"가 아니라 "검증 안 됨"이다
 #   발생 조건이 아직 오지 않은 것(HALT는 LIVE에서만)과
 #   도달 불가한 것을 집계만으로는 구분할 수 없다. 그래서 판정하지 않고 **보고만** 한다.
+#
+# 🔴 더 중요 — "0건"이 **사실이 아닐 수도** 있다 (2026-10-05 발견, 10-11 보강)
+#   `take_profit_2`는 실제로 발동했는데 집계가 0건으로 봤다(기록 누락).
+#   그래서 0건을 보면 "버그인가?"보다 **"정말 0건인가?"** 를 먼저 물어야 한다.
+#   집계가 거짓말하는 경로가 셋이다:
+#     (1) 기록 누락     — 한쪽 파일에만 남는다          → 두 파일을 모두 본다
+#     (2) 데이터 오염   — 테스트 레코드가 섞인다        → 합성 레코드를 제외한다
+#     (3) 출처 불명     — 낡은/로컬 파일을 조용히 읽는다 → 출처·건수·기간을 반드시 출력한다
+#   (2)(3)은 이 검사가 **파일이 없을 때만** 에러를 내던 탓에 오래 숨어 있었다.
+
+
+# 테스트가 만든 "가짜 청산 기록"을 운영 실적으로 집계하면 안 된다.
+# 실제 사례: 로컬 `archive/db/position_history.json` 149건 중 **148건이 테스트 합성**
+#   이었다 (tests/test_p1_610_multi_position.py, test_reconcile_dry_run_guard.py,
+#   test_pnl.py 가 운영 경로에 직접 쓴다 — 테스트를 돌릴 때마다 4건씩 늘어난다).
+#   실거래는 1건(`reconcile_live_cleared`)뿐인데 `take_profit` 46건으로 보였다.
+TEST_EXIT_REASONS = frozenset({"test", "force_exit_test", "test_force_exit"})
+TEST_ENTRY_MARKERS = ("test", "테스트")
+# 진입~청산이 1초 미만이면 실거래가 아니다. 운영은 분 단위 사이클이고
+# PriceWatcher도 10초 간격이다. 실제 reconcile 기록은 보유가 며칠이다.
+SYNTHETIC_HOLD_SEC = 1.0
+
+
+def _parse_dt(v):
+    try:
+        return _dt.datetime.fromisoformat(str(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _synthetic_why(r):
+    """합성(테스트) 레코드면 그 이유를, 실거래로 보이면 None을 돌려준다."""
+    if str(r.get("exit_reason", "")) in TEST_EXIT_REASONS:
+        return "exit_reason=test"
+    entry_reason = str(r.get("entry_reason", "")).lower()
+    if any(m in entry_reason for m in TEST_ENTRY_MARKERS):
+        return "entry_reason=test"
+    a, b = _parse_dt(r.get("entry_time")), _parse_dt(r.get("exit_time"))
+    if a and b and 0 <= (b - a).total_seconds() < SYNTHETIC_HOLD_SEC:
+        return "hold<1s"
+    return None
 
 
 def _exit_reason_catalog():
@@ -290,19 +332,39 @@ def c5_never_executed(history_path=None, stats_path=None):
              `position_history`에만 안 남았던 것이다.
     → **두 기록을 모두 본다.** 한쪽에라도 있으면 "실행됨"이다.
 
-    Returns: {"catalog": N, "observed": {...}, "never": [...], "sources": {...}}
+    🔴 2026-10-11 2차 수정 — 집계가 거짓말하는 나머지 경로를 막는다:
+       (2) **테스트 레코드 제외.** 로컬 `archive/db/position_history.json`은
+           149건 중 148건이 테스트 합성이었다. `take_profit` 46건으로 보였지만
+           실거래는 1건뿐이다. 합성 레코드는 "운영에서 실행됨"의 증거가 아니다.
+       (3) **출처를 반드시 출력한다.** 이전엔 파일이 *없을 때만* 에러를 냈다.
+           낡은 파일·로컬 파일을 찾으면 조용히 권위 있는 집계처럼 보고했다.
+           이제 경로·총건수·제외건수·기간을 `meta`에 담아 함께 돌려준다.
+
+    Returns: {"catalog": N, "observed": {...}, "never": [...], "sources": {...},
+              "meta": {"files": [...], "warnings": [...]}}
+              observed = **합성 제외 후** 운영 집계
+              meta.files[].excluded_by = 제외 사유별 건수
     """
     catalog = _exit_reason_catalog()
+    # 🔴 경로 순서가 결과를 바꾼다 (2026-10-05 실측, 같은 도구·같은 코드):
+    #      coinet-phase3/archive/db  (컨테이너 마운트 = 정본)  → 0건 **8종**
+    #      NAS 리포 옆 coinet/archive/db (2026-03-04에 멈춘 잔재) → 0건 **12종**
+    #      로컬 리포 archive/db (149건 중 148건 테스트 합성)      → 0건 **18종**
+    #    NAS에서 돌리면 ROOT가 `/volume2/.../coinet`이라 **낡은 잔재**를 읽었다.
+    #    그래서 컨테이너가 실제로 쓰는 경로를 1순위로 둔다.
+    LIVE_DB = "/volume2/data1/my_project/coinet-phase3/archive/db"
     paths = [history_path] if history_path else [
+        os.path.join(LIVE_DB, "position_history.json"),
         os.path.join(ROOT, "archive", "db", "position_history.json"),
         os.path.join(ROOT, "archive", "position_history", "position_history.json"),
     ]
-    records = None
-    for p in paths:
-        if p and os.path.exists(p):
+    records, hist_path = None, None
+    for cand in paths:
+        if cand and os.path.exists(cand):
             try:
-                d = json.load(open(p, encoding="utf-8"))
+                d = json.load(open(cand, encoding="utf-8"))
                 records = d["records"] if isinstance(d, dict) and "records" in d else d
+                hist_path = cand
                 break
             except (OSError, json.JSONDecodeError, KeyError):
                 continue
@@ -310,35 +372,110 @@ def c5_never_executed(history_path=None, stats_path=None):
         return {"catalog": len(catalog), "observed": {}, "never": [],
                 "error": "position_history.json을 찾을 수 없다 — NAS 데이터로 돌릴 것"}
 
-    def _tally(rows, into, label):
+    observed, sources, files = {}, {}, []
+
+    def _tally(rows, path, role, label):
+        """합성 레코드를 걸러내고 집계한다. 출처 통계를 files에 append한다."""
+        total = counted = 0
+        excluded_by, times = {}, []
         for r in rows:
             if not isinstance(r, dict):
+                continue
+            total += 1
+            why = _synthetic_why(r)
+            if why:
+                excluded_by[why] = excluded_by.get(why, 0) + 1
                 continue
             reason = str(r.get("exit_reason", ""))
             for prefix in ("closed_", "reconcile_", "recovered_closing_"):
                 if reason.startswith(prefix):
                     reason = reason[len(prefix):]
             base = reason.split(" ")[0]  # "take_profit (10.45% >= ...)" 꼬리 제거
-            if base:
-                into[base] = into.get(base, 0) + 1
-                sources.setdefault(base, set()).add(label)
+            if not base:
+                # 청산 사유가 없는 레코드 = 진입(BUY) 기록이다. 청산 집계 대상이 아니다.
+                # 🔴 이것도 반드시 세어서 보고한다. 조용히 버리면
+                #    "제외 85건"인데 내역 합이 17건인 식으로 숫자가 안 맞는다
+                #    (실제로 NAS 데이터 227건 중 74건이 진입 기록이었다).
+                excluded_by["청산사유 없음(진입기록)"] = \
+                    excluded_by.get("청산사유 없음(진입기록)", 0) + 1
+                continue
+            counted += 1
+            t = _parse_dt(r.get("exit_time") or r.get("timestamp"))
+            if t:
+                times.append(t)   # 집계에 **쓴** 레코드의 기간만 보고한다
+            observed[base] = observed.get(base, 0) + 1
+            sources.setdefault(base, set()).add(label)
+        files.append({
+            "role": role,
+            "path": os.path.relpath(path, ROOT) if path else None,
+            "total": total,
+            "counted": counted,
+            "excluded": total - counted,
+            "excluded_by": excluded_by,
+            "range": [min(times).isoformat()[:10], max(times).isoformat()[:10]] if times else None,
+        })
 
-    observed, sources = {}, {}
-    _tally(records, observed, "history")
+    _tally(records, hist_path, "position_history", "history")
 
     # all_trades도 함께 — history 기록 누락을 "실행 안 됨"으로 오판하지 않기 위해
-    sp = stats_path or os.path.join(ROOT, "archive", "db", "trading_stats.json")
+    sp = stats_path
+    if not sp:
+        for cand in (os.path.join(os.path.dirname(hist_path or ""), "trading_stats.json"),
+                     os.path.join(ROOT, "archive", "db", "trading_stats.json")):
+            # 장부는 **히스토리와 같은 디렉터리**에서 찾는다.
+            # 서로 다른 세대의 파일을 짝지으면 "한쪽에만 있다"가 전부 거짓이 된다.
+            if cand and os.path.exists(cand):
+                sp = cand
+                break
+        sp = sp or os.path.join(ROOT, "archive", "db", "trading_stats.json")
     if os.path.exists(sp):
         try:
             _tally(json.load(open(sp, encoding="utf-8")).get("all_trades", []),
-                   observed, "all_trades")
+                   sp, "trading_stats.all_trades", "all_trades")
         except (OSError, json.JSONDecodeError):
-            pass
+            files.append({"role": "trading_stats.all_trades",
+                          "path": os.path.relpath(sp, ROOT), "total": 0, "counted": 0,
+                          "excluded": 0, "excluded_by": {}, "range": None,
+                          "note": "읽기 실패"})
+    else:
+        files.append({"role": "trading_stats.all_trades",
+                      "path": os.path.relpath(sp, ROOT), "total": 0, "counted": 0,
+                      "excluded": 0, "excluded_by": {}, "range": None,
+                      "note": "파일 없음"})
+
+    # ── 출처가 운영 데이터인지 소리 내어 의심한다
+    warnings = []
+    real = sum(f["counted"] for f in files)
+    gross = sum(f["total"] for f in files)
+    if real == 0:
+        warnings.append(
+            f"집계 대상 레코드가 0건이다 (원본 {gross}건 전부 테스트/합성). "
+            "이 결과로 '0건'을 판단하면 안 된다 — 운영 데이터로 다시 돌릴 것")
+    elif gross and real < gross * 0.5:
+        warnings.append(
+            f"레코드의 {100 * (gross - real) / gross:.0f}%가 테스트/합성이다 "
+            f"({gross}건 중 {real}건만 운영). 운영 데이터가 맞는지 확인할 것")
+    if real and real < 20:
+        warnings.append(f"운영 레코드가 {real}건뿐이다 — 표본이 작아 '0건'의 의미가 약하다")
+    # 낡은 데이터 경고 — 이게 없어서 2026-03-04에 멈춘 파일을 7개월간 못 알아봤다
+    latest = max((f["range"][1] for f in files if f.get("range")), default=None)
+    if latest:
+        age = (_dt.date.today() - _dt.date.fromisoformat(latest)).days
+        if age > 14:
+            warnings.append(
+                f"집계 데이터의 최신 기록이 {latest} — **{age}일 낡았다.** "
+                "컨테이너가 쓰는 경로가 맞는지 확인할 것 "
+                "(`docker inspect <컨테이너> --format '{{range .Mounts}}{{.Source}}{{end}}'`)")
+    for f in files:
+        if f.get("note"):
+            warnings.append(f"{f['role']}: {f['note']} ({f['path']}) — "
+                            "한쪽만 보면 기록 누락을 '실행 안 됨'으로 오판한다")
 
     never = sorted(k for k in catalog if observed.get(k, 0) == 0)
     return {"catalog": len(catalog), "observed": observed, "never": never,
             "defs": catalog,
-            "sources": {k: sorted(v) for k, v in sources.items()}}
+            "sources": {k: sorted(v) for k, v in sources.items()},
+            "meta": {"files": files, "warnings": warnings}}
 
 
 def main():
@@ -380,19 +517,42 @@ def main():
         for l in locs:
             print(f"        └ {l}")
 
-    c5 = c5_never_executed()
+    c5 = r["C5_never_executed"]   # 재호출하지 않는다 (파일을 두 번 읽는다)
     print(f"\n[C5] 코드에 있으나 실행 흔적 0건 — {len(c5.get('never', []))}건 "
           f"(정의 {c5.get('catalog', 0)}종)")
     if c5.get("error"):
         print(f"     ⚠️ {c5['error']}")
     else:
+        meta = c5.get("meta", {})
+
+        # ── 출처를 먼저 밝힌다. 이게 없으면 낡은 파일로 낸 숫자를 구분할 수 없다
+        print("     ── 집계에 쓴 데이터 ──")
+        for f in meta.get("files", []):
+            rng = f" {f['range'][0]}~{f['range'][1]}" if f.get("range") else " 기간없음"
+            note = f"  ⚠️{f['note']}" if f.get("note") else ""
+            print(f"     {f['role']:26s} {f['path']}")
+            print(f"       {'운영 ' + str(f['counted']) + '건':12s}"
+                  f" / 원본 {f['total']}건 (제외 {f['excluded']}건){rng}{note}")
+            if f.get("excluded_by"):
+                detail = ", ".join(f"{k} {v}건" for k, v in sorted(f["excluded_by"].items()))
+                print(f"       제외 내역: {detail}")
+
+        for w in meta.get("warnings", []):
+            print(f"     🔴 {w}")
+
         print("     🔴 '0건'은 버그가 아니라 **검증 안 됨**이다 "
               "(발생 조건이 아직 안 온 것과 도달 불가를 구분할 수 없다)")
+        print("     🔴 그리고 '정말 0건인가'를 먼저 의심할 것 — 위 출처를 보고 판단한다")
         for k in c5["never"]:
             print(f"     {k:24s} ← {', '.join(c5['defs'][k][:2])}")
-        print("     ── 실행된 것 ──")
+        print("     ── 실행된 것 (운영 레코드만) ──")
+        if not c5["observed"]:
+            print("     (없음)")
         for k, v in sorted(c5["observed"].items(), key=lambda x: -x[1])[:8]:
-            print(f"     {k:24s} {v}건")
+            src = ", ".join(c5.get("sources", {}).get(k, []))
+            # 한쪽에만 있으면 기록 누락 신호 — 단 reconcile(cleared)은 장부에 안 남는 게 정상
+            flag = "  ← 한쪽 기록에만" if src and "," not in src else ""
+            print(f"     {k:24s} {v}건  [{src}]{flag}")
 
     print("\n" + "=" * 76)
     return 0

@@ -7,7 +7,7 @@
 > 세부 내용은 넣지 않는다 — 상태 한 줄 + 링크만. 1페이지 유지.
 > 방향·판정 기준은 [NORTH_STAR.md](NORTH_STAR.md) (헌법, 이 문서보다 우선)
 
-**최종 갱신:** 2026-10-05 (2차)
+**최종 갱신:** 2026-10-11 (C5 재검증 — 10/5 결론 중 2건 정정)
 
 ## 갈래별 현재 위치 (상한 3개)
 
@@ -56,29 +56,54 @@
 
 ## 🔴 C5 검사가 새로 찾은 것 (2026-10-05)
 
-`scripts/audit_config_wiring.py` C5 — 정의된 청산 사유 **18종 중 9종이 실행 흔적 0건**
+`scripts/audit_config_wiring.py` C5 — 정의된 청산 사유 **18종 중 8종이 실행 흔적 0건**
+(최초 보고는 9종. `take_profit_2`는 집계 결함이었고 `b2f0e1f`에서 빠졌다)
+
+> ✅ **재검증 완료 (2026-10-11).** 정본 데이터로 돌려 **0건 8종**을 재현했다
+> (`take_profit_2` 제외 후 — 아래 표 참조). **단 경로를 틀리면 숫자가 바뀐다:**
+>
+> | 읽은 데이터 | 0건 | 기간 |
+> |---|---|---|
+> | ✅ `coinet-phase3/archive/db` (컨테이너 마운트 = **정본**) | **8종** | 04-19~10-03, 395건 |
+> | ❌ NAS 리포 옆 `coinet/archive/db` (03-04에 멈춘 잔재) | 12종 | 01-30~03-04 |
+> | ❌ 로컬 리포 `archive/db` (149건 중 148건 테스트 합성) | 18종 | 02-12 1건 |
+>
+> 같은 도구·같은 코드인데 **데이터만 바뀌어 8/12/18로 갈렸다.** NAS에서 돌리면
+> `ROOT`가 리포라서 **낡은 잔재**를 읽었다. → C5가 이제 출처·건수·기간·낡음을
+> 항상 출력하고 정본 경로를 1순위로 본다 (`audit_config_wiring.py` 2차 수정).
 
 | 사유 | 상태 |
 |---|---|
-| 🔴 **`take_profit_2`** | **5개월간 0건.** TP2(+20%)에 도달한 적 없음 |
+| ⚪ **`take_profit_2`** | **정정됨 — 0건이 아니다.** 2026-08-20에 발동했다(`all_trades`, +1,113원). `position_history`에만 누락됐던 것 (부분익절 기록 누락 버그, 8/23 `a9eabba`에서 수정). C5의 집계 결함이었고 `b2f0e1f`에서 고쳤다 |
 | ⚪ `breakeven_stop` | **조사 완료 — 수정 불필요.** TP3의 백업이었고 TP3 수정으로 역할이 소멸했다 (아래) |
 | 🟡 `max_hold_timeout` | 오늘 활성화(이전 OFF) — 앞으로 발동 예상 |
 | ⚪ `none` (SHORT) | **조사 완료.** 청산 사유가 아님 — `no_position`/`hold`를 뜻하는 값. 0건 정상 |
-| ⚪ `signal` (SHORT) | **조사 완료.** `entry_mode=="ai"` 전용(`short_track:961`). A는 `rule`이고 B를 삭제했으므로 **영구 0건** |
+| ⚪ `signal` (SHORT) | **확인 완료 (운영 로그).** `coinet-phase3` 로그가 `entry_mode=rule` → `short_track:961`(`entry_mode=="ai"` 전용)에 도달 불가. **영구 0건 맞다.** ⚠️ 단 로컬 리포 `.env`는 `ai`로 낡았다 → 아래 §`signal` |
 | 🟡 `symbol_switch` (SHORT) | **조사 완료 — 미구현 기능.** 아래 참조 |
 | ⚪ `force_exit_test` / `test_force_exit` / `manual` | 테스트·수동용. 0건 정상 |
 
-**LONG 보호의 절반이 "TP2 도달"을 전제하는데 TP2가 발동한 적이 없다.**
-오늘 TP3는 `tp_stage>=1`로 완화했으나 `breakeven_stop`은 그대로다.
+~~**LONG 보호의 절반이 "TP2 도달"을 전제하는데 TP2가 발동한 적이 없다.**~~
+
+🔴 **취소 (2026-10-11).** TP2는 08-20에 발동했다. 이 문장은 C5가 `position_history`만
+집계한 결함에서 나왔고, 같은 날 `b2f0e1f`가 그 결함을 고쳤다. 오늘 TP3는
+`tp_stage>=1`로 완화했고 `breakeven_stop`은 그대로 두는 것이 맞다 (아래).
 
 ### `breakeven_stop` 조사 결과 (2026-10-05, 수정 불필요)
 
 ```python
 if tp_stage >= 2 and not tp3_trailing_armed and profit_pct <= 0:
 ```
-- **과거 0건 이유**: TP2(+20%)에 도달한 적이 없어 1번 조건 미충족
-- **오늘 수정 후**: TP2가 발동하면 고점 ≥20%이므로 **TP3가 즉시 활성화** →
-  2번 조건(`not armed`)이 False → **영구 불가**
+- **과거 0건 이유**: ~~TP2에 도달한 적이 없어 1번 조건 미충족~~ → 🔴 **틀렸다
+  (2026-10-11 정정).** TP2는 08-20에 발동했으므로 `tp_stage >= 2`는 충족됐다.
+  안 터진 진짜 이유는 **아직 모른다** — 08-22 TP3로 먼저 닫혔거나 `profit_pct <= 0`에
+  도달하지 않았을 것이다 **(미검증)**. 결론에는 영향이 없다: 아래 "오늘 수정 후"가
+  결론의 유일한 근거다
+- **10/5 TP3 수정 후 (코드로 확인 2026-10-11)**: TP2는 `profit_pct >= 0.20`을 요구하고
+  (`long_track:898`), `LONG_TP3_ARM_PCT=0.10`이라 `tp3_arm_pct > 0`이 성립하며
+  (`long_track:969`), `highest_price`는 **단조 증가만** 하고 부분익절이 건드리지 않는다
+  (`long_position_state:389-391`, `record_partial_tp`). → TP2 다음 사이클에
+  `_peak_pct ≥ 20% ≥ 10%`로 **TP3가 반드시 활성화** → 2번 조건(`not armed`)이
+  영구 False → **도달 불가**
 - **그런데 문제가 아니다**: 이 규칙의 목적이 "TP3가 활성화되지 못했을 때의 안전망"
   (RSI가 70에 안 닿는 경우)이었고, TP3를 고점 기준으로 바꿔 그 공백이 사라졌다
 - **보호 수준 비교**: `breakeven_stop` 0% 이하 청산 vs TP3 고점−5% 청산 → **TP3가 더 타이트**
@@ -88,6 +113,37 @@ LONG은 `"breakeven_stop"` — 다른 값이다.
 
 > **C5의 "0건"이 버그가 아닌 첫 사례.** 코드 주석에 적은 *"0건은 검증 안 됨이지
 > 버그가 아니다"* 가 실제로 맞았다. 0건을 보고 바로 고치려 들면 안 된다.
+>
+> 🔴 **그런데 교훈이 반쪽이었다 (2026-10-11 추가).** 재검증에서 더 큰 것이 드러났다 —
+> **"0건" 자체가 사실이 아닐 수 있다.** `take_profit_2`는 발동했는데 집계가 0건으로
+> 봤다. 즉 0건을 만나면 *"버그인가?"* 보다 **"정말 0건인가?"** 를 먼저 물어야 한다.
+
+### ✅ `signal` — 운영에서 확인 완료, 그러나 로컬 `.env`가 낡았다 (2026-10-11)
+
+`signal` 0건 조사는 *"A는 `rule`이므로 영구 0건"*을 **문서 근거로** 썼다. 리포의
+`.env`는 `ai`라서 한때 반대로 보였다. **운영에서 직접 확인했다:**
+
+```
+coinet-phase3 로그     [SHORT_CONFIG] enabled=True entry_mode=rule   ← 확정
+컨테이너 printenv      SHORT_ENTRY_MODE=rule
+NAS  .env              SHORT_ENTRY_MODE=rule
+로컬 리포 .env:199     SHORT_ENTRY_MODE=ai        ← 🔴 낡았다
+```
+
+→ **`signal` 영구 0건은 맞다.** `short_track:961`은 `entry_mode=="ai"` 전용이고
+A는 `rule`로 돌고 있다 (DRY_RUN=true, `LONG_TP3_ARM_PCT=0.10` 반영 확인).
+
+🔴 **남은 지뢰 — 로컬 `.env`가 NAS와 어긋난다.** `.env`는 gitignore 대상
+(`.gitignore:47`)이라 두 파일이 독립이고, `deploy_nas.sh:37`은 **NAS의** `.env`를
+주입하므로 지금은 안전하다. 그러나 로컬 `.env`를 NAS로 복사하면
+**A/B 결론 "AI 게이트 영구 제거"(`AB-TEST:110`)가 조용히 뒤집힌다.**
+→ 백로그 등재: [CLEANUP-R02-BACKLOG §8](work_order/CLEANUP-R02-BACKLOG.md)
+
+**확인 방법 (문서·`.env` 파일로는 답이 안 된다 — 컨테이너 env는 생성 시 고정)**:
+```bash
+ssh vpn_hodduk '/usr/local/bin/docker exec coinet-phase3 printenv SHORT_ENTRY_MODE'
+ssh vpn_hodduk '/usr/local/bin/docker logs --tail 2000 coinet-phase3 | grep SHORT_CONFIG'
+```
 
 ### `symbol_switch` — 미구현 기능이 "작동하는 것처럼" 보인다 (2026-10-05)
 
@@ -161,7 +217,7 @@ self.switch_policy    읽어서 **로그에만 출력** (short_track:546)
 
 ## 운영 메모 (자주 쓰는 것)
 
-- NAS 컨테이너 4개 (A/B 기간 한시): `coinet-phase3`(A, rule) / `coinet-phase3b`(B, ai, env `.env.b`, 아카이브 `coinet-phase3b/archive`) / `coinet-kis`(주식 모의, env `/volume2/.../coinet/.env.kis`, 소스 worktree `coinet-kis-src`) / `coinet-dashboard`
+- NAS 컨테이너 **3개** (B 삭제 완료): `coinet-phase3`(A, `entry_mode=rule` ✅운영 로그 확인 10/11. ⚠️로컬 리포 `.env`는 `ai`로 낡음) / `coinet-kis`(주식 모의, env `/volume2/.../coinet/.env.kis`, 소스 worktree `coinet-kis-src`) / `coinet-dashboard` — 실측 `docker ps` 3개 일치 (10/11). ⚠️**운영 데이터는 `coinet-phase3/archive/db`** — 리포 옆 `coinet/archive/db`는 03-04에 멈춘 잔재다 (§C5 표)
 - 배포: git pull → `docker build --network host` → `docker rm -f` + `docker run --env-file` (restart로는 env 반영 안 됨)
 - **배포 후 핵심 env 확인 필수**: `docker exec <컨테이너> printenv SHORT_BREAKEVEN_TRIGGER_PCT AI_SHADOW_ENABLED TREND_FILTER_RATIO_THRESHOLD_SHORT`
 - 로그 로테이션: 컨테이너 3개 전부 적용 완료 (7/17)
