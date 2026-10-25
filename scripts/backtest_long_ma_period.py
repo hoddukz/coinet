@@ -63,6 +63,17 @@ TP2_PCT, TP2_RATIO = 0.20, 0.3
 TP3_ARM_PCT, TP3_TRAIL_OFF = 0.10, 0.05
 MAX_HOLD_DAYS = 60
 
+# ── DCA(분할매수) — long_track.py:181-187 + evaluate_dca() 실측값
+#    ⚠️ 코드는 `LONG_DCA_ENABLED`를 읽는데 .env에는 `DCA_ENABLED`가 있다 (접두사 불일치).
+#       그래서 **운영에서는 꺼져 있다**. 설계 의도는 3분할이다. (2026-10-11 확인)
+DCA_TRANCHES = 3
+DCA_RATIOS = (0.4, 0.3, 0.3)        # LONG_DCA_RATIO_1/2/3
+DCA_DROPS = {2: 0.02, 3: 0.04}      # LONG_DCA_DROP_PCT_2/3 — **최초 진입가** 기준
+DCA_STOP_AVG_DD = 0.15              # 중단②: 평균단가 대비 -15% 초과
+DCA_STOP_RSI = 30.0                 # 중단①: RSI<=30 2캔들 연속
+DCA_STOP_DAYS, DCA_STOP_MINPROF = 7, 0.03   # 중단③: 7일 내 고점수익 +3% 미달
+# 중단④(AI SELL conf>=70)은 재현 불가라 제외한다
+
 
 def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     """long_track이 쓰는 것과 같은 Wilder RSI."""
@@ -128,8 +139,37 @@ def exit_signal(pos: dict, px: float, held: int, sl_pct: float = SL_PCT):
     return None
 
 
+def dca_signal(pos: dict, d: pd.DataFrame, i: int, px: float, held: int):
+    """다음 트랜치를 사야 하면 (트랜치번호, 사유)를, 아니면 None.
+
+    long_track.evaluate_dca()를 그대로 옮긴다. 핵심 두 가지:
+      · 트랜치 발동은 **최초 진입가** 기준 하락률로 본다 (평단이 아니다)
+      · 손익 판정은 **평단** 기준이다 (중단 조건②)
+    """
+    nxt = pos["tranche"] + 1
+    if nxt > DCA_TRANCHES or nxt not in DCA_DROPS:
+        return None
+
+    # 중단② 평균단가 대비 -15% 초과
+    if px / pos["entry"] - 1.0 < -DCA_STOP_AVG_DD:
+        return None
+    # 중단① RSI<=30 2캔들 연속
+    if i >= 1:
+        r0, r1 = d["rsi"].iat[i], d["rsi"].iat[i - 1]
+        if np.isfinite(r0) and np.isfinite(r1) and r0 <= DCA_STOP_RSI and r1 <= DCA_STOP_RSI:
+            return None
+    # 중단③ 7일 경과 + 고점수익 +3% 미달
+    if held >= DCA_STOP_DAYS and (pos["peak"] / pos["first_entry"] - 1.0) < DCA_STOP_MINPROF:
+        return None
+
+    drop = px / pos["first_entry"] - 1.0      # 최초 진입가 기준
+    if drop <= -DCA_DROPS[nxt]:
+        return nxt, f"DCA tranche {nxt} (drop={drop * 100:+.2f}%)"
+    return None
+
+
 def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float,
-                  sl_pct: float = SL_PCT):
+                  sl_pct: float = SL_PCT, dca: bool = False):
     """시드를 넣고 실제 계좌처럼 돌린다. 동시 보유 1개(LONG_MAX_POSITIONS=1).
 
     order_krw <= 0 이면 **가용 현금 전액**을 투입한다 (전략 자체의 수익률).
@@ -184,6 +224,29 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float,
                         pos = None
                         break
 
+        # ── 1-a) DCA 추가 매수 — 청산 판정을 통과한 뒤에만 본다
+        #     (손절이 우선이다. 손절 가격에서 물타면 안 된다)
+        if dca and pos is not None and dt in prep[pos["sym"]].index:
+            d = prep[pos["sym"]]
+            i = d.index.get_loc(dt)
+            px = d["close"].iat[i]
+            if np.isfinite(px) and px > 0:
+                sig = dca_signal(pos, d, i, px, (dt - pos["entry_date"]).days)
+                if sig:
+                    nxt, why = sig
+                    add = min(pos["budget"] * DCA_RATIOS[nxt - 1], cash)
+                    if add >= 1000:
+                        cash -= add
+                        # 평단 재계산: 기존 수량 + 신규 수량
+                        old_qty = pos["krw"] * pos["qty_frac"] / pos["entry"]
+                        new_qty = add / px
+                        pos["krw"] = pos["krw"] * pos["qty_frac"] + add
+                        pos["qty_frac"] = 1.0
+                        pos["entry"] = pos["krw"] / (old_qty + new_qty)   # 새 평단
+                        pos["tranche"] = nxt
+                        pos["reason"] = pos["reason"] + f" + {why}"
+                        pos["peak"] = max(pos["peak"], px)
+
         # ── 1-b) 보유 종목의 데이터가 끝났으면 마지막 종가로 강제 청산 (상폐)
         if pos is not None:
             ld, lpx = last_bar.get(pos["sym"], (None, None))
@@ -214,12 +277,15 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float,
                     if reason is None:
                         continue
                     px = d["close"].iat[i]
-                    krw = cash if order_krw <= 0 else min(order_krw, cash)
+                    budget = cash if order_krw <= 0 else min(order_krw, cash)
+                    # DCA면 1차 트랜치(40%)만 넣고 나머지는 현금으로 남긴다
+                    krw = budget * DCA_RATIOS[0] if dca else budget
                     if krw < 1000:
                         break
                     cash -= krw
-                    pos = dict(sym=sym, entry=px, krw=krw, qty_frac=1.0, peak=px,
-                               tp_stage=0, armed=False, entry_date=dt, reason=reason)
+                    pos = dict(sym=sym, entry=px, first_entry=px, krw=krw, qty_frac=1.0,
+                               peak=px, tp_stage=0, armed=False, entry_date=dt,
+                               reason=reason, tranche=1, budget=budget)
                     break
 
         # ── 3) 자산 평가 (현금 + 포지션 시가)
@@ -257,7 +323,7 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float,
     entries = led["진입일"].nunique() if len(led) else 0
     return dict(ma=ma_period, final=final, ret=(final / seed - 1) * 100, cagr=cagr,
                 mdd=mdd, entries=entries, closes=len(led), years=years,
-                bh_ret=bh_ret, bh_mdd=bh_mdd, ledger=led, equity=eq, sl=sl_pct,
+                bh_ret=bh_ret, bh_mdd=bh_mdd, ledger=led, equity=eq, sl=sl_pct, dca=dca,
                 in_market=in_market[0] / max(len(dates), 1) * 100)
 
 
@@ -284,6 +350,8 @@ def main():
                     help="주문당 금액. 0이면 가용 현금 전액 (기본 0)")
     ap.add_argument("--sl", default=str(SL_PCT),
                     help="손절 비율. 쉼표구분 다중 가능. 0이면 OFF (기본 0.05)")
+    ap.add_argument("--dca", default="off",
+                    help="분할매수. off | on | both (3분할 40/30/30, -2%/-4%)")
     ap.add_argument("--ledger", action="store_true", help="거래 원장 전체 출력")
     ap.add_argument("--ledger-max", type=int, default=40)
     a = ap.parse_args()
@@ -302,10 +370,11 @@ def main():
     print("⚠️ 수수료·슬리피지 미반영 · 체결가=당일 종가 · AI청산 제외")
     print("=" * 96)
 
-    rows = [run_portfolio(data, int(p), a.seed, a.order_krw, float(sl))
-            for p in a.ma.split(",") for sl in a.sl.split(",")]
+    dca_modes = [False, True] if a.dca == "both" else [a.dca == "on"]
+    rows = [run_portfolio(data, int(p), a.seed, a.order_krw, float(sl), dc)
+            for p in a.ma.split(",") for sl in a.sl.split(",") for dc in dca_modes]
 
-    print(f"\n{'MA':>5} {'손절':>6} {'진입':>5} {'최종자본':>14} {'수익률':>10} "
+    print(f"\n{'MA':>5} {'손절':>6} {'DCA':>4} {'진입':>5} {'최종자본':>14} {'수익률':>10} "
           f"{'연환산':>8} {'MDD':>8} {'체류':>7} {'단순보유':>11} {'보유MDD':>9} {'MDD판정':>8}")
     print("-" * 104)
     for r in rows:
@@ -313,7 +382,7 @@ def main():
         # 🔴 판정은 수익률이 아니라 **MDD 상한**이 먼저다 (사용자 지정: 30% 합격 / 20% 선호)
         m = abs(r["mdd"])
         verdict = "✅선호" if m <= 20 else ("✅합격" if m <= 30 else "❌초과")
-        print(f"{r['ma']:>5} {sl:>6} {r['entries']:>5} {r['final']:>13,.0f}원 "
+        print(f"{r['ma']:>5} {sl:>6} {'ON' if r['dca'] else 'off':>4} {r['entries']:>5} {r['final']:>13,.0f}원 "
               f"{r['ret']:>+9.1f}% {r['cagr']:>+7.1f}% {r['mdd']:>7.1f}% "
               f"{r['in_market']:>6.1f}% {r['bh_ret']:>+10.1f}% {r['bh_mdd']:>8.1f}% {verdict:>8}")
 
