@@ -43,6 +43,7 @@ LONG 트랙의 **추세 MA 기간**만 바꿔 비교한다 — 시드를 넣고 
 
 import argparse
 import glob
+import json
 import os
 import sys
 
@@ -327,9 +328,21 @@ def run_portfolio(data: dict, ma_period: int, seed: float, order_krw: float,
                 in_market=in_market[0] / max(len(dates), 1) * 100)
 
 
-def load(data_dir: str, min_bars: int) -> dict:
+def load(data_dir: str, min_bars: int, split=None, bucket=None, kind=None) -> dict:
+    """pkl을 읽는다. split/bucket이 주어지면 그 명단만 읽는다.
+
+    🔒 봉인(hold)은 `--i-am-opening-the-holdout` 없이는 열리지 않는다.
+       실수로 여는 것을 막는 장치다 — 한 번 보면 되돌릴 수 없다.
+    """
+    allow = None
+    if split and bucket:
+        names = set(split[kind][bucket])
+        allow = names
     out = {}
     for f in sorted(glob.glob(os.path.join(data_dir, "*.pkl"))):
+        stem = os.path.basename(f)[:-4].replace("_daily", "")
+        if allow is not None and stem not in allow:
+            continue
         try:
             df = pd.read_pickle(f)
         except Exception:
@@ -338,6 +351,14 @@ def load(data_dir: str, min_bars: int) -> dict:
             continue
         out[os.path.basename(f).replace(".pkl", "")] = df
     return out
+
+
+def load_split(root: str):
+    p = os.path.join(root, "archive", "splits", "split_v1.json")
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
 
 
 def main():
@@ -354,9 +375,31 @@ def main():
                     help="분할매수. off | on | both (3분할 40/30/30, -2%/-4%)")
     ap.add_argument("--ledger", action="store_true", help="거래 원장 전체 출력")
     ap.add_argument("--ledger-max", type=int, default=40)
+    ap.add_argument("--split", choices=["dev", "val", "hold"],
+                    help="분할 버킷으로 종목을 거른다 (archive/splits/split_v1.json)")
+    ap.add_argument("--kind", choices=["stock", "coin"], default="stock")
+    ap.add_argument("--split-root", default=os.path.dirname(ROOT) if False else ROOT)
+    ap.add_argument("--i-am-opening-the-holdout", action="store_true",
+                    help="🔒 봉인을 연다. 후보가 1~2개로 좁혀진 뒤 단 1회만.")
     a = ap.parse_args()
 
-    data = load(a.data_dir, a.min_bars)
+    split = None
+    if a.split:
+        split = load_split(a.split_root)
+        if split is None:
+            print(f"❌ 분할 파일이 없다 — scripts/make_holdout_split.py 를 먼저 돌릴 것")
+            return 1
+        if a.split == "hold" and not getattr(a, "i_am_opening_the_holdout"):
+            print("=" * 72)
+            print("🔒 봉인(hold)은 그냥 열 수 없다.")
+            print("   · 후보 전략이 1~2개로 좁혀졌는가?")
+            print("   · 결과가 나쁘면 '없다'로 끝낼 각오가 됐는가?")
+            print("   · 한 번 보면 되돌릴 수 없다 — 보고 나서 고치면 봉인이 소멸한다")
+            print("   정말 열려면: --i-am-opening-the-holdout")
+            print("=" * 72)
+            return 1
+
+    data = load(a.data_dir, a.min_bars, split, a.split, a.kind)
     if not data:
         print(f"❌ 데이터 없음: {a.data_dir}")
         return 1
@@ -365,7 +408,11 @@ def main():
                   else f"{a.order_krw:,.0f}원 고정 (시드의 {a.order_krw / a.seed * 100:.2f}%)")
     print("=" * 96)
     print("LONG 추세 MA 기간 비교 — 진입/청산 조건은 2026-10-11 운영 설정과 동일")
-    print(f"데이터: {os.path.relpath(a.data_dir, ROOT)}  종목 {len(data)}개 (최소 {a.min_bars}봉)")
+    bucket_tag = ""
+    if a.split:
+        bucket_tag = f"  [{'🔒봉인' if a.split == 'hold' else a.split.upper()}]"
+    print(f"데이터: {os.path.relpath(a.data_dir, ROOT)}  종목 {len(data)}개 "
+          f"(최소 {a.min_bars}봉){bucket_tag}")
     print(f"시드: {a.seed:,.0f}원   주문: {order_desc}   동시 보유: 1개 (LONG_MAX_POSITIONS=1)")
     print("⚠️ 수수료·슬리피지 미반영 · 체결가=당일 종가 · AI청산 제외")
     print("=" * 96)
