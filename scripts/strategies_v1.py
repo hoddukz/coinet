@@ -291,4 +291,41 @@ class S5_VolTarget:
         return equity * pct
 
 
-ALL = [S1_GapCap, S2_TrendOnly, S3_Momentum, S4_QualityDip, S5_VolTarget]
+# ══════════════════════════════════════════════════════════════
+# S3V — S3에 변동성 타게팅 사이징만 붙인다 (진입·청산 동일)
+# ══════════════════════════════════════════════════════════════
+class S3V_MomentumVolTarget(S3_Momentum):
+    """S3의 진입·청산을 **한 글자도 바꾸지 않고** 크기 계산만 교체한다.
+
+    왜 (2026-10-25 라운드1에서 드러난 유일한 미해결 문제)
+      S3는 네 데이터셋 전부에서 단순보유를 이겼지만 **MDD가 −12%~−55%로 흔들렸다.**
+        코인 DEV(메이저 12종)  −12.1%
+        주식 DEV(78종)         −26.4%
+        주식 VAL(1,352종)      −34.8%
+        코인 VAL(알트 106종)   −54.8%
+      원인은 유니버스마다 **종목 변동성이 다르기** 때문이다. 같은 비중을 넣으면
+      변동성 큰 알트가 MDD를 다 만든다.
+      → 크기를 변동성에 **반비례**시키면 어느 종목이든 계좌에 주는 충격이 비슷해진다.
+         DEV에서 정한 값이 봉인에서도 맞을 가능성이 생긴다.
+
+    S3와의 차이가 곧 '사이징의 효과'다 — 비교하려고 진입을 일부러 같게 뒀다.
+    """
+    name = "S3V_모멘텀+변동성"
+    params = dict(S3_Momentum.params)
+    params.update(
+        target_vola=0.025,   # 목표 일간 변동성. 이 값으로 MDD를 맞춘다
+        max_pct=0.35,        # 한 종목 상한 (운영 track_budget 30% 근처)
+        min_pct=0.02,
+    )
+
+    def size(self, equity, cash, d, i, p):
+        v = d["vola20"].iat[i]
+        if not _ok(v) or v <= 0:
+            return equity * p["min_pct"]
+        # 변동성이 목표의 2배면 크기를 절반으로
+        pct = min(p["max_pct"], max(p["min_pct"], p["target_vola"] / v))
+        return equity * pct
+
+
+ALL = [S1_GapCap, S2_TrendOnly, S3_Momentum, S4_QualityDip, S5_VolTarget,
+       S3V_MomentumVolTarget]
