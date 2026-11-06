@@ -106,6 +106,64 @@ def _calculate_rsi(prices: pd.Series, period: int = 14) -> pd.Series:
     return rsi.fillna(50)
 
 
+def get_momentum_indicators(symbol: str, ma_period: int = 50,
+                            vol_ma: int = 20, hi_days: int = 60) -> Optional[Dict]:
+    """S3 모멘텀 진입용 지표 (2026-11-06).
+
+    `scripts/strategies_v1.py:S3_Momentum`과 **같은 계산**이어야 한다.
+    백테스트와 운영이 다른 값을 쓰면 전진 검증이 무의미해진다.
+
+    S3 진입 조건: 거래량 ≥ 20일평균×2  +  60일 신고가 3% 이내  +  MA50 위
+    봉인(2026-10-25)에서 코인만 통과했다. 꼬리 조건(상위10% 20일 ≥ +40%)
+    측정 결과 주식은 미달이라 **코인 전용**이다.
+
+    Returns:
+        dict: {close, ma, vol, vol_ma, hi, above_ma, vol_ratio, hi_dist, tradable}
+              또는 None
+    """
+    try:
+        count = max(ma_period, hi_days, vol_ma) + 10
+        df = ohlcv_cache.get(symbol, "day", count=count)
+        if df is None or df.empty or len(df) < max(ma_period, hi_days):
+            print(f"[TECH_IND] 모멘텀 지표 데이터 부족 ({symbol})")
+            return None
+
+        close = df["close"].astype(float)
+        vol = df["volume"].astype(float) if "volume" in df else None
+        if vol is None:
+            print(f"[TECH_IND] 모멘텀 지표: volume 없음 ({symbol})")
+            return None
+
+        px = float(close.iloc[-1])
+        ma = float(close.rolling(ma_period).mean().iloc[-1])
+        v_now = float(vol.iloc[-1])
+        v_ma = float(vol.rolling(vol_ma).mean().iloc[-1])
+        hi = float(close.rolling(hi_days).max().iloc[-1])
+
+        # 거래정지/무거래 방어 — 백테스트의 `tradable`과 같은 판정.
+        # 2026-10-25: 093230이 18개월간 가격이 얼어 "상향돌파" 오신호를 냈다
+        recent_v = float(vol.tail(vol_ma).sum())
+        recent_move = float(close.pct_change().abs().tail(vol_ma).sum())
+        tradable = recent_v > 0 and recent_move > 1e-9
+
+        if not all(map(lambda x: x == x and x not in (None,), (px, ma, v_ma, hi))):
+            return None
+        if ma <= 0 or v_ma <= 0 or hi <= 0:
+            return None
+
+        return {
+            "close": px, "ma": ma, "ma_period": ma_period,
+            "vol": v_now, "vol_ma": v_ma, "hi": hi,
+            "above_ma": px > ma,
+            "vol_ratio": v_now / v_ma,
+            "hi_dist": (hi - px) / hi,
+            "tradable": tradable,
+        }
+    except Exception as e:
+        print(f"[TECH_IND] 모멘텀 지표 오류 ({symbol}): {e}")
+        return None
+
+
 def get_long_entry_indicators(symbol: str, ma_period: int = 50) -> Optional[Dict]:
     """
     LONG 진입 판단용 통합 지표

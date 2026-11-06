@@ -110,6 +110,16 @@ class LongTrackStrategy:
         self.cooldown_hours = self._parse_float(os.getenv("LONG_BUY_COOLDOWN_HOURS", "24"), 24)
         self.ma_period = int(self._parse_float(os.getenv("LONG_MA_PERIOD", "50"), 50))
 
+        # 진입 모드 (2026-11-06) — confluence(기존) | momentum(S3 전진 검증)
+        #   momentum은 봉인 검증을 거친 S3다. **코인에서만 조건이 맞다** —
+        #   꼬리 조건(신호후 20일 상위10% ≥ +40%) 측정에서
+        #   코인 +60.8% 충족 / 한국주식 +20.3% · 미국주식 +14.1% 미달.
+        #   기본값은 기존 동작이므로 env를 안 건드리면 아무것도 바뀌지 않는다.
+        self.entry_mode = os.getenv("LONG_ENTRY_MODE", "confluence").strip().lower()
+        self.mom_vol_mult = self._parse_float(os.getenv("LONG_MOM_VOL_MULT", "2.0"), 2.0)
+        self.mom_hi_near = self._parse_float(os.getenv("LONG_MOM_HI_NEAR", "0.03"), 0.03)
+        self.mom_ma_period = int(self._parse_float(os.getenv("LONG_MOM_MA_PERIOD", "50"), 50))
+
         # P1-596 + P1-598-R01: LIVE 가드
         self.live_allow = os.getenv("LONG_LIVE_ALLOW", "").upper() == "YES"
         # P1-598-R01: CLI 플래그 우선, 없으면 환경변수 fallback
@@ -224,6 +234,9 @@ class LongTrackStrategy:
             return
 
         print(f"[LONG_CONFIG] enabled=true symbols={self.symbols}")
+        print(f"[LONG_CONFIG] entry_mode={self.entry_mode}"
+              + (f" (S3: vol≥x{self.mom_vol_mult} hi≤{self.mom_hi_near*100:.0f}% "
+                 f"MA{self.mom_ma_period})" if self.entry_mode == "momentum" else ""))
         print(f"[LONG_CONFIG] order_krw={self.order_krw:,.0f} rsi_threshold={self.rsi_threshold} cooldown_hours={self.cooldown_hours}")
 
         # 청산 조건 (POST-7: 분할 익절)
@@ -511,6 +524,49 @@ class LongTrackStrategy:
                 budget_available=available,
             )
 
+        # ── 진입 모드: momentum (S3) ─────────────────────────────
+        # 전진 검증용. confluence와 **완전히 다른 진입**이다 (눌림목 vs 모멘텀).
+        # 청산은 기존 POST-7(TP1/TP2/TP3/MaxHold)을 그대로 쓴다 — 백테스트도 그랬다.
+        if self.entry_mode == "momentum":
+            from src.analysis.technical_indicators import get_momentum_indicators
+            m = get_momentum_indicators(symbol, ma_period=self.mom_ma_period)
+            if m is None:
+                self._log_entry_block(symbol, "momentum_indicators_none")
+                return LongDecision(
+                    action=LongAction.HOLD,
+                    reason="[S3] 모멘텀 지표 조회 실패",
+                    symbol=symbol, rsi_1d=ind_rsi, budget_available=available,
+                )
+            print(f"[Long][ENTRY_CHECK][S3] vol=x{m['vol_ratio']:.2f}"
+                  f"(≥{self.mom_vol_mult}) hi_dist={m['hi_dist']*100:.2f}%"
+                  f"(≤{self.mom_hi_near*100:.0f}%) MA{m['ma_period']}위={m['above_ma']} "
+                  f"tradable={m['tradable']}")
+            fails = []
+            if not m["tradable"]:
+                fails.append("untradable")
+            if not m["above_ma"]:
+                fails.append(f"below_ma{m['ma_period']}")
+            if m["vol_ratio"] < self.mom_vol_mult:
+                fails.append(f"vol_x{m['vol_ratio']:.2f}<{self.mom_vol_mult}")
+            if m["hi_dist"] > self.mom_hi_near:
+                fails.append(f"hi_dist{m['hi_dist']*100:.1f}%>{self.mom_hi_near*100:.0f}%")
+            if fails:
+                self._log_entry_block(symbol, "s3_" + ",".join(fails))
+                return LongDecision(
+                    action=LongAction.HOLD,
+                    reason=f"[S3] 모멘텀 미충족 ({', '.join(fails)}) regime={current_regime}",
+                    symbol=symbol, rsi_1d=ind_rsi, budget_available=available,
+                )
+            print(f"[LONG_ENTRY][S3] momentum_confirmed symbol={symbol}")
+            return LongDecision(
+                action=LongAction.BUY,
+                reason=(f"S3 모멘텀 (거래량x{m['vol_ratio']:.1f}, "
+                        f"신고가-{m['hi_dist']*100:.1f}%, MA{m['ma_period']}위) "
+                        f"regime={current_regime}"),
+                symbol=symbol, rsi_1d=ind_rsi, budget_available=available,
+            )
+
+        # ── 진입 모드: confluence (기존 POST-7) ──────────────────
         bb_data = indicators.get("bb")
         ma_trend_data = indicators.get("ma_trend")
         near_bb_lower = indicators.get("near_bb_lower", False)
