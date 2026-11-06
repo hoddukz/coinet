@@ -494,6 +494,42 @@ MDD는 비중에 거의 비례하므로, 비중을 낮추면 함께 내려간다
 
 상세: `docs/holdout/20261106_tail_condition.md`
 
+## ✅ KIS ↔ 코인 아카이브 분리 완료 (2026-11-06)
+
+**문제**: 두 컨테이너가 같은 디렉터리를 마운트해 **장부를 공유**하고 있었다.
+```
+coinet-phase3  /volume2/.../coinet-phase3/archive → /app/archive
+coinet-kis     /volume2/.../coinet-phase3/archive → /app/archive   ← 같은 곳
+```
+실제 혼입: `position_history.json`에 `KIS_LONG` 1건(069500, 07-15, +98,721원).
+지금은 불변식 C가 `LONG/SHORT`만 세서(`invariants.py:237`) 무해했으나,
+**KIS 실전 전환 시 건수 대조가 어긋나 MAJOR → 신규진입 차단**으로 이어진다.
+(10/25 테스트 오염으로 겪은 것과 같은 증상)
+
+**조치** — 코드 변경 0. 마운트 경로만 바꿨다.
+```
+① 공유 장부 백업            *.bak_kissep_20261106_2216
+② KIS 전용 아카이브 생성     /volume2/.../coinet-kis-data/archive/{state,db,logs,reports}
+③ 상태 파일 복사            kis_token / kis_holidays_cache / kis_long_positions
+                           (원본도 남김 — 롤백용)
+④ 장부 분리                코인 398건 {SHORT 378, LONG 20} / KIS 1건 {KIS_LONG 1}
+⑤ 컨테이너 재생성           scripts/kis_recreate.sh
+```
+**검증**: KIS 기동 정상(Traceback 0, 토큰 재인증 불필요) / 코인 불변식 A통과·C drift 0 /
+양쪽 장부 혼입 0.
+
+⚠️ `docker rm -f`는 승인 장치에 막혀 사용자가 직접 실행했다.
+되돌리려면 `kis_recreate.sh`에서 마운트를 `coinet-phase3/archive`로 되돌리면 된다.
+
+### 분리 현황
+| | 분리됨 |
+|---|---|
+| 컨테이너·이미지·진입점 | ✅ `coinet-phase3`(main.py) / `coinet-kis`(main_kis.py) |
+| 설정 | ✅ `.env` / `.env.kis` |
+| 전략 로직 | ✅ 파일 자체가 다름 |
+| 상태 파일 | ✅ 접두사 구분 + 이제 경로도 분리 |
+| **장부(db)** | ✅ **이번에 분리** |
+
 ## 🔜 다음 세션 할 일
 
 1. **S3 전진 검증 — 코인만 DRY_RUN에 올린다** (주식은 적용 대상 아님)
