@@ -14,7 +14,7 @@ LONG Track 전략 (P1-526 + P1-596 + POST-7)
 매수 조건 (POST-7):
 1. RSI(1D) <= LONG_BUY_RSI_THRESHOLD (기본 45)
 2. 현재가 BB 하단 ±2% 이내
-3. 현재가 > 200일 MA
+3. 현재가 > 추세 MA (기간 = LONG_MA_PERIOD, 기본 50)
 4. 마지막 매수 후 LONG_BUY_COOLDOWN_HOURS 경과
 5. LONG 예산 잔여 > LONG_ORDER_KRW
 6. LONG_TRACK_ENABLED=true
@@ -109,6 +109,16 @@ class LongTrackStrategy:
         self.rsi_threshold = self._parse_float(os.getenv("LONG_BUY_RSI_THRESHOLD", "45"), 45)
         self.cooldown_hours = self._parse_float(os.getenv("LONG_BUY_COOLDOWN_HOURS", "24"), 24)
         self.ma_period = int(self._parse_float(os.getenv("LONG_MA_PERIOD", "50"), 50))
+
+        # 진입 모드 (2026-11-06) — confluence(기존) | momentum(S3 전진 검증)
+        #   momentum은 봉인 검증을 거친 S3다. **코인에서만 조건이 맞다** —
+        #   꼬리 조건(신호후 20일 상위10% ≥ +40%) 측정에서
+        #   코인 +60.8% 충족 / 한국주식 +20.3% · 미국주식 +14.1% 미달.
+        #   기본값은 기존 동작이므로 env를 안 건드리면 아무것도 바뀌지 않는다.
+        self.entry_mode = os.getenv("LONG_ENTRY_MODE", "confluence").strip().lower()
+        self.mom_vol_mult = self._parse_float(os.getenv("LONG_MOM_VOL_MULT", "2.0"), 2.0)
+        self.mom_hi_near = self._parse_float(os.getenv("LONG_MOM_HI_NEAR", "0.03"), 0.03)
+        self.mom_ma_period = int(self._parse_float(os.getenv("LONG_MOM_MA_PERIOD", "50"), 50))
 
         # P1-596 + P1-598-R01: LIVE 가드
         self.live_allow = os.getenv("LONG_LIVE_ALLOW", "").upper() == "YES"
@@ -224,6 +234,9 @@ class LongTrackStrategy:
             return
 
         print(f"[LONG_CONFIG] enabled=true symbols={self.symbols}")
+        print(f"[LONG_CONFIG] entry_mode={self.entry_mode}"
+              + (f" (S3: vol≥x{self.mom_vol_mult} hi≤{self.mom_hi_near*100:.0f}% "
+                 f"MA{self.mom_ma_period})" if self.entry_mode == "momentum" else ""))
         print(f"[LONG_CONFIG] order_krw={self.order_krw:,.0f} rsi_threshold={self.rsi_threshold} cooldown_hours={self.cooldown_hours}")
 
         # 청산 조건 (POST-7: 분할 익절)
@@ -511,8 +524,51 @@ class LongTrackStrategy:
                 budget_available=available,
             )
 
+        # ── 진입 모드: momentum (S3) ─────────────────────────────
+        # 전진 검증용. confluence와 **완전히 다른 진입**이다 (눌림목 vs 모멘텀).
+        # 청산은 기존 POST-7(TP1/TP2/TP3/MaxHold)을 그대로 쓴다 — 백테스트도 그랬다.
+        if self.entry_mode == "momentum":
+            from src.analysis.technical_indicators import get_momentum_indicators
+            m = get_momentum_indicators(symbol, ma_period=self.mom_ma_period)
+            if m is None:
+                self._log_entry_block(symbol, "momentum_indicators_none")
+                return LongDecision(
+                    action=LongAction.HOLD,
+                    reason="[S3] 모멘텀 지표 조회 실패",
+                    symbol=symbol, rsi_1d=ind_rsi, budget_available=available,
+                )
+            print(f"[Long][ENTRY_CHECK][S3] vol=x{m['vol_ratio']:.2f}"
+                  f"(≥{self.mom_vol_mult}) hi_dist={m['hi_dist']*100:.2f}%"
+                  f"(≤{self.mom_hi_near*100:.0f}%) MA{m['ma_period']}위={m['above_ma']} "
+                  f"tradable={m['tradable']}")
+            fails = []
+            if not m["tradable"]:
+                fails.append("untradable")
+            if not m["above_ma"]:
+                fails.append(f"below_ma{m['ma_period']}")
+            if m["vol_ratio"] < self.mom_vol_mult:
+                fails.append(f"vol_x{m['vol_ratio']:.2f}<{self.mom_vol_mult}")
+            if m["hi_dist"] > self.mom_hi_near:
+                fails.append(f"hi_dist{m['hi_dist']*100:.1f}%>{self.mom_hi_near*100:.0f}%")
+            if fails:
+                self._log_entry_block(symbol, "s3_" + ",".join(fails))
+                return LongDecision(
+                    action=LongAction.HOLD,
+                    reason=f"[S3] 모멘텀 미충족 ({', '.join(fails)}) regime={current_regime}",
+                    symbol=symbol, rsi_1d=ind_rsi, budget_available=available,
+                )
+            print(f"[LONG_ENTRY][S3] momentum_confirmed symbol={symbol}")
+            return LongDecision(
+                action=LongAction.BUY,
+                reason=(f"S3 모멘텀 (거래량x{m['vol_ratio']:.1f}, "
+                        f"신고가-{m['hi_dist']*100:.1f}%, MA{m['ma_period']}위) "
+                        f"regime={current_regime}"),
+                symbol=symbol, rsi_1d=ind_rsi, budget_available=available,
+            )
+
+        # ── 진입 모드: confluence (기존 POST-7) ──────────────────
         bb_data = indicators.get("bb")
-        ma_200_data = indicators.get("ma_200")
+        ma_trend_data = indicators.get("ma_trend")
         near_bb_lower = indicators.get("near_bb_lower", False)
         above_ma = indicators.get("above_ma")
 
@@ -522,16 +578,19 @@ class LongTrackStrategy:
         # 조건 2: BB 하단 ±2%
         bb_ok = near_bb_lower if bb_data else False
 
-        # 조건 3: 200일 MA 위
-        ma_ok = above_ma if ma_200_data else False
+        # 조건 3: 추세 MA 위 (기간은 설정이 정한다)
+        ma_ok = above_ma if ma_trend_data else False
+        # 🔴 라벨은 **값에서** 만든다. 숫자를 손으로 적으면 설정과 어긋난다
+        #    (2026-10-11: 로그가 "200MA"였는데 실제는 50일이었다)
+        _map = ma_trend_data.get("period", self.ma_period) if ma_trend_data else self.ma_period
 
         bb_lower_str = f"{bb_data['lower']:,.0f}" if bb_data else "N/A"
-        ma_200_str = f"{ma_200_data['ma_200']:,.0f}" if ma_200_data else "N/A"
+        ma_trend_str = f"{ma_trend_data['ma']:,.0f}" if ma_trend_data else "N/A"
         close_str = f"{indicators.get('close', 0):,.0f}"
         print(
             f"[Long][ENTRY_CHECK] RSI={ind_rsi:.1f}(≤{effective_rsi_threshold}:{rsi_ok}) "
             f"BB_lower={bb_lower_str}(near:{bb_ok}) "
-            f"200MA={ma_200_str}(above:{ma_ok}) "
+            f"MA{_map}={ma_trend_str}(above:{ma_ok}) "
             f"close={close_str}"
         )
 
@@ -556,10 +615,10 @@ class LongTrackStrategy:
             )
 
         if not ma_ok:
-            self._log_entry_block(symbol, f"below_200ma (close={close_str}, 200ma={ma_200_str})")
+            self._log_entry_block(symbol, f"below_ma{_map} (close={close_str}, ma{_map}={ma_trend_str})")
             return LongDecision(
                 action=LongAction.HOLD,
-                reason=f"[200MA] 200일 MA 하회 (close={close_str}, 200MA={ma_200_str})",
+                reason=f"[TREND_MA] MA{_map}일 하회 (close={close_str}, MA{_map}={ma_trend_str})",
                 symbol=symbol,
                 rsi_1d=ind_rsi,
                 budget_available=available,
@@ -601,7 +660,7 @@ class LongTrackStrategy:
         buy_amount = self.get_initial_buy_amount()
         return LongDecision(
             action=LongAction.BUY,
-            reason=f"POST-7 confluence (RSI={ind_rsi:.1f}≤{effective_rsi_threshold}, BB±2%✓, 200MA↑{ai_info}) regime={current_regime}",
+            reason=f"POST-7 confluence (RSI={ind_rsi:.1f}≤{effective_rsi_threshold}, BB±2%✓, MA{_map}↑{ai_info}) regime={current_regime}",
             symbol=symbol,
             amount_krw=buy_amount,
             rsi_1d=ind_rsi,

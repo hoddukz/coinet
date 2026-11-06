@@ -17,7 +17,11 @@ import argparse
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 🔴 2026-10-11: dirname 2번이면 `scripts/`를 가리킨다 (이 파일은 scripts/<하위>/에 있다).
+# 그래서 `src` import가 깨지고 archive 경로가 `scripts/archive`를 가리켰다.
+# 파일이 하위 디렉터리로 옮겨질 때 깊이를 안 고친 탓이다. (CLEANUP-R02-BACKLOG §9)
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCRIPTS_DIR = os.path.join(PROJECT_ROOT, "scripts")
 sys.path.insert(0, PROJECT_ROOT)
 
 # .env 로드
@@ -323,6 +327,14 @@ def main():
     parser.add_argument("--all", action="store_true", help="전부 실행")
 
     args = parser.parse_args()
+
+    # 🔴 무엇을 읽고 있는지 먼저 밝힌다. 2026-10-11에 이 도구는 레코드 1건짜리
+    #    아카이브를 읽고 "✅ 위험 신호 없음"을 보고했다 — 가장 나쁜 종류의 통과다.
+    sys.path.insert(0, SCRIPTS_DIR)
+    from data_source import report_lines
+    print("\n── 데이터 출처 ──")
+    for _ln in report_lines(ARCHIVE_DIR):
+        print(_ln)
 
     if args.all or args.daily:
         daily_report()
