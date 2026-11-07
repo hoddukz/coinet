@@ -279,3 +279,125 @@ def test_logger_failure_does_not_block_recording(tmp_path, monkeypatch):
 
     assert ph.append_history({"track": "LONG", "symbol": "X", "exit_reason": "y"}) is True
     assert len(ph.load_history(limit=0)) == 1
+
+
+# ── reconcile 중복 차단 (2026-11-07) ──────────────────────────
+# 멀티 계통이 단일 계통과 동기화되지 않아, 이미 정상 청산된 포지션을
+# "거래소에서 사라졌다"고 보고 또 기록했다 (reconcile_* 13건).
+
+def test_ghost_prefixes_stay_in_sync():
+    """감시기와 기록 모듈의 유령 접두사가 같은 값을 유지한다.
+
+    invariants.py 는 의도적으로 src 의존성이 없어(파일을 직접 읽는다) 값을
+    복제했다. 복제를 안전하게 만드는 것이 이 테스트다.
+    """
+    from src.monitoring.invariants import GHOST_PREFIXES
+    from src.state.position_history import GHOST_EXIT_PREFIXES
+
+    assert tuple(GHOST_PREFIXES) == tuple(GHOST_EXIT_PREFIXES), (
+        "유령 접두사가 어긋났다 — 한쪽만 고치면 불변식 C가 틀린 집합을 센다"
+    )
+
+
+def _seed_history(monkeypatch, tmp_path, records):
+    import src.state.position_history as ph
+
+    target = tmp_path / "ph.json"
+    monkeypatch.setattr(ph, "HISTORY_FILE", str(target))
+    for r in records:
+        ph.append_history(r)
+    return ph
+
+
+ET = "2026-09-17T09:16:34.123456"
+
+
+def test_final_close_record_detected(monkeypatch, tmp_path):
+    ph = _seed_history(monkeypatch, tmp_path, [
+        {"track": "LONG", "symbol": "KRW-ETH", "entry_time": ET,
+         "exit_reason": "ai_signal", "pnl": 4646},
+    ])
+    assert ph.has_final_close_record("KRW-ETH", ET) is True
+
+
+def test_partial_record_does_not_count_as_final(monkeypatch, tmp_path):
+    """부분청산 기록이 진짜 유실을 가리지 않는다 — b안의 핵심 함정."""
+    ph = _seed_history(monkeypatch, tmp_path, [
+        {"track": "LONG", "symbol": "KRW-ETH", "entry_time": ET,
+         "exit_reason": "take_profit_1", "pnl": 2278, "partial": True},
+    ])
+    assert ph.has_final_close_record("KRW-ETH", ET) is False, (
+        "부분청산만 있는데 '이미 청산됨'으로 판정하면, 남은 수량의 실제 유실을 놓친다"
+    )
+
+
+def test_ghost_record_does_not_count_as_final(monkeypatch, tmp_path):
+    """유령이 유령을 승인하지 않는다."""
+    ph = _seed_history(monkeypatch, tmp_path, [
+        {"track": "LONG", "symbol": "KRW-ETH", "entry_time": ET,
+         "exit_reason": "reconcile_cleared", "pnl": 0},
+    ])
+    assert ph.has_final_close_record("KRW-ETH", ET) is False
+
+
+def test_other_symbol_or_time_not_matched(monkeypatch, tmp_path):
+    ph = _seed_history(monkeypatch, tmp_path, [
+        {"track": "LONG", "symbol": "KRW-ETH", "entry_time": ET,
+         "exit_reason": "ai_signal", "pnl": 1},
+    ])
+    assert ph.has_final_close_record("KRW-BTC", ET) is False
+    assert ph.has_final_close_record("KRW-ETH", "2026-01-01T00:00:00") is False
+    assert ph.has_final_close_record(None, ET) is False
+    assert ph.has_final_close_record("KRW-ETH", None) is False
+
+
+def test_reconcile_skips_recording_when_already_closed(monkeypatch, tmp_path):
+    """경로 전체: 이미 최종 청산된 포지션은 reconcile이 기록하지 않는다.
+
+    포지션 **정리는 그대로 한다** — 기록만 건너뛴다.
+    """
+    import src.state.position_history as ph
+    from src.state.multi_positions import MultiPositionManager
+
+    monkeypatch.setattr(ph, "HISTORY_FILE", str(tmp_path / "ph.json"))
+    m = MultiPositionManager(track="LONG")
+    m.state_file = str(tmp_path / "long_positions.json")
+
+    pos = m.add_position(symbol="KRW-ETH", entry_price=5_000_000,
+                         quantity=0.002, entry_reason="test")
+    # 단일 계통이 최종 청산을 이미 기록한 상태를 만든다
+    ph.append_history({
+        "track": "LONG", "symbol": "KRW-ETH", "entry_time": pos.entry_time,
+        "exit_reason": "ai_signal", "pnl": 4646,
+    })
+    before = len(ph.load_history(limit=0))
+
+    results = m.reconcile_all(holdings={}, dry_run=False)
+
+    assert results[pos.id] == "CLEARED", "포지션 정리는 그대로 해야 한다"
+    assert m.count_positions() == 0, "포지션이 정리되지 않았다"
+    after = ph.load_history(limit=0)
+    assert len(after) == before, (
+        f"중복 기록이 생겼다: {[r.get('exit_reason') for r in after]}"
+    )
+    assert not any(r.get("exit_reason") == "reconcile_cleared" for r in after)
+
+
+def test_reconcile_records_when_genuinely_vanished(monkeypatch, tmp_path):
+    """단일 계통 기록이 없으면 = 진짜 유실 → 기록한다 (원래 의도)."""
+    import src.state.position_history as ph
+    from src.state.multi_positions import MultiPositionManager
+
+    monkeypatch.setattr(ph, "HISTORY_FILE", str(tmp_path / "ph.json"))
+    m = MultiPositionManager(track="LONG")
+    m.state_file = str(tmp_path / "long_positions.json")
+
+    pos = m.add_position(symbol="KRW-SOL", entry_price=200_000,
+                         quantity=0.5, entry_reason="test")
+    results = m.reconcile_all(holdings={}, dry_run=False)
+
+    assert results[pos.id] == "CLEARED"
+    recs = ph.load_history(limit=0)
+    assert any(r.get("exit_reason") == "reconcile_cleared" for r in recs), (
+        "진짜 유실인데 기록하지 않았다 — 그러면 a안과 같은 손실이 된다"
+    )

@@ -458,11 +458,28 @@ class MultiPositionManager:
                 except Exception as e:
                     print(f"{self.log_prefix}[WARN] get_recent_sell_price failed: {e}")
 
-            # 포지션 청산 처리 (히스토리 기록 포함)
+            # 2026-11-07: 이미 최종 청산이 기록된 포지션은 **기록을 건너뛴다.**
+            # 멀티 계통이 단일 계통과 동기화되지 않아, 정상 청산된 포지션을
+            # "거래소에서 사라졌다"고 보고 또 기록하던 중복(reconcile_* 13건)을 막는다.
+            # 포지션 정리(clear)는 어느 쪽이든 그대로 한다 — 막으면 상태가 꼬인다.
+            _already_closed = False
+            try:
+                from src.state.position_history import has_final_close_record
+                _already_closed = has_final_close_record(
+                    symbol, pos.entry_time)
+            except Exception as e:
+                # 판정 실패 시 기록하는 쪽으로 — 중복은 지울 수 있고 누락은 못 만든다
+                print(f"{self.log_prefix}[WARN] 중복 판정 실패 error={e} → 기록 진행")
+
+            print(f"{self.log_prefix} reconcile 기록판정 symbol={symbol} "
+                  f"entry_time={pos.entry_time} already_closed={_already_closed} "
+                  f"→ {'기록 건너뜀(중복)' if _already_closed else '기록'}")
+
             self.close_position(
                 position_id=position_id,
                 exit_price=exit_price,
-                reason="reconcile_cleared"
+                reason="reconcile_cleared",
+                record_history=not _already_closed,
             )
             # fix/ledger-reconcile: 매수 원금 복원 (복원 실패가 reconcile을 막지 않도록 격리)
             if trading_stats:

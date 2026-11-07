@@ -101,6 +101,64 @@ _EXIT_DEPENDENT_FIELDS = frozenset({
 })
 
 
+# 유령 레코드 접두사 — 실제 체결이 아닌 "정리·동기화" 기록
+#
+# ⚠️ `src/monitoring/invariants.py:GHOST_PREFIXES`와 **같은 값을 유지해야 한다.**
+#    감시기(invariants)는 의도적으로 src 의존성이 없다(파일을 직접 읽는다). 감시기가
+#    감시 대상을 import하면 그 독립성이 깨지므로, 값을 복제하고 **테스트로 고정**한다
+#    (`tests/test_history_schema.py::test_ghost_prefixes_stay_in_sync`).
+GHOST_EXIT_PREFIXES = ("closed_", "reconcile_")
+
+
+def has_final_close_record(symbol: Optional[str], entry_time: Optional[str]) -> bool:
+    """이 포지션의 **최종 청산** 기록이 이미 히스토리에 있는가.
+
+    ## 왜 필요한가 (2026-11-07)
+    멀티 계통(`multi_positions.reconcile_all`)이 단일 계통과 동기화되지 않아,
+    **이미 정상 청산된 포지션을 "거래소에서 사라졌다"고 보고 또 기록**했다.
+    실측: KRW-ETH 2026-09-17T09:16:34 한 포지션에 레코드 3개
+      partial     take_profit_1  +2278  (정상)
+      long_single ai_signal      +4646  (정상)
+      multi       reconcile_cleared +0  ← 이미 청산된 것을 또
+
+    ## 왜 "최종" 청산만 세는가
+    `(symbol, entry_time)` 일치만으로 건너뛰면 **부분청산 기록이 진짜 유실을 가린다**:
+    TP1 부분청산이 기록된 뒤 남은 수량이 외부에서 매도되면, 그것은 기록해야 할
+    실제 사건인데 "이미 기록됐다"고 판단해 놓친다. 그래서:
+      - `partial=True` 레코드는 **최종 청산으로 세지 않는다**
+      - 과거 유령 레코드도 세지 않는다 (유령이 유령을 승인하는 것을 막는다)
+
+    Returns:
+        True면 이미 최종 청산이 기록돼 있다 → reconcile은 **기록을 건너뛴다**
+        (포지션 정리 자체는 계속한다. 정리를 막으면 상태가 꼬인다)
+    """
+    if not symbol or not entry_time:
+        return False
+
+    key = str(entry_time)[:19]
+    try:
+        records = load_history(limit=0)
+    except Exception as e:
+        # 조회 실패 시 False — 기록하는 쪽으로 기운다.
+        # 중복 1건이 누락 1건보다 복구하기 쉽다 (중복은 지울 수 있고, 누락은 못 만든다)
+        print(f"[POSITION_HISTORY] has_final_close_record 조회 실패 error={e} → False")
+        return False
+
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        if r.get("symbol") != symbol:
+            continue
+        if str(r.get("entry_time") or "")[:19] != key:
+            continue
+        if r.get("partial"):
+            continue
+        if str(r.get("exit_reason") or "").startswith(GHOST_EXIT_PREFIXES):
+            continue
+        return True
+    return False
+
+
 def build_history_record(
     *,
     track: str,
