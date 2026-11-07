@@ -7,7 +7,321 @@
 > 세부 내용은 넣지 않는다 — 상태 한 줄 + 링크만. 1페이지 유지.
 > 방향·판정 기준은 [NORTH_STAR.md](NORTH_STAR.md) (헌법, 이 문서보다 우선)
 
-**최종 갱신:** 2026-10-11 (C5 재검증 — 10/5 결론 중 2건 정정)
+**최종 갱신:** 2026-11-07 (기록 스키마 구조적 결함 확정 — 4번째 재발)
+
+> ⚠️ **이 문서를 고칠 때**: 아래 "진행 중"과 "다음 세션 첫 작업"을 **먼저** 고친다.
+> 새 섹션만 아래에 덧붙이고 상단 길잡이를 안 고치면, 다음 세션이 낡은 지시를 읽는다.
+> 2026-11-07에 실제로 그 사고가 났다 (내용은 11/06까지 최신인데 상단은 9/12 기준).
+
+---
+
+## 🔴 진행 중 (2026-11-07 세션)
+
+**발견: 기록 스키마 분산이 구조적 결함으로 확정됐다 (4번째 재발).**
+
+```
+스키마 정의      없음        REQUIRED_FIELDS·HISTORY_SCHEMA 부재
+기록 지점        4곳         각자 손으로 dict 조립
+필드 검증        없음        append_history()는 받은 dict를 그대로 append
+테스트           없음
+docstring        9필드 기재  실제 13~16필드 — 문서가 낡음
+```
+
+| 기록 지점 | 필드 수 | 분석 필드 |
+|---|---|---|
+| `src/state/short_position_state.py:315` | 16 | `mfe_pct`·`highest_price`·`entry_rsi`·`entry_rsi_slope`·`target_tp_pct` ✅ |
+| `src/state/multi_positions.py:358` (LONG) | 13 | **전부 없음** ❌ (`allocation_pct`·`used_reserve`만) |
+| `src/state/long_position_state.py:310` | — | 미확인 |
+| `src/order_executor.py:487` (부분청산) | — | 미확인 |
+
+**영향**: LONG 20건 전부에 `mfe_pct`·`highest_price`가 없다 →
+**S3 전진 검증의 핵심("꼬리가 자라는가")을 측정할 수 없다.**
+`highest_price`는 런타임엔 존재한다 (`multi_positions.py:46,73,372` 트레일링용). **기록만 누락.**
+
+**작업 순서 (이 순서를 지킨다 — momentum을 먼저 켜면 또 못 재는 거래가 쌓인다)**
+
+1. [x] **STATUS 상단 갱신** ✅ (11/07)
+2. [~] ~~작업명세서~~ — **사용자 지시로 생략** (11/07). STATUS에 작업 단위로 기록하는 방식으로 대체
+3. [x] **스키마 계약 + 검증 + 4곳 전수 테스트** ✅ (11/07)
+4. [x] **기록 지점 3곳에 `highest_price`·`mfe_pct` 추가** ✅ (11/07, SHORT는 이미 있었음)
+4b. [x] **기록 조립 단일화 4곳 → 1곳** ✅ (11/07) — 71줄이었다. 2,081줄이 아니었다
+4c. [x] **`error.log` 연결** ✅ (11/07) — `log_critical()` 신설, 중대사건 3곳 연결
+4d. [ ] **확인 필요**: `LONG_MAX_POSITIONS=2`가 실제로 도는가 (읽기만, 위험 0)
+5. [ ] NAS `.env`: `LONG_ENTRY_MODE=momentum` + AI 청산 차단 → 컨테이너 재생성
+
+### ✅ `error.log` 연결 완료 (2026-11-07) — 내 이전 진단이 틀렸다
+
+**정정**: 백로그에 *"`error.log`는 7/6 이후 비어 있음"*이라 적혀 있었다. **틀렸다.**
+
+```
+error.log     1,368 B   최종 10-19 05:43   ← 내용 있음. Upbit 타임아웃 4건이 정상 기록
+debug.log    20,604 B   최종 10-19 05:43   ← 같이 멈춤 (log_error가 둘 다 쓴다. 정상)
+trading.log  19,602 B   최종 11-07 13:34   ← 계속 돈다
+```
+
+`error.log`는 **정상 작동한다.** 10/19 이후 멈춘 건 ERROR급 예외가 없었기 때문이다.
+**진짜 문제는 중대 사건이 그쪽으로 가지 않았던 것이다:**
+
+```
+[INVARIANT]                 main.py:602,617,619      print → trading.log 뿐
+[🔴 INCONSISTENT]            order_executor.py:225    print → trading.log 뿐
+[POSITION_HISTORY][SCHEMA]  (오늘 추가한 것도 동일)     print → trading.log 뿐
+```
+
+**원인**: `log_error()`가 `Exception` 객체를 요구한다. 불변식 위반·스키마 누락은
+**예외가 아니라 탐지된 조건**이라 쓸 수 없었다. `main.py:386,458`은 `Exception(reason)`
+으로 **가짜 예외를 만들어** 우회하고 있었다.
+
+**조치**: `logger.log_critical(context, message, details)` 신설 → 3곳 연결
+
+| 연결 지점 | 내용 |
+|---|---|
+| `main.py` 불변식 MAJOR | `"불변식 검사 \| MAJOR 위반 — 신규 진입 차단 \| <위반내역>"` |
+| `main.py` 불변식 **검사 실패** | `"검사 자체가 실패 — 감시 공백"` ← 감시기가 죽은 것을 조용히 넘기지 않는다 |
+| `order_executor.py:225` | `"장부 대조[트랙] \| 기록 불일치"` |
+| `position_history.py` | `"기록 스키마 \| 필드 누락"` |
+
+**`print`는 유지했다** (docker logs로 실시간 확인용). **추가만** 했다.
+세 곳 모두 `try/except: pass`로 감쌌다 — **로깅 실패가 거래·기록을 막지 않는다.**
+
+**검증 (실행 흔적)**
+
+```
+① log_critical → error.log 에 3줄 기록 확인, trading.log 는 0B (안 섞임)
+② 경로 전체: append_history(불완전 레코드) → error.log 에
+   "기록 스키마 | 필드 누락 | track=LONG ... missing=..." 도달 확인
+③ 로거를 일부러 터뜨림(RuntimeError) → append_history 가 True 반환하고 기록 1건 유지
+   ← try/except: pass 가 실패를 삼키는 구조라, 이 테스트가 없으면 로깅이
+     조용히 죽어도 알 수 없다. 그래서 테스트로 고정했다
+④ 전체 174건 통과 (171 → 174)
+⑤ 테스트가 리포 archive 를 오염시키지 않음 확인 (10/11 §7 규칙)
+```
+
+**남은 것**: `main.py:386,458`의 `Exception(reason)` 편법은 그대로 두었다
+(동작은 하므로 범위 밖). `log_critical`로 바꾸면 더 깔끔하다 — 백로그.
+
+### 🔴 미해결 의문 — `LONG_MAX_POSITIONS=2`가 실제로 도는가 (2026-11-07 발견)
+
+기록 주체를 필드 지문으로 가르다 나왔다.
+
+```
+LONG 실거래 7건이 전부 단일 계통(long_position_state)에 기록됐다
+  long_position_state  6건  05-28 ~ 10-21   (stop_loss·tp3·ai_signal)
+  order_executor       1건  09-21           (tp1 부분청산)
+멀티 계통(multi_positions) LONG 13건은 전부 reconcile_cleared (= 지운 기록)
+  마지막 09-17 — reconcile_cleared 마지막 날짜와 일치
+```
+
+**단일 계통은 포지션을 하나만 들 수 있다** (상태 파일 최상위에 `symbol` 하나).
+그럼 슬롯 2번 포지션은 어디에 사는가?
+
+| 가능성 | |
+|---|---|
+| ① | 열 때 두 계통에 동시 기록하고, 단일은 최신 것만 들고 있다 |
+| ② | 슬롯 2가 실제로는 안 쓰인다 (LONG이 2종목 동시 보유한 적이 없어 드러나지 않았다) |
+
+**어느 쪽인지 모른다 — 미검증.** 10/25에 슬롯을 1→2로 올린 것이 효과가 있는지가
+여기 걸린다. 읽기만으로 확인 가능하므로 **위험 0**. momentum 전진 검증 전에 확인할 것.
+
+### 호출부가 4개인 이유 — 측정값 (2026-11-07)
+
+기록 **조립**은 1곳이 됐지만 `append_history()` **호출**은 여전히 4곳이다.
+이유: **LONG·SHORT 각각이 포지션을 두 계통에 동시 저장**하고, 각 계통이 자기
+`close_position()`과 기록 호출을 갖고 있다.
+
+```
+long_position_state.py     784줄   호출부 50곳 / 참조 11파일
+short_position_state.py    436줄   호출부 38곳 / 참조 13파일
+multi_positions.py         547줄   호출부  3곳 / 참조  9파일
+multi_position_helper.py   345줄
+──────────────────────────────────
+합계                     2,112줄   호출부 88곳
+```
+
+**인용했던 2,081줄의 출처가 이것이고, 직접 세어 2,112줄로 확인됐다 — 그 숫자는 맞았다.**
+기록 조립(71줄/4곳)과 달리 이건 반나절에 안 된다. 포지션 상태는 곧 돈이다.
+
+### ✅ 기록 조립 **단일화 완료** (2026-11-07) — 4곳 → 1곳
+
+**🔴 내가 틀린 숫자로 미뤘다.** "통합은 2,081줄이라 반나절에 안 끝난다"고 했는데,
+그건 **Phase 3(포지션 상태 관리 전체)**이다. 사용자가 요구한 **기록 조립**은 실측
+**71줄**이었다 (dict 리터럴 4개: 19+18+16+18줄). 큰 작업에 묶어서 미룬 것이고,
+내가 바로 위에 적은 연기 원인 ①을 그대로 반복했다.
+
+사용자 지적: *"왜 아직도 4곳으로 나눠저있니"* → 재측정 후 즉시 통합했다.
+
+```
+변경 전   4곳이 각자 dict 조립 (71줄). exit_time·반올림·MFE 계산이 4번 복사됨
+변경 후   build_history_record() 1곳. 호출부는 값만 넘긴다
+```
+
+`src/state/position_history.py` `build_history_record()`가 책임지는 것:
+`exit_time` 생성 / `pnl_pct` 계산 / `mfe_pct` 계산 / `meta`→`entry_rsi`·`entry_rsi_slope`·
+`target_tp_pct` 추출 / 반올림 자리수 통일 / **계약 필드를 항상 채움**
+
+| 변경 지점 | |
+|---|---|
+| `short_position_state.py:285` | 손 조립 19줄 → 호출 14줄. MFE·메타 추출 로직 제거(함수로 이동) |
+| `multi_positions.py:340` | 손 조립 18줄 → 호출. `extras={allocation_pct, used_reserve}` |
+| `long_position_state.py:295` | 손 조립 16줄 → 호출. `entry_time` 하위호환(`opened_at`)은 호출부 유지 |
+| `order_executor.py:470` | 손 조립 18줄 → 호출. `extras={partial: True}` |
+
+**부수 개선**: LONG도 이제 `entry_rsi`·`entry_rsi_slope`·`target_tp_pct`를 남긴다
+(같은 함수를 쓰므로 자동. SHORT에만 있던 필드였다).
+
+**테스트 불변식이 더 강해졌다** (167건 → **171건**)
+
+```
+변경 전 불변식: "4곳의 dict에 계약 필드가 있나"
+변경 후 불변식: "4곳이 조립 함수를 쓰나" + "src/ 어디에도 손 조립이 없나"
+                → 조립 지점이 하나면 필드가 갈라질 수 없다
+```
+
+**검증 (실행 흔적)**
+
+```
+① 변이: long_position_state 를 손 조립으로 되돌림
+   → test_write_site_uses_builder 실패 ("build_history_record() 를 쓰지 않는다")
+   → test_nobody_hand_builds_history_record 실패 ({'...long_position_state.py': [295]})
+   2건이 동시에 잡았다. 원복 후 15건 통과
+② 회귀: 전환 전과 같은 시나리오(highest=112M, exit=110M)
+   highest_price 112,000,000 / mfe_pct 12.0 / pnl 990.0 / pnl_pct 9.895
+   → 전환 전 값과 **네 항목 모두 일치**. extras(allocation_pct·used_reserve)도 보존
+③ SHORT 경로: meta{rsi 71.5, slope -0.3, tp 0.03} 주입
+   → entry_rsi 71.5 / entry_rsi_slope -0.3 / target_tp_pct 0.03 / mfe_pct 12.0 전부 통과
+④ 전체 171건 통과
+```
+
+**남은 것**: `append_history()` 자체는 여전히 4곳에서 호출된다(= 어디서 기록하는지는
+분산). 하지만 **무엇을 기록하는지는 1곳**이 됐다. 필드 갈라짐은 이것으로 끝난다.
+
+### ✅ 3·4 완료 — 기록 스키마 계약 (2026-11-07)
+
+**테스트 156건 → 167건** (신규 11건, 전체 통과)
+
+| 산출물 | 내용 |
+|---|---|
+| `src/state/position_history.py` | `REQUIRED_FIELDS`(11) + `ANALYSIS_FIELDS`(2) + `KNOWN_OPTIONAL_FIELDS` + `NO_EXIT_DATA_REASONS` 계약 정의, `validate_history_record()`, `append_history()`가 누락 시 `[POSITION_HISTORY][SCHEMA]` 경고 |
+| `src/state/multi_positions.py` | history_record에 `highest_price`·`mfe_pct` (LONG 운영 경로) |
+| `src/state/long_position_state.py` | 동일 |
+| `src/order_executor.py` | 동일 (부분청산 경로) |
+| `tests/test_history_schema.py` | 11건 — AST로 **기록 지점 4곳 전수** 검사 |
+
+**검증 (실행 흔적으로 확인, 코드 읽기 아님)**
+
+```
+① 변이 시험 — multi_positions 에서 mfe_pct 를 일부러 제거
+   → "src/state/multi_positions.py:349 기록 지점에 계약 필드 누락: ['mfe_pct']"
+   파일·줄·필드까지 지목하고 실패했다. 원복 후 11건 통과
+② 런타임 — add_position → update_position(highest=112M) → close_position(exit=110M)
+   기록된 레코드: highest_price=112,000,000  mfe_pct=12.0  pnl=990  pnl_pct=9.895
+   계약 검사 누락 0 (기대 MFE 12.0과 일치)
+③ 경고 — 불완전 레코드 투입 시 missing=10개 출력 + 반환 True (**기록을 막지 않는다**)
+④ 면제 — reconcile_cleared 는 청산 의존 필드를 요구하지 않아 경고 없음
+⑤ 전체 167건 통과
+```
+
+**설계 결정 2개**
+- **거부하지 않고 경고만 한다.** 기록을 막으면 장부가 더 나빠진다 (북극성: 기록·청산 경로를 막지 않는다)
+- **정적 분석(AST)을 주 수단으로 썼다.** 막아야 할 회귀가 "한 곳에만 필드를 추가하고
+  나머지를 빼먹는 것"이고, 그건 dict 리터럴을 보면 드러난다. 4계통 런타임을 전부
+  주입하는 것보다 확실하고 싸다. `test_write_site_count_unchanged`가 **기록 지점 수를
+  고정**해서, 5번째 지점이 조용히 생기는 것도 막는다
+
+**남은 한계 (해결 안 됨 — 숨기지 않는다)**
+- 여전히 4곳이 각자 dict를 조립한다. **누락을 조용히 넘기지 않게** 만든 것뿐이다
+- 과거 기록은 소급 복원 불가 (당시 런타임 데이터 없음)
+- `MAX_HISTORY=500` 롤링 — 현재 398건. **102건 뒤부터 과거가 영구 탈락한다.**
+  장부 용도로 상한이 있는 것 자체가 설계 결함이다 (신규 발견, 미처리)
+
+### ⛔ Phase 3 (포지션 4계통 통합) — **5회 연기됨**
+
+```
+P2-REFACTOR        "포지션 생성·업데이트·청산은 PositionService 한 곳을 통해서만"
+                   → class PositionService 가 존재하지 않음 (미실행)
+LEDGER-REPAIR-R01  "Phase 3 복원 경로 단일화 (선택, 위험도 높음)"  → "선택" 분류
+CLEANUP-R02-MASTER "Phase 3 포지션 단일화 ⭐"  → X-01·X-03을 여기로 미룸
+```
+
+**연기 원인 (2026-11-07 분석)**
+1. 통합이 항상 **마지막 Phase**에 배치됨 → 앞 단계에서 새 버그가 나와 거기서 세션 종료
+2. 미루는 동안 나오는 버그가 "통합하면 사라질 버그" → 증상을 고치면 긴급도가 **더** 내려감
+3. STATUS 상단이 낡아 다음 세션이 **되돌아감**
+4. 세션마다 "지금 가장 급한 것"을 새로 판단 → **눈앞의 버그가 항상 이김**
+
+> ⚠️ **2026-11-07 정정**: "Phase 3 = 2,081줄"을 근거로 **기록 조립 통합(71줄)까지
+> 같이 미뤘다.** 둘은 다른 작업이다. 기록 조립은 당일 완료했다(위 참조).
+> **"통합은 크다"는 주장이 나오면 그 자리에서 줄 수를 세라.** 섞여 있을 수 있다.
+
+**대책**: ① 다음 통합 단위는 **가장 먼저** 배치 ② 이 카운터를 지운다면 완료했을 때만
+③ 통합 미완 상태에서 새 전략 작업 금지 (북극성 금지 목록 반영 대기)
+
+**백로그 67행이 이미 답을 적어놨다**: *"통합한 영역(주문 실행)은 버그 0건.
+통합 안 한 영역(기록)만 3회 재발"* — 그런데 순서를 바꾸지 않았다.
+
+### 오늘 확인한 운영 상태 (NAS)
+
+```
+coinet-phase3   Up (이미지 11-06 22:10)   DRY_RUN=true
+  LONG_MAX_POSITIONS=2 ✅   SHORT_ENGINE_ENABLED=false ✅
+  LONG_ENTRY_MODE 미설정 → confluence  (momentum 코드는 이미지에 있음)
+아카이브 마운트 분리 ✅   phase3/archive · kis-data/archive
+NAS git  bd54996 (main보다 2커밋 뒤 — 문서·스크립트뿐, 런타임 영향 0)
+
+계좌  500,000 → 439,146원  -12.17%  (6.5개월, DRY_RUN 모의)
+  최고점 500,217원 ← 한 번도 의미있게 플러스였던 적 없음
+  MDD -12.21% (실현손익 누적 기준. ending_balance 기준 -68.56%는 허수)
+  손실 출처: SHORT -63,526원(97.5%) / LONG -1,605원
+  마지막 거래 10-21 → 이후 0건 (SHORT 정지 + LONG 월 1.2건)
+```
+
+**LONG 실질 거래는 20건이 아니라 7건** (13건은 `reconcile_cleared` pnl=0).
+`reconcile_cleared` 마지막은 **09-17**, 이후 0건 — 단 **10/5 수정보다 앞서 멈췄으므로
+그 수정이 원인이라고 단정할 수 없다.**
+
+### AI 청산 — 유지 근거가 소멸했다
+
+[AB-TEST-ENTRY-GATE](work_order/AB-TEST-ENTRY-GATE.md)는 AI 제거를 **SHORT에 한정**했고,
+LONG 청산 AI는 *"측정된 적이 없고 10-03 실적이 트레일링보다 좋았다"*는 이유로 남겼다.
+
+```
+LONG ai_signal 청산 실측
+  10-03 ETH  +4,646원  +8.94%   ← 판정 당시 유일한 근거
+  10-08 ETH  -5,464원  -4.08%
+  10-16 BTC    -759원  -1.43%
+  10-21 BTC  -1,171원  -0.89%
+  ──────────────────────────
+  합계       -2,748원   1승 3패
+```
+
+⚠️ 4건은 극소 표본이다. **"AI 청산이 나쁘다"가 아니라 "유지 근거가 사라졌다"**가 정확하다.
+또한 백테스트 S3에는 AI 청산이 **없었다** (`trail_stop` 평균 +20.6% / `max_hold` +23.0%가
+수익원). AI가 conf 60에서 끊으면 **S3의 수익원인 꼬리가 잘린다** → 전진 검증이 오염된다.
+
+### 기록 결측 실측 (복원 불가)
+
+```
+SHORT 172건  pnl = 0      청산사유는 실제 청산 (closed_stop_loss 56건 포함)
+                          closed_* 접두사 계통(157건)이 pnl·exit_price를 안 남김
+      159건  mfe_pct·highest_price·entry_rsi_slope 키 자체가 없음
+      378건  entry_rsi_slope 실값 0건 (선언만 있고 안 채워짐)
+LONG   20건  mfe_pct·highest_price 키 자체가 없음
+all_trades 228건  vs  position_history 398건
+```
+
+현금은 `all_trades`와 정확히 일치한다 (500,000 − 60,854 = 439,146) → **불변식 A 성립.**
+과거 기록은 당시 런타임 데이터가 없어 **소급 복원 불가.** 앞으로만 막을 수 있다.
+
+### 별건 (미처리)
+
+- 🔐 `.env.bak_20261011_prereorg`가 git에 추적되어 **origin/main까지 푸시됨**.
+  `.gitignore`는 `.env`만 막고 `.env.bak*`은 안 막는다. 저장소는 PRIVATE. 내용 미확인
+- 🔐 2026-11-07 세션에서 `printenv` 필터가 넓어 **API 키 3개가 출력됨** → 교체 검토 권고
+- `/volume2/.../coinet-phase3/.env` (5월 잔재)에 `SHORT_ENGINE_ENABLED=true`.
+  현재 미사용이나 실수로 `--env-file` 지정하면 SHORT가 되살아난다
+- "Phase 3"이 **전략용(Phase 3B/3C)과 정리용(CLEANUP Phase 3)** 두 가지로 쓰여 혼동
+
+---
 
 ## 갈래별 현재 위치 (상한 3개)
 
@@ -704,15 +1018,31 @@ self.switch_policy    읽어서 **로그에만 출력** (short_track:546)
 
 ## 다음 세션 첫 작업
 
-> **9/6 확정: 전략 연구 전면 중단.** 판단 기준은 [NORTH_STAR §검증 종료 조건](NORTH_STAR.md)
-> **9/12~ CLEANUP-R02 시스템 재건 착수.** 정본: [CLEANUP-R02-MASTER](work_order/CLEANUP-R02-MASTER.md) (FROZEN)
-> 브랜치 `refactor/cleanup-r02-phase0`. **9/19 이전 운영 배포 금지**
+> **2026-11-07 갱신.** 아래 1~5는 **상단 "🔴 진행 중"과 같은 목록**이다. 둘을 함께 고친다.
+> 전략 연구 재개 여부: 10/25~11/06에 실제로 전략 연구(S3·봉인·꼬리조건)가 진행됐다.
+> 9/6 "전략 연구 전면 중단"과 형식상 어긋나나, 사용자 승인하에 진행된 것으로 확인됨(11/07).
 
-1. **🔴 Phase 1 — reconcile 조사** (조사 항목은 마스터 §4-1-2에 기록 완료)
-   본체: **reconcile이 왜 매일 LONG을 지우는가**. 이중 복원은 증상이므로 이후에
-   ⚠️ 7/17이 "증상만 급히 고쳐서 반대 버그를 만든" 사례 — 순서를 지킬 것
-2. ~~A/B 정리~~ ✅ 완료 (10/5)
-3. 대시보드 드리프트 — Phase 1의 장부 정정과 함께 처리
+**현재 갈래는 "기록 스키마 수정 → momentum 전진 검증 착수" 하나다.**
+
+1. [x] STATUS 상단 갱신 ✅ (11/07)
+2. [~] 작업명세서 — 사용자 지시로 생략 (11/07)
+3. [x] **스키마 계약 + 검증 + 4곳 전수 테스트** ✅ (11/07, 167건 통과)
+4. [x] **기록 지점 3곳에 `highest_price`·`mfe_pct` 추가** ✅ (11/07)
+5. [ ] **← 여기부터** NAS `.env`(`/volume2/data1/my_project/coinet/.env`)
+       `LONG_ENTRY_MODE=momentum` 추가 + AI 청산 차단 → 컨테이너 재생성
+       재생성 방식: `stop` → `rename`(백업) → `run` (롤백 1줄, `rm -f` 회피)
+       스펙: IMAGE=`coinet-phase3` NETWORK=host RESTART=unless-stopped
+             BIND=`/volume2/data1/my_project/coinet-phase3/archive:/app/archive`
+             CMD=`bash -lc "while true; do cd /app && python main.py --loop --symbol KRW-BTC; sleep 5; done"`
+
+**순서를 지킨다.** 5를 먼저 하면 "매수는 되는데 꼬리를 못 재는" 거래가 또 쌓인다.
+
+### 하지 않기로 한 것 (이번 세션)
+
+- ⛔ **Phase 3 전체 통합(2,081줄)을 약속하지 않는다** — 4~5회 약속하고 미실행.
+  반나절에 안 끝나고, 안 끝나면 6번째가 된다. 상단 "⛔ Phase 3" 카운터만 유지
+- ⛔ 과거 기록 소급 복원 — 런타임 데이터가 없어 **불가**
+- ⛔ 전략 파라미터 변경 — momentum은 **스위치만** 켠다 (코드는 11/06에 이미 커밋됨)
 
 ### ✅ Phase 0 완료 — Gate 0 통과 (2026-09-12, 태그 `r02-gate0`)
 

@@ -6,7 +6,40 @@ P1-608: 포지션 히스토리 관리
 CLOSED된 포지션 레코드를 누적 저장하여 매매 이력을 추적한다.
 최근 500건 롤링 정책으로 파일 크기를 제한한다.
 
-파일: data/position_history.json
+파일: archive/db/position_history.json
+
+## 스키마 계약 (2026-11-07 추가 — HISTORY-SCHEMA-R01)
+
+### 왜 필요한가
+기록 지점이 **4곳**이고 각자 손으로 dict를 조립했다. 스키마 정의도, 검증도,
+테스트도 없었다. `append_history()`는 받은 dict를 그대로 append했다.
+→ 필드를 빼먹어도 **아무것도 알려주지 않았다.** 같은 뿌리로 4회 재발했다
+   (2026-07-04 / 07-17 / 08-23 / 11-07).
+
+실측된 분산 (2026-11-07):
+
+| 기록 지점 | 필드 수 | 공통 외 추가 |
+|---|---|---|
+| `short_position_state.py:315` | 16 | mfe_pct·highest_price·entry_rsi·entry_rsi_slope·target_tp_pct |
+| `multi_positions.py:358` (LONG 운영) | 13 | allocation_pct·used_reserve |
+| `long_position_state.py:310` | 11 | 없음 |
+| `order_executor.py:487` (부분청산) | 12 | partial |
+
+**결과**: LONG 20건 전부에 `mfe_pct`·`highest_price`가 없어, S3 전진 검증의
+핵심("꼬리가 자라는가")을 측정할 수 없었다. `highest_price`는 런타임에는
+존재했다(`multi_positions.py:46,73,372` 트레일링용) — **기록만 누락.**
+
+### 계약
+- `REQUIRED_FIELDS`: 4곳 전부가 반드시 넣는다
+- `ANALYSIS_FIELDS`: 꼬리·성과 분석에 필요. **트랙 무관하게** 넣는다
+- 검증은 **경고만 한다. 절대 거부하지 않는다** — 기록이 끊기면 장부가 더 나빠진다
+  (북극성: 청산·기록 경로를 막지 않는다)
+- `NO_EXIT_DATA_REASONS`: 체결 없이 정리된 레코드는 청산가·손익이 없는 것이 정상
+
+### 한계 (해결 안 됨)
+- 여전히 4곳이 각자 dict를 조립한다. **누락을 조용히 넘기지 않게** 만든 것뿐이다.
+  책임 단일화(Phase 3, 2,081줄)는 미실행 — `docs/STATUS.md` "⛔ Phase 3" 참조
+- `MAX_HISTORY=500` 롤링이라 과거 기록은 **영구 탈락**한다 (2026-11-07 현재 398건)
 """
 
 import json
@@ -20,7 +53,161 @@ from src.paths import get_db_path
 HISTORY_FILE = get_db_path("position_history.json")
 
 # 롤링 상한
+# ⚠️ 상한을 넘으면 오래된 레코드가 영구 탈락한다. 장부 용도로는 한계다 (백로그)
 MAX_HISTORY = 500
+
+# ── 스키마 계약 ────────────────────────────────────────────────
+# 기록 지점 4곳이 공통으로 넣는 필드. 하나라도 빠지면 경고한다.
+REQUIRED_FIELDS = (
+    "track",
+    "symbol",
+    "entry_price",
+    "exit_price",
+    "quantity",
+    "entry_time",
+    "exit_time",
+    "exit_reason",
+    "pnl",
+    "pnl_pct",
+    "entry_reason",
+)
+
+# 성과·꼬리 분석에 필요한 필드. 트랙에 무관하게 넣는다.
+# SHORT에만 있고 LONG에 없어서 5개월간 LONG의 꼬리를 못 쟀다 (2026-11-07 발견).
+ANALYSIS_FIELDS = (
+    "highest_price",
+    "mfe_pct",
+)
+
+# 트랙·경로별로 있을 수 있는 필드. 없어도 경고하지 않는다.
+KNOWN_OPTIONAL_FIELDS = (
+    "entry_rsi",
+    "entry_rsi_slope",
+    "target_tp_pct",
+    "allocation_pct",
+    "used_reserve",
+    "partial",
+)
+
+# 체결 없이 정리된 레코드 — 청산가·손익·고점이 없는 것이 정상이다.
+# 예: reconcile로 포지션이 지워진 경우 (실제 매도가 아니다)
+NO_EXIT_DATA_REASONS = frozenset({
+    "reconcile_cleared",
+})
+
+# 위 사유일 때 요구하지 않는 필드
+_EXIT_DEPENDENT_FIELDS = frozenset({
+    "exit_price", "pnl", "pnl_pct", "highest_price", "mfe_pct",
+})
+
+
+def build_history_record(
+    *,
+    track: str,
+    symbol: Optional[str],
+    entry_price: float,
+    exit_price: float,
+    quantity: float,
+    entry_time: str,
+    exit_reason: str,
+    pnl: float,
+    pnl_pct: Optional[float] = None,
+    entry_reason: str = "",
+    highest_price: Optional[float] = None,
+    meta: Optional[dict] = None,
+    extras: Optional[dict] = None,
+) -> dict:
+    """히스토리 레코드를 조립한다 — **기록 dict를 만드는 곳은 여기 하나뿐이다.**
+
+    ## 왜 이 함수가 있는가 (2026-11-07)
+    기록 지점 4곳이 각자 손으로 dict를 조립했다(합계 71줄). 그래서 SHORT에
+    분석 필드 5개를 추가할 때 LONG에는 안 들어갔고, 5개월간 아무도 몰랐다.
+    `pnl.py`가 **손익 계산**을 1곳으로 모은 것과 같은 이유로, 이 함수가
+    **기록 조립**을 1곳으로 모은다.
+
+    호출부는 값만 넘긴다. 아래는 이 함수가 책임진다:
+      - `exit_time` 생성 (4곳에 복사돼 있던 `datetime.now().isoformat()`)
+      - `pnl_pct` 계산 (넘기지 않으면 `pnl / (entry×qty) × 100`)
+      - `mfe_pct` 계산 (`highest_price` 기준)
+      - `meta` → `entry_rsi` · `entry_rsi_slope` · `target_tp_pct`
+      - 반올림 자리수 통일 (pnl 0자리 / 비율 4자리)
+
+    Args:
+        extras: 경로별 추가 필드 (`allocation_pct`·`used_reserve`·`partial`).
+            `KNOWN_OPTIONAL_FIELDS` 밖의 키는 경고하되 **버리지 않는다.**
+        meta: 진입 시 메타데이터. 없으면 해당 필드는 None으로 남는다.
+
+    Returns:
+        계약(`REQUIRED_FIELDS` + `ANALYSIS_FIELDS`)을 **항상** 충족하는 dict.
+    """
+    _entry = entry_price or 0
+    _qty = quantity or 0
+
+    if pnl_pct is None:
+        pnl_pct = (pnl / (_entry * _qty) * 100) if (_entry > 0 and _qty > 0) else 0
+
+    _high = highest_price or _entry
+    _mfe = ((_high - _entry) / _entry * 100) if _entry > 0 else 0
+
+    _meta = meta or {}
+
+    record = {
+        "track": track,
+        "symbol": symbol,
+        "entry_price": entry_price,
+        "exit_price": exit_price,
+        "quantity": quantity,
+        "entry_time": entry_time or "",
+        "exit_time": datetime.now().isoformat(),
+        "exit_reason": exit_reason,
+        "pnl": round(pnl, 0),
+        "pnl_pct": round(pnl_pct, 4),
+        "entry_reason": entry_reason or "",
+        # ANALYSIS_FIELDS — 트랙 무관하게 항상 넣는다
+        "highest_price": _high,
+        "mfe_pct": round(_mfe, 4),
+        # 진입 메타 (없으면 None)
+        "entry_rsi": _meta.get("rsi"),
+        "entry_rsi_slope": _meta.get("rsi_slope"),
+        "target_tp_pct": _meta.get("expected_gain_pct"),
+    }
+
+    if extras:
+        _unknown = [k for k in extras if k not in KNOWN_OPTIONAL_FIELDS]
+        if _unknown:
+            print(
+                f"[POSITION_HISTORY][SCHEMA] 미등록 extras 키 {_unknown} "
+                f"track={track} symbol={symbol} — 기록은 하되 "
+                f"KNOWN_OPTIONAL_FIELDS에 등록하라"
+            )
+        record.update(extras)
+
+    return record
+
+
+def validate_history_record(record: dict) -> List[str]:
+    """레코드가 스키마 계약을 지키는지 검사한다.
+
+    Returns:
+        빠진 필드 이름 리스트. 계약을 지켰으면 빈 리스트.
+
+    **이 함수는 판정만 한다.** 거부·예외는 호출부(`append_history`)가 하지 않는다 —
+    기록을 막으면 장부가 더 나빠지기 때문이다.
+    """
+    if not isinstance(record, dict):
+        return ["<record_is_not_dict>"]
+
+    exempt = (
+        _EXIT_DEPENDENT_FIELDS
+        if str(record.get("exit_reason") or "") in NO_EXIT_DATA_REASONS
+        else frozenset()
+    )
+
+    missing = [
+        f for f in REQUIRED_FIELDS + ANALYSIS_FIELDS
+        if f not in record and f not in exempt
+    ]
+    return missing
 
 
 def _ensure_data_dir():
@@ -63,24 +250,35 @@ def append_history(record: dict) -> bool:
     CLOSED 레코드를 히스토리에 추가
 
     Args:
-        record: 히스토리 레코드
-            {
-                "track": "SHORT" | "LONG",
-                "symbol": "KRW-ETH",
-                "entry_price": 4500000,
-                "exit_price": 4600000,
-                "quantity": 0.001,
-                "entry_time": "2026-01-27T10:00:00",
-                "exit_time": "2026-01-27T14:30:00",
-                "exit_reason": "take_profit",
-                "pnl_pct": 2.22
-            }
+        record: 히스토리 레코드.
+            필수: `REQUIRED_FIELDS` (11개) + `ANALYSIS_FIELDS` (2개)
+            선택: `KNOWN_OPTIONAL_FIELDS`
+            정본 목록은 이 모듈 상단 상수다 — **docstring에 다시 적지 않는다.**
+            (이전 docstring이 9필드만 적어놔 실제 13~16필드와 어긋나 있었다)
 
     Returns:
         bool: 성공 여부
+
+    스키마 위반 시 **경고만 남기고 기록은 계속한다.** 거부하지 않는 이유는
+    기록이 끊기면 장부가 더 나빠지기 때문이다 (북극성: 기록·청산 경로를 막지 않는다).
     """
     try:
         _ensure_data_dir()
+
+        # 스키마 계약 검사 — 경고만, 거부하지 않는다
+        _missing = validate_history_record(record)
+        if _missing:
+            _schema_msg = (
+                f"track={record.get('track')} symbol={record.get('symbol')} "
+                f"reason={record.get('exit_reason')} missing={','.join(_missing)}"
+            )
+            print(f"[POSITION_HISTORY][SCHEMA] 필드 누락 {_schema_msg} — 기록은 계속한다")
+            # 2026-11-07: error.log 연결. print만 하면 trading.log에 묻힌다
+            try:
+                from src.utils.logger import get_logger
+                get_logger().log_critical("기록 스키마", "필드 누락", _schema_msg)
+            except Exception:
+                pass  # 로깅 실패가 기록을 막지 않는다
 
         # 기존 히스토리 로드
         records = load_history(limit=0)  # 전체 로드

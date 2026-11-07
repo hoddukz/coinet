@@ -283,32 +283,23 @@ def close_position(
                 pnl = compute_pnl(entry_price, exit_price, quantity)
             pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
-            # Phase 3B LIVE: MFE (Maximum Favorable Excursion) 계산
-            highest_price = data.get("highest_price", entry_price)
-            mfe_pct = ((highest_price - entry_price) / entry_price * 100) if entry_price > 0 else 0
-
-            # Phase 3B LIVE: 진입 시 메타데이터 가져오기
-            entry_meta = data.get("meta", {})
-
-            history_record = {
-                "track": "SHORT",
-                "symbol": data.get("symbol"),
-                "entry_price": entry_price,
-                "exit_price": exit_price,
-                "quantity": quantity,
-                "entry_time": data.get("entry_time", ""),
-                "exit_time": datetime.now().isoformat(),
-                "exit_reason": reason,
-                "pnl_pct": round(pnl_pct, 4),
-                "pnl": round(pnl, 0),  # P1-619: 절대금액
-                "entry_reason": data.get("entry_reason", ""),
-                # Phase 3B LIVE: 분석용 추가 필드
-                "mfe_pct": round(mfe_pct, 4),  # 최고 수익률 (고점 기준)
-                "highest_price": highest_price,  # 보유 중 최고가
-                "entry_rsi": entry_meta.get("rsi"),  # 진입 시 RSI
-                "entry_rsi_slope": entry_meta.get("rsi_slope"),  # RSI 기울기
-                "target_tp_pct": entry_meta.get("expected_gain_pct"),  # 목표 익절%
-            }
+            # HISTORY-SCHEMA-R01 (2026-11-07): 조립은 build_history_record 한 곳에서만.
+            # MFE·메타 추출·exit_time·반올림은 그 함수가 책임진다.
+            from src.state.position_history import build_history_record
+            history_record = build_history_record(
+                track="SHORT",
+                symbol=data.get("symbol"),
+                entry_price=entry_price,
+                exit_price=exit_price,
+                quantity=quantity,
+                entry_time=data.get("entry_time", ""),
+                exit_reason=reason,
+                pnl=pnl,
+                pnl_pct=pnl_pct,
+                entry_reason=data.get("entry_reason", ""),
+                highest_price=data.get("highest_price"),
+                meta=data.get("meta"),
+            )
 
             try:
                 from src.state.position_history import append_history

@@ -337,21 +337,26 @@ class MultiPositionManager:
         pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
         if record_history:
-            history_record = {
-                "track": self.track,
-                "symbol": position_data.get("symbol"),
-                "entry_price": entry_price,
-                "exit_price": exit_price,
-                "quantity": quantity,
-                "entry_time": position_data.get("entry_time", ""),
-                "exit_time": datetime.now().isoformat(),
-                "exit_reason": reason,
-                "pnl_pct": round(pnl_pct, 4),
-                "pnl": round(pnl, 0),  # P1-619: 절대금액
-                "entry_reason": position_data.get("entry_reason", ""),
-                "allocation_pct": position_data.get("allocation_pct", 1.0),
-                "used_reserve": position_data.get("used_reserve", False),
-            }
+            # HISTORY-SCHEMA-R01 (2026-11-07): 조립은 build_history_record 한 곳에서만
+            from src.state.position_history import build_history_record
+            history_record = build_history_record(
+                track=self.track,
+                symbol=position_data.get("symbol"),
+                entry_price=entry_price,
+                exit_price=exit_price,
+                quantity=quantity,
+                entry_time=position_data.get("entry_time", ""),
+                exit_reason=reason,
+                pnl=pnl,
+                pnl_pct=pnl_pct,
+                entry_reason=position_data.get("entry_reason", ""),
+                highest_price=position_data.get("highest_price"),
+                meta=position_data.get("meta"),
+                extras={
+                    "allocation_pct": position_data.get("allocation_pct", 1.0),
+                    "used_reserve": position_data.get("used_reserve", False),
+                },
+            )
 
             try:
                 from src.state.position_history import append_history

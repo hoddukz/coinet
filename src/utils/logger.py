@@ -197,6 +197,34 @@ class TradingLogger:
         else:
             self.debug_logger.error(f"{context} | {type(error).__name__}: {error}")
 
+    def log_critical(self, context: str, message: str, details: str = ""):
+        """예외가 아닌 **중대 사건**을 `error.log`에 남긴다.
+
+        ## 왜 필요한가 (2026-11-07)
+        불변식 위반·장부 불일치·기록 스키마 누락은 **예외가 아니라 탐지된 조건**이다.
+        `log_error()`는 `Exception` 객체를 요구해서 쓸 수 없었고, 그래서 이런 사건이
+        전부 `print`로만 나가 `trading.log`(일 3만 자)에 섞여 있었다. 실측:
+
+        ```
+        [INVARIANT]           main.py:602,617,619      print
+        [🔴 INCONSISTENT]      order_executor.py:225    print
+        [POSITION_HISTORY][SCHEMA]                      print
+        ```
+
+        `error.log` 자체는 정상 작동한다 (10/19 Upbit 타임아웃 4건이 제대로 기록됨).
+        **문제는 중대 사건이 그쪽으로 가지 않았다는 것이다.**
+
+        `main.py:386,458`처럼 `Exception(reason)`으로 가짜 예외를 만들어 우회한
+        곳이 있다 — 그런 편법을 없애는 것도 이 메서드의 목적이다.
+
+        Args:
+            context: 어디서 났는지 (예: "불변식 검사", "장부 대조")
+            message: 무슨 일인지
+            details: 추가 정보 (선택)
+        """
+        detail_str = f" | {details}" if details else ""
+        self.error_logger.error(f"{context} | {message}{detail_str}")
+
     def log_policy_block(self, context: str, reason: str, details: str = ""):
         """정책 차단 로그 (INFO 레벨 - EntryGuard, INSUFFICIENT_KRW 등)"""
         detail_str = f" | {details}" if details else ""

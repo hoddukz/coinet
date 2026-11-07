@@ -223,6 +223,11 @@ class OrderExecutor:
                     + "\n⚠️ 체결은 완료됐으나 일부 계통에 반영되지 않았습니다. "
                       "수동 확인이 필요합니다.")
             print(f"[OrderExecutor][{track}][🔴 INCONSISTENT]\n{_msg}")
+            # 2026-11-07: error.log 연결
+            try:
+                self.logger.log_critical(f"장부 대조[{track}]", "기록 불일치", _msg)
+            except Exception:
+                pass
             if self.notifier:
                 try:
                     self.notifier.send_error_alert(_msg, f"{track} 매수 기록 불일치")
@@ -468,22 +473,24 @@ class OrderExecutor:
                 entry_price_hist = state_data.get("entry_price", 0) if state_data else 0
                 entry_time_hist = state_data.get("entry_time", "") if state_data else ""
                 entry_reason_hist = state_data.get("entry_reason", "") if state_data else ""
-
-                history_record = {
-                    "track": "LONG",
-                    "symbol": symbol,
-                    "entry_price": entry_price_hist,
-                    "exit_price": result.price,
-                    "quantity": result.quantity,  # 부분 청산 수량
-                    "entry_time": entry_time_hist,
-                    "exit_time": datetime.now().isoformat(),
-                    "exit_reason": exit_reason,
-                    # pnl/pnl_pct: execute_sell()에서 매수+매도 수수료 차감 후 산출된 값 (fee-adjusted)
-                    "pnl": round(pnl, 0),
-                    "pnl_pct": round(pnl_pct, 4),
-                    "entry_reason": entry_reason_hist,
-                    "partial": True,
-                }
+                # HISTORY-SCHEMA-R01 (2026-11-07): 조립은 build_history_record 한 곳에서만
+                from src.state.position_history import build_history_record
+                history_record = build_history_record(
+                    track="LONG",
+                    symbol=symbol,
+                    entry_price=entry_price_hist,
+                    exit_price=result.price,
+                    quantity=result.quantity,  # 부분 청산 수량
+                    entry_time=entry_time_hist,
+                    exit_reason=exit_reason,
+                    # pnl/pnl_pct: execute_sell()이 매수+매도 수수료를 차감해 산출한 값
+                    pnl=pnl,
+                    pnl_pct=pnl_pct,
+                    entry_reason=entry_reason_hist,
+                    highest_price=(state_data.get("highest_price") if state_data else None),
+                    meta=(state_data.get("meta") if state_data else None),
+                    extras={"partial": True},
+                )
                 append_history(history_record)
             except Exception as e:
                 print(f"[OrderExecutor][LONG][WARN] partial history append failed: {e}")

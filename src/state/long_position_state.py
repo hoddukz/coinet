@@ -291,19 +291,23 @@ def close_position(
                 pnl = compute_pnl(entry_price, exit_price, quantity)
             pnl_pct = pnl / (entry_price * quantity) * 100 if entry_price > 0 and quantity > 0 else 0
 
-            history_record = {
-                "track": "LONG",
-                "symbol": data.get("symbol"),
-                "entry_price": entry_price,
-                "exit_price": exit_price,
-                "quantity": quantity,
-                "entry_time": data.get("entry_time") or data.get("opened_at", ""),  # 하위호환
-                "exit_time": datetime.now().isoformat(),
-                "exit_reason": reason,
-                "pnl_pct": round(pnl_pct, 4),
-                "pnl": round(pnl, 0),  # P1-619: 절대금액
-                "entry_reason": data.get("entry_reason", ""),
-            }
+            # HISTORY-SCHEMA-R01 (2026-11-07): 조립은 build_history_record 한 곳에서만
+            from src.state.position_history import build_history_record
+            history_record = build_history_record(
+                track="LONG",
+                symbol=data.get("symbol"),
+                entry_price=entry_price,
+                exit_price=exit_price,
+                quantity=quantity,
+                # 하위호환: 구버전 상태 파일은 opened_at 을 썼다
+                entry_time=data.get("entry_time") or data.get("opened_at", ""),
+                exit_reason=reason,
+                pnl=pnl,
+                pnl_pct=pnl_pct,
+                entry_reason=data.get("entry_reason", ""),
+                highest_price=data.get("highest_price"),
+                meta=data.get("meta"),
+            )
 
             try:
                 from src.state.position_history import append_history

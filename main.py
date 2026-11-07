@@ -606,6 +606,12 @@ def run_trading_cycle(
             _inv_blocked = True
             _inv_reason = " / ".join(
                 r.message for r in _inv_results if r.severity == "MAJOR")
+            # 2026-11-07: error.log 연결. 지금까지 print로만 나가 trading.log에 섞였다
+            try:
+                logger.log_critical("불변식 검사", "MAJOR 위반 — 신규 진입 차단",
+                                    _inv_reason)
+            except Exception:
+                pass  # 로깅 실패가 거래를 막지 않는다
             if notifier:
                 try:
                     notifier.send_error_alert(
@@ -617,6 +623,12 @@ def run_trading_cycle(
                     print(f"[INVARIANT][WARN] 알림 실패: {_e}")
     except Exception as _e:
         print(f"[INVARIANT][WARN] 검사 실패 (사이클은 계속): {_e}")
+        # 2026-11-07: 감시기가 죽은 것을 조용히 넘기지 않는다 (감시 공백이 가장 위험하다)
+        try:
+            logger.log_critical("불변식 검사", "검사 자체가 실패 — 감시 공백",
+                                f"{type(_e).__name__}: {_e}")
+        except Exception:
+            pass
 
     # P0-102: 포지션 정합성 검사 (매 사이클 시작 시)
     global _trading_halted, _halt_reason
