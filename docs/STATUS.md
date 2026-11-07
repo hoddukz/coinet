@@ -48,6 +48,58 @@ docstring        9필드 기재  실제 13~16필드 — 문서가 낡음
 4c. [x] **`error.log` 연결** ✅ (11/07) — `log_critical()` 신설, 중대사건 3곳 연결
 4d. [x] **중복 기록 원인 추적 + reconcile 중복 차단(b안)** ✅ (11/07)
 
+### 🚀 배포 완료 (2026-11-07) — S3 전진 검증 착수 + 기록 수집 시작
+
+```
+NAS git   bd54996 → 599a028
+이미지    coinet-phase3 재빌드 (d8e313103e2f)
+컨테이너  stop → rename(coinet-phase3-old-20261107, **보존**) → run
+          rm -f 를 쓰지 않았다. 롤백은 rename 되돌리고 start 하면 된다
+```
+
+#### `.env` 변경 2줄 (NAS `/volume2/data1/my_project/coinet/.env`)
+
+```
+LONG_ENTRY_MODE=momentum       추가  — S3 전진 검증 (코드는 11-06 d199277 에 이미 있었다)
+LONG_EXIT_MIN_AI_CONF=60→101   AI 청산 차단 (확신도는 0~100 이라 도달 불가)
+```
+
+**AI 청산을 끈 이유** — 백테스트 S3 에는 AI 청산이 없었다. 수익원이 `trail_stop`
+(평균 +20.6%)·`max_hold`(+23.0%)인데 AI 가 conf 60 에서 끊으면 **S3 의 수익원인
+꼬리가 잘려 실험이 오염된다.** 유지 근거였던 "트레일링보다 좋다"도 실측 1승 3패
+(-2,748원)로 소멸했다. 되돌리려면 60 으로 바꾸면 된다 — 코드 변경 0.
+
+백업: `.env.bak_20261107_momentum`
+
+#### 운영 검증 (실행 흔적)
+
+```
+[LONG_CONFIG] entry_mode=momentum (S3: vol≥x2.0 hi≤3% MA50)     ✅
+[LONG_CONFIG] AI: mode=OPTIONAL entry_min_conf=70 exit_min_conf=101.0  ✅
+[LONG_CONFIG] mode=DRY (source=cli)                              ✅
+[Long][ENTRY_CHECK][S3] vol=x0.11(≥2.0) hi_dist=11.46%(≤3%) MA50위=False
+   → S3 조건을 실제로 평가 중. 현재 미충족(정상)
+
+[INVARIANT]
+  ✅ A:현금보존  통과 (오차 +0.00원)
+  ✅ B:포지션일치 통과       ← 오늘 수정이 운영에 반영됐다 (이전엔 MINOR)
+  ⚠️ C:기록대조  기준선 유지 (변동 없음)
+
+기록 저장소: 컨테이너 안에서 write_trade/write_ops/read_events 동작 확인
+             archive/log/ 는 첫 쓰기 때 생성된다 (아직 사건 없음 = 정상)
+```
+
+#### 이제부터 쌓이는 것
+
+```
+거래 발생 시   archive/log/coin/trades/2026/11.jsonl   BUY·SELL 양쪽
+사건 발생 시   archive/log/coin/ops/2026/11.jsonl      불변식·스키마·장부·HALT
+대조           python scripts/records_reconcile.py
+```
+
+**다음 세션 첫 확인**: `records_reconcile.py` 가 "✅ 일치"를 말하는가.
+말하면 C단계(어댑터가 여기서 잔고·보유 재계산)로 승격한다.
+
 ### ✅ B단계 완료 (2026-11-07) — 기록 저장소 + 3곳 연결 (섀도 모드)
 
 ```
@@ -233,7 +285,7 @@ volatility_pct    수집됨 · 기록 안 됨                       → 추가
 `ai_shadow_log.jsonl`은 **완료된 측정 도구**다(A/B 판정 근거 3,434건). 조치 불필요.
 
 4e. [ ] **확인 필요**: `LONG_MAX_POSITIONS=2`가 실제로 도는가 (읽기만, 위험 0)
-5. [ ] NAS `.env`: `LONG_ENTRY_MODE=momentum` + AI 청산 차단 → 컨테이너 재생성
+5. [x] **NAS 배포 완료** ✅ (11/07) — momentum + AI 청산 차단 + 기록 저장소
 
 ### ✅ `error.log` 연결 완료 (2026-11-07) — 내 이전 진단이 틀렸다
 
