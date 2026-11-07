@@ -329,6 +329,28 @@ class TradingStats:
 
         self._save_data()
 
+        # 2026-11-07: trades/ 기록 (섀도 모드 — 아직 아무도 읽지 않는다)
+        # 여기 하나에 달면 호출부 3곳이 전부 따라온다. 장부 갱신 **뒤**에 달아
+        # balance_after 가 정확하다.
+        try:
+            from src.records import write_trade
+            write_trade(
+                exchange="coin",
+                side="SELL",
+                symbol=symbol,
+                price=exit_price,
+                quantity=quantity,
+                entry_price=entry_price,
+                fee=sell_fee,
+                reason=exit_reason,
+                pnl=pnl,
+                balance_after=stats.get("ending_balance"),
+                dry_run=self._is_dry_run(),
+                extra={"partial": bool(partial), "pnl_pct": pnl_pct},
+            )
+        except Exception as _e:
+            print(f"[TradingStats][WARN] trades 기록 실패 (장부는 정상): {_e}")
+
         print(f"[TradingStats] 거래 기록: {symbol} {pnl:+,.0f}원 ({pnl_pct*100:+.2f}%)")
         print(f"[TradingStats] 오늘 누적: {stats['total_pnl']:+,.0f}원 ({stats['total_pnl_pct']*100:+.2f}%)")
 
@@ -368,6 +390,14 @@ class TradingStats:
         self._save_data()
         print(f"[TradingStats] reconcile 복원: {symbol} +{restore_amount:,.0f}원 (톰스톤 기록)")
         return restore_amount
+
+    @staticmethod
+    def _is_dry_run() -> bool:
+        """모드는 **지우는 것이 아니라 기록하는 것**이다 (단일 경로 원칙).
+
+        장부는 모드에 따라 동작을 바꾸지 않는다 — 기록에 표시만 한다.
+        """
+        return os.getenv("DRY_RUN", "true").strip().lower() in ("true", "1", "yes")
 
     def record_buy(self, symbol: str, amount: float):
         """매수 기록 - 잔고에서 매수 금액 차감

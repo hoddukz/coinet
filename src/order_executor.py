@@ -172,6 +172,33 @@ class OrderExecutor:
             _write_failures.append(f"ledger: {e}")
             print(f"[OrderExecutor][{track}][ERROR] 장부 기록 실패: {e}")
 
+        # 2b. trades/ 기록 — 매수 (2026-11-07, 섀도 모드)
+        #
+        # 기존 장부는 **청산만** 기록한다. 매수는 open_buy_costs 에 금액만 남고
+        # 거래 단위 레코드가 없어서 7/31 매수 미차감 같은 사건을 추적하기 어려웠다.
+        # 여기서 매수를 남긴다 — side 로 양쪽이 갖춰진다.
+        #
+        # 장부 갱신 **뒤**에 둔다 (balance_after 가 정확해야 한다).
+        # 실패해도 _write_failures 에만 넣고 매수를 되돌리지 않는다 — 포지션은 실재한다.
+        try:
+            from src.records import write_trade
+            write_trade(
+                exchange="coin",
+                side="BUY",
+                symbol=symbol,
+                price=result.price,
+                quantity=result.quantity,
+                amount=result.amount,
+                fee=result.fee,
+                track=effective_track,
+                reason=entry_reason,
+                balance_after=self.trading_stats._get_today_stats().get("ending_balance"),
+                dry_run=bool(result.is_dry_run),
+            )
+        except Exception as e:
+            _write_failures.append(f"trades_log: {e}")
+            print(f"[OrderExecutor][{track}][WARN] trades 기록 실패: {e}")
+
         # 3. 트랙별 상태 저장 (단일 계통)
         try:
             if track == "LONG":

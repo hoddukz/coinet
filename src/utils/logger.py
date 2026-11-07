@@ -197,7 +197,16 @@ class TradingLogger:
         else:
             self.debug_logger.error(f"{context} | {type(error).__name__}: {error}")
 
-    def log_critical(self, context: str, message: str, details: str = ""):
+    def log_critical(
+        self,
+        context: str,
+        message: str,
+        details: str = "",
+        *,
+        kind: str = "",
+        severity: str = "MAJOR",
+        exchange: str = "coin",
+    ):
         """예외가 아닌 **중대 사건**을 `error.log`에 남긴다.
 
         ## 왜 필요한가 (2026-11-07)
@@ -224,6 +233,26 @@ class TradingLogger:
         """
         detail_str = f" | {details}" if details else ""
         self.error_logger.error(f"{context} | {message}{detail_str}")
+
+        # 2026-11-07: ops/ 에도 남긴다 (archive/log/coin/ops/YYYY/MM.jsonl)
+        #
+        # error.log 와 역할이 다르다 — 중복이 아니다:
+        #   error.log  사람이 읽는다. 30일 로테이션. 최근 것이 바로 보인다
+        #   ops/       기계가 센다. 월별 영구. kind 별 집계·추이 조회가 된다
+        # 연결점을 여기 하나로 둬서, 이 함수를 쓰는 모든 곳이 자동으로 따라온다.
+        try:
+            from src.records import write_ops
+            write_ops(
+                exchange=exchange,
+                kind=kind or _infer_ops_kind(context),
+                severity=severity,
+                source=context,
+                message=message,
+                detail={"details": details} if details else None,
+            )
+        except Exception as _e:
+            # 기록 실패가 거래를 막지 않는다
+            print(f"[LOGGER][WARN] ops 기록 실패 (error.log 는 정상): {_e}")
 
     def log_policy_block(self, context: str, reason: str, details: str = ""):
         """정책 차단 로그 (INFO 레벨 - EntryGuard, INSUFFICIENT_KRW 등)"""
@@ -278,6 +307,24 @@ class TradingLogger:
             f"RSI Limit: {rsi_limit} | Min Conf: {min_confidence}% | "
             f"Phase3C: {'ON' if phase3c_enabled else 'OFF'}"
         )
+
+
+def _infer_ops_kind(context: str) -> str:
+    """`kind` 를 안 넘겼을 때 context 로 추론한다.
+
+    ⚠️ 추론은 **보조**다. 새 호출부는 `kind=` 를 명시하는 것이 맞다.
+    여기 목록은 2026-11-07에 **실제로 발생한 사건**만 담는다 — 상상해서 늘리지 않는다.
+    """
+    c = context or ""
+    if "불변식" in c:
+        return "INVARIANT_CHECK_FAILED" if "실패" in c else "INVARIANT_VIOLATION"
+    if "장부" in c:
+        return "LEDGER_MISMATCH"
+    if "스키마" in c:
+        return "SCHEMA_MISSING"
+    if "정합성" in c:
+        return "HALT"
+    return "UNCLASSIFIED"
 
 
 # 싱글톤 인스턴스

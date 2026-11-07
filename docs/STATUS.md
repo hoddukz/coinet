@@ -48,6 +48,66 @@ docstring        9필드 기재  실제 13~16필드 — 문서가 낡음
 4c. [x] **`error.log` 연결** ✅ (11/07) — `log_critical()` 신설, 중대사건 3곳 연결
 4d. [x] **중복 기록 원인 추적 + reconcile 중복 차단(b안)** ✅ (11/07)
 
+### ✅ B단계 완료 (2026-11-07) — 기록 저장소 + 3곳 연결 (섀도 모드)
+
+```
+archive/log/
+  coin/ ops/2026/11.jsonl      돈이 아닌 사건
+        trades/2026/11.jsonl   체결 — 매수·매도 양쪽
+  kis/  ...                    exchange 인자만 바꿔 재사용
+```
+
+| 산출물 | 내용 |
+|---|---|
+| `src/records/store.py` | `resolve_path` / `write_trade` / `write_ops` / `read_events` |
+| `tests/test_records_store.py` | 15건 — 경로·분류·안전성 |
+| `tests/test_records_integration.py` | 6건 — 연결 3곳 |
+| `scripts/records_reconcile.py` | 섀도 ↔ 장부 대조 (읽기 전용) |
+
+#### 연결점은 셋뿐이다
+
+```
+BUY   order_executor 매수 블록        result 가 price·qty·fee 를 들고 있다
+SELL  trading_stats.record_trade 내부  호출부 3곳이 자동으로 따라온다
+OPS   logger.log_critical 내부         오늘 연결한 4곳이 자동으로 따라온다
+```
+
+**오늘 아침에 조립을 1곳으로 모아둔 덕이다.** 흩어져 있었으면 연결점이 7곳이었다.
+
+#### 설계 결정
+
+- **월별 파일** — 기존 저장소는 전부 과거를 버린다(`MAX_HISTORY=500` 롤링 /
+  로그 30일 로테이션 / `print` 는 컨테이너 재생성 시 소멸). 월별은 버리지 않는다.
+  → **#5 MAX_HISTORY 문제가 여기서 구조적으로 해소된다**
+- **JSONL** — append 가 한 줄 단위라 파손돼도 그 줄만 잃는다
+- **`dry_run` 필드** — 모드는 *지우는 것이 아니라 기록하는 것*(사용자 설계).
+  같은 파일에 쌓고 필드로 구분한다
+- **분류는 ops/trades 둘뿐** — `resolve_path` 가 다른 kind 를 `ValueError` 로 막는다.
+  층을 늘리려 하면 거기서 걸린다
+- **쓰기 실패가 거래를 막지 않는다** — 세 연결점 모두 예외를 삼킨다
+- `trades` 스키마는 죽어 있던 `coinet.db/trade_logs` 설계를 재사용했다
+  (`side`·`fee`·`balance_after` — 전부 기존 JSON 장부에 없던 것)
+
+#### 검증 (실행 흔적)
+
+```
+① SELL: record_trade → trades/ 에 pnl·fee·entry_price·balance_after 기록
+   balance_after 가 장부 ending_balance 와 일치 (장부 갱신 뒤에 달았다)
+② BUY : execute_buy 전체 경로 통과, write_failures=[] ,
+   BUY 1건 기록 (price·qty·amount·fee·track·reason·balance_after)
+③ OPS : log_critical → ops/ + error.log 양쪽. kind 추론 동작
+④ 대조 도구: 일치 시 "✅ 일치", 섀도에만 1건 넣으니
+   "건수 -1 / 손익 +5,000원 ⚠️ 불일치" 로 잡아냄
+⑤ 전체 207건 통과 (201 → 207)
+⑥ 운영 아카이브 오염 0 (all_trades 0건, 2~3월 데이터 그대로)
+```
+
+#### 아직 아무도 읽지 않는다 (의도)
+
+읽는 쪽이 없는 저장소는 죽는다 — `coinet.db/trade_logs` 가 0행으로 남은 이유다.
+그래서 **대조 도구를 같이 만들었다.** 운영에서 한동안 쌓은 뒤 `records_reconcile.py`
+가 계속 "일치"를 말하면, 그때 C단계(어댑터가 여기서 잔고·보유를 재계산)로 승격한다.
+
 ### 📏 B·C단계 크기 측정 (2026-11-07) — 착수 판단용
 
 **추측하지 않고 쟀다.** (오늘 "2,081줄"로 71줄 작업을 미룬 전례가 있다)
@@ -162,7 +222,7 @@ volatility_pct    수집됨 · 기록 안 됨                       → 추가
 | 2 | X-08 기준선 미정리 — `INVARIANT_C_BASELINE_COUNT=2/PNL=4250`, 실측 2건/4,277원 | [ ] |
 | 3 | ~~all_trades 228 vs history 226~~ | [x] **해결** — `KRW-ETH 8/19 tp1·8/20 tp2`. 8/23 `a9eabba`로 고친 버그의 잔재. **진행 중 누락 0건** |
 | 4 | `rsi_slope`가 `None` 하드코딩 (`short_cycle.py:483,620`) — 378건 전부 빈 필드 | [ ] |
-| 5 | `MAX_HISTORY=500` 롤링 (398건) | [ ] **B에서 구조적으로 해소되나, 그때까지 102건 여유뿐** — 임시 조치 판단 필요 |
+| 5 | `MAX_HISTORY=500` 롤링 (398건) | ✅ **B에서 해소** — 월별 파일은 버리지 않는다. 구 `position_history` 는 C단계에서 파생물로 전환 |
 | 6 | `main.py:386,458` `Exception(reason)` 편법 → `log_critical` | [ ] |
 | 7 | `reconcile_*`가 09-17에 멈춘 이유 불명 (A1 가드는 10/05 — 18일 미설명) | [ ] 조사 |
 | 8 | 포지션 저장 통합 2,112줄 / 88곳 | → **C단계에 흡수** (어댑터 수정이 선행) |
