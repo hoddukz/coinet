@@ -668,12 +668,31 @@ class LongTrackStrategy:
         )
 
     def _log_entry_block(self, symbol: str, reason: str):
-        """
-        Phase 1: Entry Block 로그 (데이터 수집용)
+        """진입을 **안 한 이유**를 남긴다.
 
-        Phase 2에서 "왜 거래 안 했는지" 분석에 활용
+        ## 2026-11-07: ops/ 연결
+        독스트링에 "데이터 수집용"이라 적혀 있었으나 `print` 로만 나갔다.
+        `print` 는 docker logs 로 가고 **컨테이너 재생성 시 소멸한다**
+        (`.env` 변경마다 재생성한다). 수집 목적을 달성하지 못하고 있었다.
+
+        S3 전진 검증 중에는 이것이 **핵심 데이터**다 — "조건에 얼마나 근접했나"가
+        `reason` 문자열에 값째로 담긴다 (예: `s3_vol_x0.11<2.0,hi_dist11.5%>3%`).
+
+        기록 실패가 거래를 막지 않는다.
         """
         print(f"[LONG_ENTRY_BLOCK] symbol={symbol} reason={reason}")
+        try:
+            from src.records import write_ops
+            write_ops(
+                exchange="coin",
+                kind="ENTRY_BLOCK",
+                severity="INFO",
+                source="LONG",
+                message=reason,
+                detail={"symbol": symbol, "track": "LONG"},
+            )
+        except Exception:
+            pass
 
     # ========================================
     # P2-REFACTOR Phase 4: LONG DCA 분할매수

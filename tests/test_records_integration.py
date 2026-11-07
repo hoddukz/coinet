@@ -162,3 +162,46 @@ def test_ops_기록_실패가_error_log_를_막지_않는다(rec_root, tmp_path,
     lg.log_critical("불변식 검사", "MAJOR 위반", "detail")
     err = (tmp_path / "logs" / "error.log").read_text(encoding="utf-8")
     assert "MAJOR 위반" in err, "ops 실패가 error.log 를 막았다"
+
+
+# ── 진입 차단 기록 (2026-11-07) ────────────────────────────────
+# "데이터 수집용"이라 적혀 있었으나 print 로만 나가 컨테이너 재생성 시
+# 소멸했다. S3 전진 검증 중에는 "왜 진입 안 했나"가 핵심 데이터다.
+
+def test_LONG_진입차단이_ops_에_남는다(rec_root):
+    from src.strategies.long_track import LongTrackStrategy
+
+    s = LongTrackStrategy(dry_run=True)
+    s._log_entry_block("KRW-BTC", "s3_vol_x0.11<2.0,hi_dist11.5%>3%")
+
+    evs = _ops()
+    assert len(evs) == 1
+    e = evs[0]
+    assert e["kind"] == "ENTRY_BLOCK"
+    assert e["source"] == "LONG"
+    assert e["detail"]["symbol"] == "KRW-BTC"
+    # 조건에 얼마나 근접했는지가 값째로 남아야 분석이 된다
+    assert "vol_x0.11" in e["message"]
+
+
+def test_SHORT_진입차단도_ops_에_남는다(rec_root):
+    from src.strategies.short_track import ShortEngine
+
+    s = ShortEngine()
+    s._log_entry_block("KRW-ETH", "bull_market_filter")
+
+    evs = _ops()
+    assert len(evs) == 1
+    assert evs[0]["kind"] == "ENTRY_BLOCK"
+    assert evs[0]["source"] == "SHORT"
+
+
+def test_진입차단_기록_실패가_전략을_막지_않는다(rec_root, monkeypatch):
+    from src.strategies.long_track import LongTrackStrategy
+
+    def boom(**kw):
+        raise OSError("디스크 꽉참")
+
+    monkeypatch.setattr("src.records.write_ops", boom)
+    s = LongTrackStrategy(dry_run=True)
+    s._log_entry_block("KRW-BTC", "reason")  # 예외가 새면 사이클이 죽는다
