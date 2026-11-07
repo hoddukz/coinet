@@ -123,6 +123,95 @@ LONG 실거래 7건이 전부 단일 계통(long_position_state)에 기록됐다
 **어느 쪽인지 모른다 — 미검증.** 10/25에 슬롯을 1→2로 올린 것이 효과가 있는지가
 여기 걸린다. 읽기만으로 확인 가능하므로 **위험 0**. momentum 전진 검증 전에 확인할 것.
 
+### ✅ 중복 원인 추적 완료 (2026-11-07) — 3층으로 갈라졌다
+
+**결론: 주된 중복(159건)은 2026-07-04에 이미 고쳐졌다.** 잠복이 아니라 코드 제거다.
+
+```
+closed_*      159건   04-19 ~ 07-02   ← 종료. SHORT는 10/07까지 더 돌았는데 0건
+reconcile_*    13건   04-29 ~ 09-17   ← 종료(원인 미확정)
+일반          226건   04-19 ~ 10-21   ← 현재 계통
+```
+
+**수정 커밋**: `ca9851a` (2026-07-04) *"A2+A3 히스토리 단일 기록자"*
+> - `short_engine.close_position`에 exit_price 추가 → **closed_ 접두사 제거**
+> - `multi_positions.close_position`에 **`record_history` 플래그** → order_executor 지점 False
+> - **거래 1건 = position_history 레코드 1개** (정본: short/long_position_state)
+
+→ CLAUDE.md 재발 목록의 "7/04"가 바로 이것이다. **설계가 이미 정해져 있었다**:
+**정본 = 단일 계통, 멀티는 기록하지 않는다.**
+
+#### 층별 원인과 현재 상태
+
+| 층 | 건수 | 원인 | 상태 |
+|---|---|---|---|
+| ① `closed_*` | 159 | 두 계통이 각자 기록 | ✅ 07-04 수정 |
+| ② `reconcile_*` | 13 | 멀티가 단일과 동기 안 돼, 이미 청산된 포지션을 "사라졌다"고 보고 정리 기록 | ⚠️ 설계상 유령 취급(`GHOST_PREFIXES`), 불변식 C에서 제외. DRY_RUN은 A1 가드로 스킵 — **LIVE에서는 재발 가능** |
+| ③ 부분청산+최종청산 | — | 한 포지션의 **두 이벤트** | ✅ 정상 (중복 아님) |
+
+#### 플래그 전수 확인 (AST로 수신 객체까지 특정)
+
+```
+멀티 계통(MultiPositionManager) close_position 호출
+  order_executor.py:578   long_mgr    record_history=False  ✅
+  order_executor.py:594   short_mgr   record_history=False  ✅
+  multi_position_helper.py:248  manager  record_history=<인자 전달>
+  multi_positions.py:462  self        미지정 → True   🔴 ← reconcile_all 안
+```
+
+**462행이 ②의 유령을 만드는 유일한 지점이다.** `reconcile_all(dry_run=True)`면
+전체가 스킵되므로 DRY_RUN에서는 안 돈다. **LIVE 전에 판단이 필요하다** —
+"거래소에서 사라진 포지션"은 기록할 가치가 있지만, **이미 단일 계통이 청산을
+기록한 포지션을 또 기록하면 중복**이다. 실측 사례:
+
+```
+KRW-ETH 2026-09-17T09:16:34 — 한 포지션에 3개 레코드
+   partial       take_profit_1      +2278   정상
+   long_single   ai_signal          +4646   정상
+   multi         reconcile_cleared     +0   ← 이미 청산된 것을 또 정리
+```
+
+#### 미해결
+
+`reconcile_*`가 **09-17에 멈춘 이유를 모른다.** A1 DRY_RUN 가드는 10/05 수정이라
+18일이 설명되지 않는다. **"내 수정이 막았다"고 단정하지 않는다.**
+
+### 🔴 중복 기록 160건 — 실측 (2026-11-07)
+
+같은 포지션이 **두 계통에서 각각 한 번씩** 기록된다.
+
+```
+KRW-SOL 2026-04-19T02:01:51  x2
+   short_single   closed_timeout   pnl=     +0    ← 구계통이 pnl 없이
+   multi          timeout          pnl=   +157    ← 멀티가 실제 pnl로
+
+KRW-ETH 2026-09-17T09:16:34  x3
+   multi          reconcile_cleared  pnl=     +0  ← 이건 버그 (지운 기록)
+   partial        take_profit_1      pnl=  +2278  ← 정상 (부분청산)
+   long_single    ai_signal          pnl=  +4646  ← 정상 (최종청산)
+```
+
+중복 의심(symbol+entry_time 동일) **160건**. `closed_*` 접두사 계통이
+pnl·exit_price를 안 남기는 쪽이다. 이것이 앞서 발견한 **"SHORT 172건 pnl=0"**
+과 **`all_trades` 228 vs `position_history` 398** 의 정체다.
+
+**🔴 내 보고 숫자 정정**
+
+| | 내가 보고한 값 | 정정 (중복 제거) |
+|---|---|---|
+| SHORT 승률 | 21.4% | **39.3%** |
+| LONG 승률 | 15.0% | **42.9%** |
+| 손익 합계 | -63,526 / -1,605 | **동일** (중복 쪽 pnl=0이라 영향 없음) |
+
+정정값 39.3%가 `all_trades` 39.5%와 거의 일치한다 → **중복 제거가 옳다는 교차 검증.**
+단 **SHORT EV는 여전히 음수(-63,526원)이므로 SHORT 배제 판정은 변하지 않는다.**
+
+**계좌는 안전하다.** 현금과 일치하는 장부는 `all_trades`(228건)이고 그쪽은 정상이다
+(500,000 − 60,854 = 439,146). 오염된 것은 **분석용 장부**다.
+
+**현재 활동 여부**: multi 계통 마지막 기록 09-17, short_single 10-07.
+SHORT 정지(10/11) 이후 신규 중복은 없다 — **잠복 상태다. SHORT를 켜면 재개된다.**
+
 ### 호출부가 4개인 이유 — 측정값 (2026-11-07)
 
 기록 **조립**은 1곳이 됐지만 `append_history()` **호출**은 여전히 4곳이다.
