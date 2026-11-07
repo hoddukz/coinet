@@ -145,11 +145,16 @@ def test_builder_extracts_meta():
     rec = build_history_record(
         track="SHORT", symbol="KRW-ETH", entry_price=100, exit_price=90,
         quantity=1, entry_time="t", exit_reason="stop_loss", pnl=-10,
-        meta={"rsi": 71.5, "rsi_slope": -0.3, "expected_gain_pct": 0.03},
+        meta={"rsi": 71.5, "expected_gain_pct": 0.03,
+              "ai_confidence": 0.82, "volatility_pct": 1.7},
     )
     assert rec["entry_rsi"] == 71.5
-    assert rec["entry_rsi_slope"] == -0.3
     assert rec["target_tp_pct"] == 0.03
+    # 2026-11-07: entry_meta 가 모으는데 기록에서 버려지던 둘을 살렸다
+    assert rec["entry_ai_confidence"] == 0.82
+    assert rec["entry_volatility_pct"] == 1.7
+    # rsi_slope 는 제거했다 (수집 None 하드코딩 + 읽는 곳 0곳)
+    assert "entry_rsi_slope" not in rec
 
 
 def test_builder_warns_on_unknown_extras_but_keeps_them(capsys):

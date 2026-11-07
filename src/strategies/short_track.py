@@ -1028,11 +1028,16 @@ class ShortEngine:
         """
         포지션 오픈
 
-        Phase 3B LIVE: entry_meta에 기록할 정보 예시:
-          - rsi: 진입 시 RSI 값
-          - rsi_slope: RSI 기울기 (curr - prev)
-          - expected_gain_pct: AI 예측 상승률
-          - target_tp_price: 목표가
+        entry_meta 에 담는 정보 (기록 스키마 정본은
+        `src/state/position_history.py` 의 build_history_record 다):
+          - rsi: 진입 시 RSI 값               → entry_rsi
+          - expected_gain_pct: AI 예측 상승률  → target_tp_pct
+          - ai_confidence: AI 확신도           → entry_ai_confidence
+          - volatility_pct: 변동성             → entry_volatility_pct
+
+        2026-11-07: `rsi_slope` 를 제거했다. short_cycle 이 None 을 하드코딩해
+        378건 전부 빈 값이었고 읽는 곳도 0곳이었다. 필요해지면 수집부와
+        build_history_record 한 줄씩만 되살리면 된다.
         """
         entry_time = datetime.now()
         self._position = ShortPosition(

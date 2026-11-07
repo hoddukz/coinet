@@ -57,6 +57,12 @@ class InvariantResult:
         return f"{icon} [{self.name}] {self.message}"
 
 
+# "파일 없음"은 다른 실패와 구분해야 한다 — 계통마다 의미가 다르다.
+#   단일 계통(long/short_position_state.json): 청산 시 os.remove 한다 → 부재 = 포지션 없음 (정상)
+#   멀티 계통(long/short_positions.json):       빈 배열로 남는다      → 부재 = 유실 (사고)
+REASON_MISSING = "파일 없음"
+
+
 class _Unreadable:
     """파일이 없거나 깨져서 읽지 못한 상태.
 
@@ -72,7 +78,7 @@ class _Unreadable:
 def _load(path: str):
     """성공 시 dict/list, 실패 시 _Unreadable을 돌려준다. None을 쓰지 않는다."""
     if not os.path.exists(path):
-        return _Unreadable("파일 없음")
+        return _Unreadable(REASON_MISSING)
     try:
         with open(path, "r", encoding="utf-8") as f:
             text = f.read()
@@ -175,10 +181,19 @@ def check_position_consistency(state_dir: str) -> InvariantResult:
 
     for track, single_f, multi_f in pairs:
         sides = {}
-        for side, fname in (("single", single_f), ("multi", multi_f)):
+        # absent_ok: 파일 부재가 정상인가
+        #   단일 계통은 청산 시 os.remove 한다 (long_position_state.py:319) → 부재 = 포지션 없음
+        #   멀티 계통은 positions:[] 로 남는다                              → 부재 = 유실
+        # ⚠️ 부재만 면제한다. 빈 파일(0바이트)·JSON 파손·읽기 실패는 **그대로 보고**한다
+        #    (감사 V-R01: 읽지 못함을 비어 있음으로 처리하면 유실이 조용히 통과한다)
+        for side, fname, absent_ok in (
+            ("single", single_f, True),
+            ("multi", multi_f, False),
+        ):
             raw = _load(os.path.join(state_dir, fname))
             if isinstance(raw, _Unreadable):
-                unreadable.append(f"{track}/{side}({fname}): {raw.reason}")
+                if not (absent_ok and raw.reason == REASON_MISSING):
+                    unreadable.append(f"{track}/{side}({fname}): {raw.reason}")
             agg = {}
             for p in _positions_of(raw):
                 if _is_open(p) and p.get("symbol"):
@@ -249,19 +264,30 @@ def check_record_consistency(stats_path: str, history_path: str) -> InvariantRes
         "gap_count": gap_cnt, "gap_pnl": gap_pnl,
     }
 
-    # ── 알려진 역사적 괴리(기준선) 보정 ──────────────────────────
-    # 2026-10-03 조사 결과: 두 파일이 **서로 다른 수수료 기준**으로 pnl을 계산한다.
-    #   position_history ← order_executor:327  fees=(entry+exit)*qty*rate (계산값)
-    #   all_trades       ← record_trade(sell_fee=result.fee) (거래소 실제 수수료)
-    # 221/223건에서 매도금액의 정확히 0.050%(=FEE_RATE)만큼 차이가 난다 → 감사 X-08.
+    # ── 알려진 역사적 괴리(기준선) ────────────────────────────────
+    # 2026-11-07 재측정: **두 원인 모두 수정됐고, 기준선은 과거 데이터 잔재다.**
+    # 0으로 되돌리라는 이전 주석은 **따르지 않는다** — 과거 레코드를 고칠 수 없어
+    # 0으로 두면 영구히 MAJOR가 난다. 대신 **실측값으로 동결**하고 구성을 명시한다.
     #
-    # 이 괴리는 **데이터 정정으로 없앨 수 없다** — 코드를 고쳐야 멈춘다(Phase 2 과제).
-    # 그래서 C는 "이미 아는 괴리"를 매번 MAJOR로 재보고하지 않는다.
-    # 대신 **기준선을 넘어 더 벌어지는 것**을 잡는다. 그것이 새 사고의 신호다.
+    # 기준선의 구성 (2026-11-07 실측)
+    #   건수 +2  : KRW-ETH 08-19 take_profit_1 / 08-20 take_profit_2 가
+    #              all_trades 에만 있다. 2026-08-23 `a9eabba` 로 고친 히스토리
+    #              누락 버그의 잔재다. **진행 중인 누락은 0건이다.**
+    #   손익 +4,277원
+    #     ├ 4,250원  X-08 수수료 기준 불일치 (2026-10-03 `6f982f7` 수정)
+    #     │          position_history ← 계산값 fees=(entry+exit)*qty*rate
+    #     │          all_trades       ← 거래소 실제 수수료 sell_fee=result.fee
+    #     └    27원  반올림 불일치 (2026-11-07 수정)
+    #                position_history 만 round(pnl,0) 했다. 건당 ±0.5원
     #
-    # ⚠️ X-08을 수정하면 이 기준선을 0으로 되돌리고 사유를 남길 것.
+    # 수정 효과 실측 (10-03 경계로 분할)
+    #   수정 전  건수 +2  손익 +4,250원
+    #   수정 후  건수 +0  손익    +27원  ← 전부 반올림. 그것도 오늘 없앴다
+    #
+    # → **기준선은 이제 늘지 않아야 한다. 늘면 그것이 새 사고다.**
+    #   늘었을 때 이 블록을 고쳐 덮지 말 것. 원인을 찾을 것.
     base_cnt = int(os.getenv("INVARIANT_C_BASELINE_COUNT", "2"))
-    base_pnl = float(os.getenv("INVARIANT_C_BASELINE_PNL", "4250"))
+    base_pnl = float(os.getenv("INVARIANT_C_BASELINE_PNL", "4277"))
     drift_cnt = gap_cnt - base_cnt
     drift_pnl = gap_pnl - base_pnl
     detail.update({"baseline_count": base_cnt, "baseline_pnl": base_pnl,
@@ -273,11 +299,12 @@ def check_record_consistency(stats_path: str, history_path: str) -> InvariantRes
     if gap_cnt == 0 and abs(gap_pnl) <= TOL_KRW:
         return InvariantResult("C:기록대조", Severity.OK, "통과 (건수·손익 일치)", detail)
 
-    # 기준선 범위 안이면 알려진 X-08 괴리 → 경고만
+    # 기준선 범위 안이면 **과거 데이터 잔재** → 경고만.
+    # 원인(X-08 수수료 기준·반올림)은 둘 다 수정됐다. 과거 레코드를 못 고칠 뿐이다.
     if drift_cnt == 0 and abs(drift_pnl) <= max(TOL_KRW, abs(base_pnl) * 0.02):
         return InvariantResult(
             "C:기록대조", Severity.MINOR,
-            f"알려진 괴리 유지 (X-08 수수료 기준 불일치) "
+            f"과거 잔재 유지 (원인 수정됨 — 2026-10-03 X-08 / 11-07 반올림) "
             f"건수 {gap_cnt:+d} / 손익 {gap_pnl:+,.0f}원 — 기준선 대비 변동 없음 | {summary}",
             detail,
         )

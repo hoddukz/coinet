@@ -480,7 +480,6 @@ def _check_short_entry(ctx: CycleContext, short_engine, decision, indicators: di
             _egp = _norm_expected_gain(decision.expected_gain_pct)
             entry_meta = {
                 "rsi": _rsi,
-                "rsi_slope": None,
                 "expected_gain_pct": _egp,
                 "ai_confidence": decision.confidence,
                 "volatility_pct": volatility_pct,
@@ -617,7 +616,6 @@ def _check_diversified_entry(ctx: CycleContext, short_engine, primary_symbol: st
         _egp = _norm_expected_gain(cached.get("expected_gain_pct"))
         entry_meta = {
             "rsi": _rsi_val,
-            "rsi_slope": None,
             "expected_gain_pct": _egp,
             "ai_confidence": cached_confidence,
             "volatility_pct": 0,

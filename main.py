@@ -383,7 +383,9 @@ def check_position_sync(
         _halt_reason = reason
 
         # 로그 기록
-        logger.log_error("포지션 정합성 검사", Exception(reason))
+        # 2026-11-07: Exception(reason) 가짜 예외 편법을 걷어냈다.
+        # 이건 예외가 아니라 **탐지된 조건**이다 (거래 중지 = 가장 심각한 사건).
+        logger.log_critical("포지션 정합성 검사", "🚨 거래 중지 — 포지션 불일치", reason)
 
         # P1-599: 텔레그램 알림 (디듀프 적용)
         if notifier:
@@ -455,7 +457,9 @@ def check_position_sync(
         _halt_reason = reason
 
         # 로그 기록
-        logger.log_error("포지션 정합성 검사", Exception(reason))
+        # 2026-11-07: Exception(reason) 가짜 예외 편법을 걷어냈다.
+        # 이건 예외가 아니라 **탐지된 조건**이다 (거래 중지 = 가장 심각한 사건).
+        logger.log_critical("포지션 정합성 검사", "🚨 거래 중지 — 포지션 불일치", reason)
 
         # P1-599: 텔레그램 알림 (디듀프 적용)
         if notifier:

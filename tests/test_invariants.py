@@ -285,6 +285,68 @@ class TestUnreadableIsNotEmpty:
         assert r.severity == Severity.MINOR
         assert "JSON 파손" in r.message
 
+    # ── 2026-11-07: 단일 계통 파일 부재는 정상이다 ────────────────
+    # 단일 계통(long/short_position_state.json)은 청산 시 os.remove 한다
+    # (long_position_state.py:319). 포지션이 없는 평상시에 파일이 없는 것이
+    # 정상인데, 그것을 "검증 불가"로 보고해 **매 사이클 MINOR 경고**가 났다.
+    # 상시 경고는 읽지 않게 되므로 감시가 무력해진다.
+    #
+    # ⚠️ 면제는 "부재"에만 적용한다. 빈 파일·파손은 그대로 보고한다.
+
+    def test_B_단일계통_파일부재는_정상(self, tmp_path):
+        """평상시(포지션 없음)에 경고가 나지 않는다."""
+        d = str(tmp_path)
+        # 단일 계통 파일은 없다 (청산 후 정상 상태)
+        _write(os.path.join(d, "long_positions.json"), {"positions": []})
+        _write(os.path.join(d, "short_positions.json"), {"positions": []})
+        r = check_position_consistency(d)
+        assert r.severity == Severity.OK, (
+            f"평상시에 경고가 난다 — 상시 경고는 읽지 않게 된다: {r.message}"
+        )
+
+    def test_B_단일없고_멀티에_포지션이면_MAJOR(self, tmp_path):
+        """면제가 과하지 않다 — 단일 계통 유실은 여전히 잡힌다."""
+        d = str(tmp_path)
+        _write(os.path.join(d, "long_positions.json"),
+               {"positions": [{"symbol": "KRW-BTC", "quantity": 0.001,
+                               "status": "OPEN"}]})
+        _write(os.path.join(d, "short_positions.json"), {"positions": []})
+        r = check_position_consistency(d)
+        assert r.severity == Severity.MAJOR, (
+            "멀티에 포지션이 있는데 단일이 없다 = 유실. 이걸 놓치면 면제가 과한 것이다"
+        )
+        assert "KRW-BTC" in r.message
+
+    def test_B_단일계통_빈파일은_여전히_검증불가(self, tmp_path):
+        """부재만 면제한다. 0바이트는 삭제가 아니라 파손이다."""
+        d = str(tmp_path)
+        open(os.path.join(d, "long_position_state.json"), "w").close()  # 0바이트
+        _write(os.path.join(d, "long_positions.json"), {"positions": []})
+        _write(os.path.join(d, "short_positions.json"), {"positions": []})
+        r = check_position_consistency(d)
+        assert r.severity == Severity.MINOR
+        assert "빈 파일" in r.message
+
+    def test_B_단일계통_파손JSON은_여전히_검증불가(self, tmp_path):
+        d = str(tmp_path)
+        with open(os.path.join(d, "long_position_state.json"), "w") as f:
+            f.write("{깨진")
+        _write(os.path.join(d, "long_positions.json"), {"positions": []})
+        _write(os.path.join(d, "short_positions.json"), {"positions": []})
+        r = check_position_consistency(d)
+        assert r.severity == Severity.MINOR
+        assert "JSON 파손" in r.message
+
+    def test_B_멀티계통_파일부재는_여전히_검증불가(self, tmp_path):
+        """멀티는 positions:[] 로 남는다 → 부재 = 유실이다. 면제하지 않는다."""
+        d = str(tmp_path)
+        _write(os.path.join(d, "long_position_state.json"), {"positions": []})
+        # long_positions.json 없음
+        _write(os.path.join(d, "short_positions.json"), {"positions": []})
+        r = check_position_consistency(d)
+        assert r.severity == Severity.MINOR
+        assert "multi" in r.message
+
     def test_B_불일치가_있으면_MAJOR가_우선한다(self, tmp_path):
         """검증 불가가 섞여 있어도 확인된 불일치는 MAJOR로 보고해야 한다."""
         d = str(tmp_path)
@@ -355,7 +417,9 @@ class TestRecordBaseline:
         r = self._run(str(tmp_path), trades, records, monkeypatch,
                       base_cnt=2, base_pnl=6_250)
         assert r.severity == Severity.MINOR
-        assert "알려진 괴리" in r.message
+        # 2026-11-07: 문구 변경. 원인(X-08·반올림)이 수정돼 "알려진 괴리"가 아니라
+        # "과거 데이터 잔재"가 정확하다. 판정(MINOR)은 그대로다.
+        assert "과거 잔재" in r.message
         assert r.detail["drift_count"] == 0
 
     def test_기준선을_넘으면_MAJOR(self, tmp_path, monkeypatch):

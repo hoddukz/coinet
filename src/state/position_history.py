@@ -82,8 +82,9 @@ ANALYSIS_FIELDS = (
 # 트랙·경로별로 있을 수 있는 필드. 없어도 경고하지 않는다.
 KNOWN_OPTIONAL_FIELDS = (
     "entry_rsi",
-    "entry_rsi_slope",
     "target_tp_pct",
+    "entry_ai_confidence",
+    "entry_volatility_pct",
     "allocation_pct",
     "used_reserve",
     "partial",
@@ -187,7 +188,7 @@ def build_history_record(
       - `exit_time` 생성 (4곳에 복사돼 있던 `datetime.now().isoformat()`)
       - `pnl_pct` 계산 (넘기지 않으면 `pnl / (entry×qty) × 100`)
       - `mfe_pct` 계산 (`highest_price` 기준)
-      - `meta` → `entry_rsi` · `entry_rsi_slope` · `target_tp_pct`
+      - `meta` → `entry_rsi` · `target_tp_pct` · `entry_ai_confidence` · `entry_volatility_pct`
       - 반올림 자리수 통일 (pnl 0자리 / 비율 4자리)
 
     Args:
@@ -218,16 +219,26 @@ def build_history_record(
         "entry_time": entry_time or "",
         "exit_time": datetime.now().isoformat(),
         "exit_reason": exit_reason,
-        "pnl": round(pnl, 0),
+        # 2026-11-07: 반올림하지 않는다.
+        # all_trades 는 원값을 저장하는데 여기서만 round(pnl,0) 하면 건당 ±0.5원이
+        # 어긋나고, 226건이면 최대 ±113원 잡음이 된다 — 불변식 C가 합계를 대조하므로
+        # 작은 실제 괴리가 그 잡음에 묻힌다. 표시용 반올림은 출력 시점에 한다.
+        "pnl": pnl,
         "pnl_pct": round(pnl_pct, 4),
         "entry_reason": entry_reason or "",
         # ANALYSIS_FIELDS — 트랙 무관하게 항상 넣는다
         "highest_price": _high,
         "mfe_pct": round(_mfe, 4),
         # 진입 메타 (없으면 None)
+        # 2026-11-07: meta 와 기록 필드를 맞췄다.
+        #   entry_rsi_slope 제거 — short_cycle 이 None 을 하드코딩했고(378건 전부 빈 값)
+        #     읽는 곳도 0곳이었다. 필요해지면 여기 한 줄 + 수집부만 고치면 된다
+        #   ai_confidence·volatility_pct 추가 — entry_meta 가 모으는데 여기서
+        #     안 꺼내 **수집해놓고 버리고 있었다**
         "entry_rsi": _meta.get("rsi"),
-        "entry_rsi_slope": _meta.get("rsi_slope"),
         "target_tp_pct": _meta.get("expected_gain_pct"),
+        "entry_ai_confidence": _meta.get("ai_confidence"),
+        "entry_volatility_pct": _meta.get("volatility_pct"),
     }
 
     if extras:
