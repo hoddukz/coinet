@@ -48,7 +48,49 @@ docstring        9필드 기재  실제 13~16필드 — 문서가 낡음
 4c. [x] **`error.log` 연결** ✅ (11/07) — `log_critical()` 신설, 중대사건 3곳 연결
 4d. [x] **중복 기록 원인 추적 + reconcile 중복 차단(b안)** ✅ (11/07)
 
-### 🚀 배포 완료 (2026-11-07) — S3 전진 검증 착수 + 기록 수집 시작
+### ✅ E단계 완료 + 2차 배포 (2026-11-07) — 진입 차단이 ops/ 에 쌓인다
+
+`_log_entry_block()` 독스트링에 *"데이터 수집용 / Phase 2에서 **왜 거래 안 했는지**
+분석에 활용"* 이라 적혀 있었으나 **`print` 로만 나갔다** → 컨테이너 재생성 시 소멸.
+**수집 목적을 달성하지 못하고 있었다.**
+
+S3 전진 검증 중에는 이것이 **핵심 데이터**다. 운영 실측:
+
+```
+{"kind":"ENTRY_BLOCK","source":"LONG","message":"s3_below_ma50,vol_x0.12<2.0,hi_dist11.5%>3%",
+ "detail":{"symbol":"KRW-BTC"}}
+{"kind":"ENTRY_BLOCK","source":"LONG","message":"s3_below_ma50,vol_x0.17<2.0,hi_dist18.5%>3%",
+ "detail":{"symbol":"KRW-ETH"}}
+```
+
+**"조건에서 얼마나 멀었나"가 값째로** 심볼별·사이클별로 영구 저장된다.
+
+| | |
+|---|---|
+| 연결 | 깔때기 2개(LONG/SHORT `_log_entry_block`)에 호출부 12곳 — 함수 2개만 고쳤다 |
+| 집계 | `scripts/ops_report.py` — kind·severity 별 건수, 일별 추이, MAJOR 이상만 따로 |
+| 테스트 | 210건 (207 → 210) |
+
+**1,197개 `print` 를 다 옮기지 않았다.** 전부 올리면 찾기가 더 어려워진다.
+지금 값어치가 가장 큰 것만 올렸고, 나머지는 필요해질 때 같은 방식으로 추가한다.
+
+> 테스트가 내 f-string 중괄호 오류(`symbol={symbol}` 가 문자 그대로 출력)를 잡았다.
+> 같은 오류를 오늘 아침 만든 `_write_failures` 장치도 잡았다 — 둘 다 작동했다.
+
+#### 컨테이너 현황
+
+```
+coinet-phase3                                 Up        ← 운영
+coinet-phase3-OLD-SAFE-TO-DELETE-20261107b    Exited    ← 1차 배포본
+coinet-phase3-OLD-SAFE-TO-DELETE-20261107     Exited    ← 오늘 아침 운영본
+coinet-kis / coinet-dashboard                 Up
+```
+
+구 컨테이너 2개는 **지워도 된다** (각 1.4MB, 이미지 레이어는 공유라 중복 아님).
+남겨둔 이유: 롤백 수단 + 구 운영 로그가 거기 붙어 있다(`print` 는 컨테이너에 묶인다).
+지울 때는 필요한 로그를 먼저 파일로 뽑을 것.
+
+### 🚀 1차 배포 (2026-11-07) — S3 전진 검증 착수 + 기록 수집 시작
 
 ```
 NAS git   bd54996 → 599a028
